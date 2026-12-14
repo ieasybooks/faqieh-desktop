@@ -94,3 +94,7 @@
 .study-dialog [value=accept] { display: block; margin-inline-start: auto; }
 .study-dialog > [value=accept] { margin-top: 16px; }
 .study-dialog button:disabled { cursor: default; opacity: .6; }
+
+:is([data-disconnected],[data-privacy-lock]) :is(.side-menu-user,.side-menu-study,.side-menu-admin,[data-home-resume],favorite-toggle,[data-media-watched-action],[data-transcript-segment-menu-action="note"],[data-transcript-segment-menu-action="bookmark"],[data-transcript-segment-bookmark-state]) { display: none !important; }
+[data-disconnected] :is(#panel-notes,#panel-notebook,#panel-bookmarks), [data-private] { padding: 1rem; color: var(--color-subtle-foreground); }
+[data-private] iframe { width: 100%; height: 54vh; border: none; }

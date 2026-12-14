@@ -1,0 +1,213 @@
+const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
+const personalPage = () => document.body.hasAttribute('data-private-page');
+const select = (selector, root = document) => root.querySelector(selector);
+
+function discard(doc) {
+  if (!doc) return false;
+  let dirty = false;
+  for (const field of doc.querySelectorAll('[data-note-form] textarea')) {
+    dirty ||= field.value !== field.defaultValue;
+    field.value = field.defaultValue = '';
+  }
+  for (const form of doc.querySelectorAll('form[data-controller~="autosave"]')) {
+    dirty ||= form.matches('.dirty,.saving');
+    form.dataset.discardDraft = '';
+  }
+  return dirty;
+}
+
+function restrictNetwork() {
+  if (select('meta[data-offline-policy]') || document.body.hasAttribute('data-local')) return;
+  const policy = document.createElement('meta');
+  policy.httpEquiv = 'Content-Security-Policy';
+  policy.dataset.offlinePolicy = '';
+  policy.content = "default-src 'self'; frame-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src 'self' blob:";
+  document.head.append(policy);
+  for (const frame of document.querySelectorAll('iframe')) frame.remove();
+  for (const video of document.querySelectorAll('video')) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
+export function installPrivacy({text, toast, refresh}) {
+  let connection, previousBody, restore, version, confirmed = false;
+  const requires = () => text('هذه الميزة تتطلب اتصالًا بالإنترنت','An internet connection is required');
+  const lost = () => text('انقطع الاتصال. لم يُحفظ النص.','Connection lost. Your text was not saved.');
+
+  function lock() {
+    restore?.abort();
+    confirmed = false;
+    document.documentElement.setAttribute('data-disconnected','');
+    if (discard(document) || discard(select('[data-private] iframe')?.contentDocument)) toast(lost());
+    for (const selector of panels) {
+      const panel = select(selector);
+      if (panel) panel.textContent = requires();
+    }
+    select('#note-modal[open]')?.close();
+    const modal = select('#segment-note-modal');
+    if (modal) modal.replaceWith(Object.assign(document.createElement('div'), {id:modal.id}));
+    select('#transcript-segment-actions-dialog[open]')?.close();
+    for (const mark of document.querySelectorAll('[data-transcript-segment-bookmark-state]')) mark.remove();
+    select('[data-media-watched-action]')?.replaceChildren();
+    const player = select('[data-media-player-progress-url-value]');
+    if (player) player.dataset.mediaPlayerProgressUrlValue = '';
+    const area = select('[data-private]');
+    if (area) {
+      area.textContent = requires();
+      delete area.dataset.current;
+    }
+    if (personalPage() && select('main')) {
+      select('main').textContent = requires();
+      document.title = requires();
+    }
+  }
+
+  function localTool(state) {
+    const area = select('[data-private]');
+    if (!area || area.hidden || !confirmed) return;
+    const name = select('[data-panel][aria-current]')?.dataset.panel;
+    if (!name || name === 'transcripts' || name === area.dataset.current) return;
+    area.dataset.current = name;
+    const id = select('[data-study]').dataset.study;
+    if (!state.signedIn) {
+      const link = document.createElement('a');
+      link.className = 'pill';
+      link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent('/' + state.lang + '/media/' + id + '?panel=' + name);
+      link.textContent = text('تسجيل الدخول','Sign in');
+      area.replaceChildren(link);
+      return;
+    }
+    const frame = document.createElement('iframe');
+    frame.title = select('[data-panel][aria-current]').textContent;
+    frame.src = '/' + state.lang + '/desktop/study/' + id + '/' + name;
+    frame.onload = () => {
+      if (!frame.isConnected) return;
+      frame.contentDocument.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
+      frame.contentWindow.addEventListener('transcript:seek', ({detail}) => {
+        const player = select('[data-study] audio');
+        player.currentTime = detail.time;
+        player.play().catch(() => {});
+      });
+    };
+    area.replaceChildren(frame);
+  }
+
+  function restoreTools(source) {
+    for (const selector of [...panels, '#segment-note-modal','#transcript-segment-actions-dialog',
+      '[data-media-watched-action]','.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]']) {
+      const previous = select(selector), fresh = select(selector, source);
+      if (!previous) continue;
+      if (!fresh) { previous.remove(); continue; }
+      if (panels.includes(selector)) {
+        fresh.hidden = previous.hidden;
+        fresh.classList.toggle('hidden',previous.hidden);
+      }
+      previous.replaceWith(fresh);
+    }
+    for (const item of document.querySelectorAll('favorite-toggle')) {
+      const current = source.getElementById(item.id);
+      if (current) item.replaceWith(current);
+      else item.remove();
+    }
+    for (const mark of source.querySelectorAll('[data-transcript-segment-bookmark-state]')) {
+      const segment = document.getElementById(mark.closest('[data-transcript-target="segment"]').id);
+      segment?.querySelector('button[data-time]')?.after(mark);
+    }
+    const player = select('[data-media-player-progress-url-value]');
+    if (player) player.dataset.mediaPlayerProgressUrlValue = select('[data-media-player-progress-url-value]',source)?.dataset.mediaPlayerProgressUrlValue || '';
+    if (personalPage() && select('main',source)) {
+      document.title = select('title',source)?.textContent || 'Faqieh';
+      select('main')?.replaceWith(select('main',source));
+    }
+  }
+
+  async function unlock(state) {
+    restore?.abort();
+    restore = new AbortController();
+    const {signal} = restore;
+    const body = document.body, url = location.href;
+    const live = !body.hasAttribute('data-local');
+    const response = await fetch(live ? url : '/desktop/v1/session', {signal, cache:'no-store'});
+    if (response.status !== 200 || response.redirected) throw new Error();
+    const content = await response.text();
+    if (signal.aborted || body !== document.body) return;
+    if (location.href !== url) throw new Error();
+    if (live) {
+      const template = document.createElement('template');
+      template.innerHTML = content;
+      const source = template.content;
+      if (!select('meta[name="faqieh-desktop"]',source) || (select('#panel-notes') && !select('#panel-notes',source))) throw new Error();
+      restoreTools(source);
+    }
+    confirmed = true;
+    if (!live) localTool({...state, signedIn:JSON.parse(content).signed_in});
+    document.documentElement.removeAttribute('data-privacy-lock');
+  }
+
+  document.addEventListener('turbo:before-render', () => restore?.abort());
+  document.addEventListener('turbo:before-visit', event => {
+    if (select('meta[data-offline-policy]')) {
+      event.preventDefault();
+      location.assign(event.detail.url);
+    }
+  });
+  document.addEventListener('click', event => {
+    if (connection && select('meta[data-offline-policy]') && event.target.closest('[data-source-tab=video],[data-media-player-target=facade]')) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      const url = new URL(location.href);
+      const audio = select('audio');
+      if (audio?.currentTime) url.searchParams.set('t', Math.floor(audio.currentTime));
+      location.replace(url);
+    }
+  }, true);
+  window.addEventListener('pagehide', () => {
+    document.documentElement.setAttribute('data-privacy-lock','');
+    document.documentElement.style.visibility = 'hidden';
+    restore?.abort();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      connection = undefined;
+      lock();
+      document.documentElement.style.visibility = '';
+      refresh();
+    }
+  });
+  window.addEventListener('offline', () => {
+    connection = false;
+    lock();
+  });
+  document.addEventListener('turbo:before-stream-render', event => {
+    if (connection === false) event.preventDefault();
+  });
+
+  return state => {
+    if (state.manual) restrictNetwork();
+    const changed = previousBody !== document.body;
+    if (!changed && state.accountVersion !== version) {
+      lock();
+      connection = false;
+    }
+    previousBody = document.body;
+    version = state.accountVersion;
+    if (!state.online) {
+      if (connection !== false || changed) lock();
+      connection = false;
+      return;
+    }
+    const returning = connection === false || document.documentElement.hasAttribute('data-privacy-lock');
+    if (connection !== true || changed) {
+      connection = true;
+      if (returning || select('[data-private]')) {
+        document.documentElement.setAttribute('data-privacy-lock','');
+        unlock(state).catch(error => {
+          if (error.name !== 'AbortError') connection = false;
+        });
+      }
+    }
+    localTool(state);
+  };
+}

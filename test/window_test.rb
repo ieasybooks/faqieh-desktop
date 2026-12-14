@@ -31,6 +31,18 @@ class WindowTest < DesktopTest
     Net::HTTP.get_response(URI("#{@origin}/_desktop/#{path}"), headers)
   end
 
+  def test_manual_mode_only_serves_local_files_and_keeps_the_current_media
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    page = Net::HTTP.get_response(URI("#{@origin}/ar/media/268454"), headers)
+    assert_includes page.body, 'data-study="268454"'
+    assert_includes page.body.force_encoding("UTF-8"), "هذه الميزة تتطلب اتصالًا بالإنترنت"
+    assert_equal "204", Net::HTTP.get_response(URI("#{@origin}/ar/media/268454/segment_notes"), headers.merge("Turbo-Frame" => "notes-list")).code
+    assert_equal "403", Net::HTTP.get_response(URI("#{@origin}/ar/desktop/study/268454/notes"), headers.merge("Sec-Fetch-Dest" => "iframe")).code
+    state = JSON.parse(get("state", headers).body)
+    assert_equal true, state["manual"]
+    assert_equal false, state["online"]
+  end
+
   def test_library_is_exclusive_to_the_authorized_window
     assert_equal "403", Net::HTTP.post_form(@launch, @form).code
     assert_equal "403", get("downloads").code

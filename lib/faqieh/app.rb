@@ -10,7 +10,8 @@ module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
     ROOT = "/_desktop"
-    ASSETS = %w[playback.mjs study.js desktop.js account.js desktop.css boot.js].freeze
+    ASSETS = %w[playback.mjs study.js desktop.js account.js privacy.js desktop.css boot.js].freeze
+    STUDY = %r{\A/(ar|en)/desktop/study/\d+/(?:notes|bookmarks|notebook)\z}
     MODES = %w[GET HEAD].freeze
 
     def initialize(server, profile, site:)
@@ -90,9 +91,20 @@ module Faqieh
       return launch(req, res) if req.path == "#{ROOT}/launch"
       return browser_return(req, res) if req.path == "#{ROOT}/oauth/return"
       raise WEBrick::HTTPStatus::Forbidden unless authorized?(req)
+      res["X-Frame-Options"] = "SAMEORIGIN" if STUDY.match?(req.path)
       if req.path.start_with?("#{ROOT}/")
         path = req.path.delete_prefix(ROOT)
-        if (path.start_with?("/oauth/") || %w[/signout /external].include?(path)) && req.request_method == "POST"
+        if path == "/offline" && req.request_method == "POST"
+          @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
+          if @profile.offline?
+            @online = false
+            @login.cancel
+            @bootstrap.synchronize { @prepared = nil }
+          else
+            probe
+          end
+          json(res, {manual: @profile.offline?})
+        elsif (path.start_with?("/oauth/") || %w[/signout /external].include?(path)) && req.request_method == "POST"
           account_action(req, res, path)
         elsif path == "/library" && req.request_method == "POST"
           change_library(res, JSON.parse(req.body))
@@ -134,7 +146,9 @@ module Faqieh
     def authorized?(req)
       return false if req["Origin"] && req["Origin"] != @origin
       return false if !MODES.include?(req.request_method) && req["Origin"] != @origin
-      return false if %w[iframe frame object embed].include?(req["Sec-Fetch-Dest"])
+      if %w[iframe frame object embed].include?(req["Sec-Fetch-Dest"])
+        return false unless req["Sec-Fetch-Dest"] == "iframe" && STUDY.match?(req.path) && req["Sec-Fetch-Site"] == "same-origin"
+      end
       req.cookies.any? { |c| c.name == "faqieh_desktop" && c.value == @session }
     end
 
@@ -293,7 +307,7 @@ module Faqieh
     end
 
     def state
-      {online: @online, signedIn: @site.signed_in?, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
+      {online: @profile.offline? ? false : @online, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
        count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
     end
@@ -346,10 +360,6 @@ module Faqieh
         downloads.wake
       when "/control"
         downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
-      when "/offline"
-        @profile.set("offline", data["value"] ? "1" : "0")
-        @login.cancel if @profile.offline?
-        probe
       when "/retry" then probe
       when "/forget"
         @recent.clear

@@ -20,6 +20,8 @@ module Faqieh
       JSON.parse(profile.get("cookies") || "[]").each { |value| @jar.parse(value, catalog.site) }
     end
 
+    attr_reader :generation
+
     def signed_in? = @account != "guest"
 
     def clear
@@ -67,6 +69,8 @@ module Faqieh
       @lock.synchronize do
         raise Superseded unless generation == @generation
         raise Catalog::Offline if @catalog.offline?
+        # Late frame responses from the previous page must not replace a sign-in return location.
+        @generation += 1 if uri.path.end_with?("/users/sign_in", "/users/sign_up")
         account(upstream["X-Faqieh-Account"]) if upstream["X-Faqieh-Account"]
         if (values = upstream.get_fields("Set-Cookie"))
           values.each { |value| @jar.parse(value, uri) }

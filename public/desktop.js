@@ -4,7 +4,7 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
-  let state, monitorPlayer, account, checking = false;
+  let state, monitorPlayer, account, privacy, checking = false, switching = false, revision = 0;
   const local = () => document.body.hasAttribute('data-local');
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
@@ -129,6 +129,7 @@
     state = next;
     monitorPlayer?.(next);
     account?.(next);
+    privacy?.(next);
     metered(next);
     const section = location.pathname.split("/")[2];
     if (local()) {
@@ -186,7 +187,8 @@
   }
 
   async function refresh() {
-    if (checking) return;
+    if (checking || switching) return;
+    const current = revision;
     checking = true;
     try {
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
@@ -204,7 +206,7 @@
         const extra = await fetch(root + 'state?ids=' + pending.splice(0,200).join(',')).then(r => r.json());
         Object.assign(next.cards, extra.cards);
       }
-      draw(next);
+      if (current === revision) draw(next);
     } finally { checking = false; }
   }
 
@@ -282,6 +284,7 @@
       button.setAttribute('aria-current','page');
       $('[data-passages]').hidden = data.panel !== 'transcripts';
       $('[data-private]').hidden = data.panel === 'transcripts';
+      if (state) privacy?.(state);
     } else if (button.closest('[data-start]') && local()) {
       const player = $('audio');
       player.currentTime = Number(button.closest('[data-start]').dataset.start);
@@ -439,7 +442,13 @@
   document.addEventListener('click', event => click(event).catch(warn), true);
   document.addEventListener('change', async event => {
     if (event.target.matches('[data-manual]')) {
-      await send('offline', {value:event.target.checked});
+      const value = event.target.checked;
+      switching = true;
+      revision++;
+      if (value && state) draw({...state, manual:true, online:false, approval:false});
+      try { await send('offline', {value}); }
+      catch (error) { warn(error); }
+      finally { switching = false; }
       await refresh();
     }
   });
@@ -462,6 +471,10 @@
   import('/_desktop/playback.mjs').then(({installPlayback}) => {
     monitorPlayer = installPlayback({send,ask,text});
     if (state) monitorPlayer(state);
+  }).catch(warn);
+  import('/_desktop/privacy.js').then(({installPrivacy}) => {
+    privacy = installPrivacy({text, toast, refresh});
+    if (state) privacy(state);
   }).catch(warn);
   import('/_desktop/account.js').then(({installAccount}) => {
     account = installAccount({send, text, toast, warn});
