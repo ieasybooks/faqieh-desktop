@@ -5,6 +5,7 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let state, monitorPlayer, account, privacy, checking = false, switching = false, revision = 0;
+  const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
@@ -376,9 +377,8 @@
       $('[data-private]').hidden = data.panel === 'transcripts';
       if (state) privacy?.(state);
     } else if (button.closest('[data-start]') && local()) {
-      const player = $('audio');
-      player.currentTime = Number(button.closest('[data-start]').dataset.start);
-      await player.play();
+      const {playAt} = await playbackModule;
+      await playAt($('audio'), Number(button.closest('[data-start]').dataset.start));
     } else if (button.matches('a')) {
       const link = new URL(button.href, location.href);
       if (link.origin !== location.origin) return;
@@ -516,7 +516,7 @@
     }
   }
 
-  function playback() {
+  function playback(playAt) {
     const player = $('[data-study] audio');
     if (!player || player.dataset.bound) return;
     player.dataset.bound = 'true';
@@ -532,10 +532,7 @@
       if (row) row.scrollIntoView({block:'nearest'});
     });
     const query = new URLSearchParams(location.search);
-    if (query.has('t')) {
-      player.currentTime = Number(query.get('t'));
-      player.play().catch(() => {});
-    }
+    if (query.has('t')) playAt(player, Number(query.get('t'))).catch(warn);
   }
 
   const warn = error => toast(error?.shortfall ? text('المساحة الإضافية المطلوبة ','Additional space needed ') + size(error.shortfall) : text('تعذّر إكمال العملية. أعد المحاولة.','Could not finish. Try again.'));
@@ -578,8 +575,9 @@
   setInterval(refresh, 1500);
   refresh();
   if (local()) document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark');
-  import('/_desktop/playback.mjs').then(({installPlayback}) => {
+  playbackModule.then(({installPlayback, playAt}) => {
     monitorPlayer = installPlayback({send,ask,text});
+    playback(playAt);
     if (state) monitorPlayer(state);
   }).catch(warn);
   import('/_desktop/privacy.js').then(({installPrivacy}) => {
@@ -591,5 +589,4 @@
     if (state) account(state);
   }).catch(warn);
   import('/_desktop/study.js').then(({install}) => install({send, text, toast, warn, state:()=>state})).catch(warn);
-  playback();
 })();

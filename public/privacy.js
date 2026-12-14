@@ -1,3 +1,5 @@
+import {playAt} from './playback.mjs';
+
 const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
 const personalPage = () => document.body.hasAttribute('data-private-page');
 const select = (selector, root = document) => root.querySelector(selector);
@@ -86,9 +88,7 @@ export function installPrivacy({text, toast, refresh}) {
       if (!frame.isConnected) return;
       frame.contentDocument.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
       frame.contentWindow.addEventListener('transcript:seek', ({detail}) => {
-        const player = select('[data-study] audio');
-        player.currentTime = detail.time;
-        player.play().catch(() => {});
+        playAt(select('[data-study] audio'), detail.time).catch(() => {});
       });
     };
     area.replaceChildren(frame);

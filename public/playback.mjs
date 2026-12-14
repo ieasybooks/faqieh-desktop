@@ -1,3 +1,37 @@
+const pending = new WeakMap();
+
+export function cancelSeek(audio) {
+  pending.get(audio)?.abort();
+}
+
+function metadata(audio) {
+  return new Promise(resolve => {
+    const controller = new AbortController();
+    pending.set(audio, controller);
+    const {signal} = controller;
+    signal.addEventListener('abort', () => {
+      pending.delete(audio);
+      resolve(false);
+    }, {once:true});
+    audio.addEventListener('loadedmetadata', () => {
+      resolve(true);
+      controller.abort();
+    }, {signal});
+    for (const name of ['error', 'pause']) {
+      audio.addEventListener(name, () => controller.abort(), {signal});
+    }
+  });
+}
+
+export async function playAt(audio, position) {
+  if (!Number.isFinite(position) || position < 0) return;
+  cancelSeek(audio);
+  if (audio.readyState < 1 && !await metadata(audio)) return;
+  if (audio.isConnected === false) return;
+  audio.currentTime = position;
+  return audio.play();
+}
+
 export class Listening {
   constructor(player, id, {confirm,now = () => performance.now()}) {
     this.audio = player;
@@ -21,13 +55,13 @@ export class Listening {
       this.clearStop();
     });
     on('timeupdate', () => {
-      if (player.readyState && !this.stop && !player.error) this.position = player.currentTime;
+      if (player.readyState && !this.replacing && !this.stop && !player.error) this.position = player.currentTime;
     });
     on('pause', () => {
-      if (player.error || this.replacing) return;
+      if (player.error) return;
       this.wantsPlay = false;
       this.clearStop();
-      if (this.saved && !this.disk && !player.ended) this.replace(false);
+      if (!this.replacing && this.saved && !this.disk && !player.ended) this.replace(false);
     });
     on('ended', () => {
       this.wantsPlay = false;
@@ -38,6 +72,7 @@ export class Listening {
 
   disconnect() {
     this.controller.abort();
+    cancelSeek(this.audio);
     this.clearStop();
     this.wantsPlay = false;
   }
@@ -49,7 +84,6 @@ export class Listening {
 
   interrupted() {
     if (!this.wantsPlay || this.replacing || this.stop || this.audio.ended) return;
-    if (!this.lost && !this.audio.error && !this.expired && this.disk === this.saved) return;
     this.stop = {at:this.now(), position:this.expired ? this.position : this.audio.currentTime || this.position};
     this.deadline = setTimeout(() => this.expire(), 30001);
     this.resume();
@@ -58,6 +92,7 @@ export class Listening {
   expire() {
     if (!this.stop) return;
     this.position = this.stop.position;
+    cancelSeek(this.audio);
     this.expired = true;
     this.wantsPlay = false;
     this.audio.pause();
@@ -73,6 +108,7 @@ export class Listening {
     if (next.manual && !this.disk && !saved) {
       this.wantsPlay = false;
       this.clearStop();
+      cancelSeek(this.audio);
       this.audio.pause();
       return;
     }
@@ -98,21 +134,36 @@ export class Listening {
     if (this.audio.error || this.disk !== this.saved || this.lost || this.expired) this.replace(true);
   }
 
-  replace(play) {
+  async replace(play) {
     if (this.replacing || this.controller.signal.aborted) return;
     const a = this.audio;
     const position = this.stop?.position ?? (this.expired ? this.position : a.currentTime);
     const rate = a.playbackRate;
+    cancelSeek(a);
     this.replacing = true;
+    this.position = position;
     this.disk = this.saved;
     this.expired = false;
     this.lost = false;
     if (play) this.retryAt = this.now() + 2000;
     else this.clearStop();
-    a.src = '/_desktop/audio/' + this.id + '?source=' + (this.disk ? 'disk' : 'stream');
-    a.currentTime = position;
-    a.playbackRate = rate;
-    this.replacing = false;
+    try {
+      a.defaultPlaybackRate = rate;
+      a.src = '/_desktop/audio/' + this.id + '?source=' + (this.disk ? 'disk' : 'stream');
+      if (a.readyState < 1 && !await metadata(a)) {
+        this.lost = true;
+        return;
+      }
+      if (this.controller.signal.aborted || a.isConnected === false) return;
+      if (this.stop && this.now() - this.stop.at > 30000) return this.expire();
+      a.currentTime = position;
+      a.playbackRate = rate;
+    } catch {
+      this.lost = true;
+      return;
+    } finally {
+      this.replacing = false;
+    }
     if (play && this.wantsPlay) a.play().catch(() => this.interrupted());
   }
 }
@@ -124,13 +175,17 @@ export function installPlayback({ask,send,text}) {
     if (accepted) await send('stream', {id});
     return accepted;
   }
+  function detach() {
+    if (!listening) cancelSeek(document.querySelector("audio"));
+    listening?.disconnect();
+    listening = null;
+  }
+  window.addEventListener('pagehide', detach);
+  document.addEventListener('turbo:before-render', detach);
   return next => {
     const player = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
     const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
-    if (listening && (listening.audio !== player || listening.id !== id)) {
-      listening.disconnect();
-      listening = null;
-    }
+    if (listening && (listening.audio !== player || listening.id !== id)) detach();
     if (!player || !id) return;
     listening ||= new Listening(player, id, {confirm});
     listening.update(next);

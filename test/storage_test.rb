@@ -94,7 +94,7 @@ class StorageTest < DesktopTest
       started.pop
       @storage.open(external)
     end
-    assert_equal external, @storage.library.directory
+    assert_equal File.realpath(external), @storage.library.directory
     assert_equal "abc", File.read(@library.partial(1))
   ensure
     stalled&.close

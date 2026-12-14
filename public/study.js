@@ -1,3 +1,5 @@
+import {cancelSeek, playAt} from './playback.mjs';
+
 const $ = (key, root = document) => root.querySelector(key);
 const clock = time => [Math.floor(time / 3600), Math.floor(time / 60) % 60, Math.floor(time) % 60]
   .map(part => String(part).padStart(2, '0')).join(':');
@@ -94,7 +96,10 @@ export function install({send, text, toast, warn, state}) {
     player.addEventListener('timeupdate', check);
     box.addEventListener('close', () => {
       player.removeEventListener('timeupdate', check);
-      if (stop) player.pause();
+      if (stop) {
+        cancelSeek(player);
+        player.pause();
+      }
     });
     box.addEventListener('click', e => {
       if (![preview,download].includes(e.target)) return;
@@ -103,8 +108,7 @@ export function install({send, text, toast, warn, state}) {
         return toast(text('تحقق من وقت البداية والنهاية','Check the start and end times'));
       if (e.target === preview) {
         stop = b;
-        player.currentTime = a;
-        player.play().catch(warn);
+        playAt(player, a).catch(warn);
       } else {
         save(download, {id:study.dataset.study, format:'mp3', start:a, end:b === duration ? player.duration || duration : b, duration:player.duration || duration}).catch(warn);
       }

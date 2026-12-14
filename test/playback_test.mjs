@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Listening} from '../public/playback.mjs';
+import {Listening, cancelSeek, playAt} from '../public/playback.mjs';
 
 class Player extends EventTarget {
   paused = false;
@@ -8,6 +8,28 @@ class Player extends EventTarget {
   playbackRate = 1.5;
   readyState = 4;
   plays = 0;
+  set src(value) {
+    this.source = value;
+    if (!this.delay) return;
+    this.readyState = 0;
+    this.paused = true;
+    this.playbackRate = 1;
+    this.error = null;
+    let time = 0;
+    Object.defineProperty(this, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: value => {
+        if (!this.readyState) throw new DOMException('No metadata', 'InvalidStateError');
+        time = value;
+      }
+    });
+  }
+  get src() { return this.source; }
+  metadata() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event('loadedmetadata'));
+  }
   pause() {
     this.paused = true;
     this.dispatchEvent(new Event('pause'));
@@ -104,5 +126,88 @@ test('repeated media errors cannot extend the original deadline', () => {
   }
   assert.equal(audio.paused,true);
   assert.equal(audio.plays,6);
+  listening.disconnect();
+});
+
+test('the most recent transcript jump wins while the file is opening', async () => {
+  const audio = new Player();
+  audio.delay = true;
+  audio.src = 'new';
+  const first = playAt(audio, 56);
+  const second = playAt(audio, 130);
+  assert.equal(audio.plays, 0);
+  audio.metadata();
+  await Promise.all([first, second]);
+  assert.equal(audio.currentTime, 130);
+  assert.equal(audio.plays, 1);
+});
+
+test('source changes wait for metadata and restore the paused position and speed', async () => {
+  const {audio,listening,update} = setup();
+  audio.delay = true;
+  update(true,true);
+  audio.pause();
+  assert.equal(audio.readyState, 0);
+  audio.metadata();
+  await Promise.resolve();
+  assert.equal(audio.currentTime,1450);
+  assert.equal(audio.playbackRate,1.5);
+  assert.equal(audio.plays,0);
+  listening.disconnect();
+});
+
+test('late metadata cannot resume after pause, departure, expiry or source error', async () => {
+  for (const action of ['resume','pause','disconnect','expire','error']) {
+    const {audio,listening,update,tick,stop} = setup();
+    audio.delay = true;
+    update(false, false);
+    stop();
+    tick(25);
+    update(true, false);
+    assert.equal(audio.plays,0);
+    if (action === 'pause') audio.pause();
+    if (action === 'disconnect') listening.disconnect();
+    if (action === 'expire') tick(6);
+    if (action === 'error') audio.dispatchEvent(new Event('error'));
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.plays,action === 'resume' ? 1 : 0, action);
+    if (action === 'resume') {
+      assert.equal(audio.currentTime,1450);
+      assert.equal(audio.playbackRate,1.5);
+    }
+    if (action === 'error') {
+      tick(3);
+      update(true, false);
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.plays,1);
+      assert.equal(audio.currentTime,1450);
+    }
+    listening.disconnect();
+  }
+});
+
+test('closing a preview before metadata loads never starts the audio', async () => {
+  const audio = new Player();
+  audio.delay = true;
+  audio.src = 'preview';
+  const result = playAt(audio, 60);
+  cancelSeek(audio);
+  audio.metadata();
+  await result;
+  assert.equal(audio.plays, 0);
+});
+
+test('late outage detection does not move the start of the thirty second window', () => {
+  const {audio,listening,update,tick,stop} = setup();
+  audio.readyState = 2;
+  stop();
+  tick(5);
+  update(false, false);
+  tick(26);
+  update(true, false);
+  assert.equal(audio.paused,true);
+  assert.equal(audio.plays,0);
   listening.disconnect();
 });
