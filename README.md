@@ -1,19 +1,34 @@
 # Faqieh Desktop
 
-A macOS app that shows the Faqieh splash screen and opens [faqieh.com/ar](https://faqieh.com/ar) in WebKit. It requires an internet connection.
+[Werb](https://github.com/AdamMusa/werb) opens [Faqieh](https://faqieh.com/ar) in the system web view. The app shows a splash screen while the site loads and requires an internet connection.
 
-Werb starts the bundled Ruby server on a temporary loopback port. The server redirects the window to Faqieh, so the live site handles navigation and sign-in.
+## Run locally
 
-## Build on Apple Silicon
-
-The preview was built with Ruby 4.0.10, Bundler 4.0.20 and Xcode command line tools. Run these commands from the repository root. The pinned Werb revision includes support for `app.bundle`.
+Install Git, Ruby and Bundler. The versions used for testing are Ruby 4.0.10 and Bundler 4.0.20.
 
 ```sh
-werb="$(mktemp -d)"
-revision=37ada6b9997b9b3726d3764e5c53b535471f2012
-curl -fsSL "https://codeload.github.com/AdamMusa/werb/tar.gz/$revision" -o "$werb/source.tar.gz"
-tar -xzf "$werb/source.tar.gz" --strip-components=1 -C "$werb"
-ruby "$werb/exe/werb" dist macos --dmg
+bundle install
+bundle exec werb dev
 ```
 
-Open `dist/Faqieh-0.1.0-macos-arm64.dmg` and drag Faqieh into Applications. This local preview uses an ad hoc signature and has no Apple notarization.
+Bundler installs Werb from its `bundle` branch for development and packaging. The lockfile pins the exact revision.
+
+## Build a package
+
+Run the following command on the target operating system and CPU architecture.
+
+```sh
+bundle exec werb dist
+```
+
+| System | Prerequisites | Output in `dist/` |
+| --- | --- | --- |
+| macOS | Xcode Command Line Tools | Disk image (`.dmg`) |
+| Windows | RubyInstaller x64 and WebView2 | Setup program (`.exe`) |
+| Linux | GTK 3 and WebKitGTK 4.1 | Debian package (`.deb`) |
+
+The macOS build uses an ad hoc signature for local testing. Windows packaging is unverified.
+
+## How it starts
+
+Werb launches a bundled Ruby server on a temporary loopback port. The server redirects the window to `https://faqieh.com/ar`, where Faqieh handles navigation and sign-in. Users do not need Ruby installed.

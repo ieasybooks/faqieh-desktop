@@ -1,17 +1,30 @@
+GIT
+  remote: https://github.com/AdamMusa/werb.git
+  revision: 678f16eb38db80f7d5e7cb494ad0c20f5b178b9f
+  branch: bundle
+  specs:
+    werb (0.2.0)
+
 GEM
   remote: https://rubygems.org/
   specs:
     webrick (1.9.2)
 
 PLATFORMS
-  arm64-darwin-25
+  aarch64-linux
+  arm64-darwin
   ruby
+  x64-mingw-ucrt
+  x86_64-darwin
+  x86_64-linux
 
 DEPENDENCIES
   webrick (~> 1.9)
+  werb!
 
 CHECKSUMS
   webrick (1.9.2) sha256=beb4a15fc474defed24a3bda4ffd88a490d517c9e4e6118c3edce59e45864131
+  werb (0.2.0)
 
 BUNDLED WITH
   4.0.20

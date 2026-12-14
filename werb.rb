@@ -2,8 +2,10 @@ Werb.configure do |app|
   app.name = "Faqieh"
   app.identifier = "com.faqieh.desktop.online"
   app.version = "0.1.0"
-  app.bundle true
+
+  app.bundle ignore: %w[/README.md /.gitignore]
   app.server = "bundle exec ruby server.rb 127.0.0.1 %{port}"
+
   app.icon = "public/icon.png"
   app.splash html: "public/splash.html"
   app.window width: 1280, height: 800
