@@ -40,7 +40,19 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) for changes tha
 
 [Release Please](https://github.com/googleapis/release-please) keeps a release PR up to date on `main` with the version and changelog. The first release is `v0.0.1`. Each release increments the patch number, including releases with new features.
 
-**Merge the release PR to ship.** GitHub Actions builds all five installers from the tag and publishes the draft release once all five are attached. If a build or upload fails, rerun the failed jobs in **Actions → Release** for the same tag.
+**Keep the release PR open until milestone acceptance is complete.** Merging it starts a tagged build. The workflow keeps the GitHub release in draft until the five packages pass verification, the signed feed and sources are attached, and GitHub Pages deploys the APT repository and stable installer links. Rerun failed jobs for the same tag in **Actions → Release**.
+
+## Release configuration
+
+Enable GitHub Pages with GitHub Actions as its source. Restrict the `desktop-release` environment to approved release tags. Use the same public keys throughout the release. Store private keys in environment secrets. Development builds use disposable test keys or leave app-managed updates disabled.
+
+| Purpose | Environment variables in GitHub Actions | Environment secrets in GitHub Actions |
+| --- | --- | --- |
+| Whole-app updates and Sparkle | `UPDATE_PUBLIC_PEM` (Ed25519) | `UPDATE_PRIVATE_PEM` |
+| APT | `APT_PUBLIC_KEY` (ASCII armor), `APT_FINGERPRINT` | `APT_PRIVATE_KEY` (dedicated signing key usable in batch mode) |
+| Apple | `DEVELOPER_ID` (certificate identity), `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER` | `MAC_CERTIFICATE_BASE64` (PKCS#12), `MAC_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY` |
+
+On macOS and Windows a background check uses the signed manifest from the latest release. An installer becomes available after its length, digest and Ed25519 signature match. Restarting rechecks the package. macOS uses Sparkle and Windows uses Werb Setup with a backup for rollback. On Debian and Ubuntu the release installer registers the repository at `https://ieasybooks.github.io/faqieh-desktop/apt` and limits it to Faqieh. APT schedules updates independently of manual offline mode.
 
 Pull request builds keep their installers as GitHub Actions artifacts for seven days.
 

@@ -62,6 +62,10 @@ jobs:
             file: Faqieh-${{ needs.version.outputs.version }}-windows-x86_64-setup.exe
     runs-on: ${{ matrix.runner }}
     name: Build ${{ matrix.file }}
+    environment: ${{ inputs.publish && 'desktop-release' || 'desktop-test' }}
+    env:
+      FAQIEH_PUBLISH: ${{ inputs.publish }}
+      FAQIEH_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,13 +73,30 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "4.0"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
       - name: Run the desktop tests
+        shell: bash
         run: |
           bundle install
           bundle exec ruby test/all.rb
+          node --test test/playback_test.mjs
+          ruby packaging/ui.rb
       - name: Install WebKitGTK development headers
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev dpkg-dev
+          bundle exec ruby packaging/test_apt.rb
+      - name: Prepare the scoped APT key
+        if: runner.os == 'Linux' && inputs.publish
+        env:
+          APT_PUBLIC_KEY: ${{ vars.APT_PUBLIC_KEY }}
+        run: |
+          printf '%s' "$APT_PUBLIC_KEY" | gpg --dearmor > "$RUNNER_TEMP/faqieh.gpg"
+          test -s "$RUNNER_TEMP/faqieh.gpg"
+          echo "FAQIEH_APT_KEY=$RUNNER_TEMP/faqieh.gpg" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           repository: matz/spinel
@@ -86,15 +107,47 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
-            echo "C:\msys64\usr\bin" >> "$GITHUB_PATH"
-            echo "C:\msys64\ucrt64\bin" >> "$GITHUB_PATH"
+            printf '%s\n' 'C:\msys64\usr\bin' 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
             export PATH="$PATH:/c/msys64/ucrt64/bin:/c/msys64/usr/bin"
           fi
           make -C build/spinel deps
           make -C build/spinel -k -j4 || test -x build/spinel/bin/spinel
           echo "SPINEL=$GITHUB_WORKSPACE/build/spinel/bin/spinel" >> "$GITHUB_ENV"
+      - name: Build the Windows clip helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:MSYSTEM = 'UCRT64'
+          $env:CHERE_INVOKING = '1'
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'bash packaging/codecs.sh'
+      - name: Prepare Apple signing and notarization
+        if: runner.os == 'macOS' && inputs.publish
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER }}
+        run: bash packaging/apple-signing.sh
       - name: Bundle Ruby and build the installer
+        env:
+          UPDATE_PUBLIC_PEM: ${{ vars.UPDATE_PUBLIC_PEM }}
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
         run: ruby packaging/build.rb
+      - name: Exercise a rejected and a successful Sparkle upgrade
+        if: runner.os == 'macOS'
+        run: ruby packaging/test_sparkle.rb
+      - name: Attach the codec sources
+        if: matrix.runner == 'macos-15'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codec-sources.tar
+          path: build/codec-sources.tar
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.file }}
@@ -108,21 +161,55 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
     needs: [version, build]
     runs-on: ubuntu-24.04
+    environment: desktop-release
     permissions:
       contents: write
+    env:
+      FAQIEH_VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
           digest-mismatch: error
-      - name: Publish the five installers
+      - name: Sign and verify all five packages
+        env:
+          UPDATE_PRIVATE_PEM: ${{ secrets.UPDATE_PRIVATE_PEM }}
+          UPDATE_PUBLIC_PEM: ${{ vars.UPDATE_PUBLIC_PEM }}
+        run: ruby packaging/sign.rb
+      - name: Install the Debian package tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev
+      - name: Sign APT indexes
+        env:
+          APT_PRIVATE_KEY: ${{ secrets.APT_PRIVATE_KEY }}
+          APT_PUBLIC_KEY: ${{ vars.APT_PUBLIC_KEY }}
+          FAQIEH_APT_SIGNER: ${{ vars.APT_FINGERPRINT }}
+        run: |
+          test -n "$FAQIEH_APT_SIGNER"
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          export FAQIEH_APT_KEY="$RUNNER_TEMP/faqieh.gpg"
+          printf '%s' "$APT_PUBLIC_KEY" | gpg --dearmor > "$FAQIEH_APT_KEY"
+          printf '%s' "$APT_PRIVATE_KEY" | gpg --batch --import
+          ruby packaging/apt.rb dist/faqieh_"${FAQIEH_VERSION}"_*.deb
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+      - name: Attach verified assets to the draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           files=(
+            dist/updates.json dist/codec-sources.tar
             dist/Faqieh-"$VERSION"-macos-{arm64,x86_64}.dmg
             dist/faqieh_"${VERSION}"_{amd64,arm64}.deb
             dist/Faqieh-"$VERSION"-windows-x86_64-setup.exe
@@ -138,4 +225,25 @@ jobs:
           fi
 
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: github-pages
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/deploy-pages@v4
+
+  finish:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish after the signed repository is available
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
