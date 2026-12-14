@@ -1,6 +1,9 @@
-<section class="study" data-study="<%= @id %>">
+<section class="study" data-study="<%= @id %>" data-language-code="<%= @language %>" data-duration="<%= JSON.parse(@item["metadata"])["duration"].to_i %>">
   <div>
     <div class="cover">
+      <% if (digest = @library.picture("media", @id, JSON.parse(@item["metadata"])["image"])) %>
+        <img src="/_desktop/images/<%= digest %>" alt="">
+      <% end %>
       <audio controls preload="metadata" src="/_desktop/audio/<%= @id %>"></audio>
     </div>
     <h1 dir="auto"><%= h(@title) %></h1>
@@ -24,13 +27,14 @@
     </nav>
     <p hidden data-private><%= t(:requires) %></p>
     <div data-passages>
-      <% if @languages.length > 1 %>
-        <div class="actions">
+      <div class="actions">
+        <% if @language %><button class="pill" data-transcript-export title="<%= t(:export_text) %>"><%= icon("download") %><%= t(:export_text) %></button><% end %>
+        <% if @languages.length > 1 %>
           <% @languages.each do |lang| %>
-            <a class="pill" href="<%= link("media/#{@id}", language: lang) %>"><%= lang == "ar" ? "العربية" : "English" %></a>
+            <a class="pill" data-transcript-language="<%= lang %>" <%= 'aria-current="true"' if @language == lang %> href="<%= link("media/#{@id}", language: lang, t: nil) %>"><%= lang == "ar" ? "العربية" : "English" %></a>
           <% end %>
-        </div>
-      <% end %>
+        <% end %>
+      </div>
       <% if @segments.empty? %><p><%= t(:no_transcript) %></p><% end %>
       <% @segments.each do |row| %>
         <div class="transcript-segment" data-start="<%= row["start"] %>" data-end="<%= row["finish"] %>">

@@ -1,5 +1,6 @@
 require "webrick"
 require_relative "storage"
+require_relative "exports"
 require_relative "site"
 require_relative "stream"
 require_relative "view"
@@ -8,7 +9,7 @@ module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
     ROOT = "/_desktop"
-    ASSETS = %w[desktop.js desktop.css boot.js].freeze
+    ASSETS = %w[study.js desktop.js desktop.css boot.js].freeze
     MODES = %w[GET HEAD].freeze
 
     def initialize(server, profile, site:)
@@ -89,6 +90,8 @@ module Faqieh
         path = req.path.delete_prefix(ROOT)
         if path == "/library" && req.request_method == "POST"
           change_library(res, JSON.parse(req.body))
+        elsif path == "/export" && req.request_method == "POST"
+          export(res, JSON.parse(req.body))
         elsif path == "/prepare"
           local(req, res, path)
         else
@@ -229,6 +232,14 @@ module Faqieh
       {online: @online, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
        count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
+    end
+
+    def export(res, data)
+      json(res, Exports.new(library, @catalog).save(data))
+    rescue Exports::Pending
+      json(res, {pending: true})
+    rescue IOError, SystemCallError
+      json(res, {error: "export"}, 409)
     end
 
     def change_library(res, data)

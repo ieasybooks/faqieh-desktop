@@ -415,7 +415,8 @@
     const player = $('[data-study] audio');
     if (!player || player.dataset.bound) return;
     player.dataset.bound = 'true';
-    const rows = all('[data-start]');
+    let rows = all('[data-start]');
+    document.addEventListener('transcript-changed', () => { rows = all('[data-start]'); });
     let current;
     player.addEventListener('timeupdate', () => {
       const row = rows.find(e => player.currentTime >= +e.dataset.start && player.currentTime < +e.dataset.end);
@@ -456,5 +457,6 @@
   setInterval(refresh, 1500);
   refresh();
   if (local()) document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark');
+  import('/_desktop/study.js').then(({install}) => install({send, text, toast, warn, state:()=>state})).catch(warn);
   playback();
 })();

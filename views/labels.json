@@ -282,5 +282,9 @@
   "local_search": [
     "البحث في التنزيلات",
     "Search downloads"
+  ],
+  "export_text": [
+    "تحميل التفريغ",
+    "Download transcript"
   ]
 }
