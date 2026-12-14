@@ -286,5 +286,17 @@
   "export_text": [
     "تحميل التفريغ",
     "Download transcript"
+  ],
+  "account": [
+    "إدارة الحساب",
+    "Manage account"
+  ],
+  "signout": [
+    "تسجيل الخروج",
+    "Sign out"
+  ],
+  "signin": [
+    "تسجيل الدخول",
+    "Sign in"
   ]
 }

@@ -4,7 +4,7 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
-  let state, monitorPlayer, checking = false;
+  let state, monitorPlayer, account, checking = false;
   const local = () => document.body.hasAttribute('data-local');
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
@@ -22,9 +22,9 @@
     notice.timer = setTimeout(() => notice.remove(), 5000);
   }
 
-  async function send(action, data = {}) {
+  async function send(action, data = {}, headers = {}) {
     const response = await fetch(root + action, {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+      method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
     const body = await response.json();
     if (!response.ok) throw Object.assign(new Error(body.error), body);
@@ -128,6 +128,7 @@
     }
     state = next;
     monitorPlayer?.(next);
+    account?.(next);
     metered(next);
     const section = location.pathname.split("/")[2];
     if (local()) {
@@ -461,6 +462,10 @@
   import('/_desktop/playback.mjs').then(({installPlayback}) => {
     monitorPlayer = installPlayback({send,ask,text});
     if (state) monitorPlayer(state);
+  }).catch(warn);
+  import('/_desktop/account.js').then(({installAccount}) => {
+    account = installAccount({send, text, toast, warn});
+    if (state) account(state);
   }).catch(warn);
   import('/_desktop/study.js').then(({install}) => install({send, text, toast, warn, state:()=>state})).catch(warn);
   playback();

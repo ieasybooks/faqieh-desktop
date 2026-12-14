@@ -2,6 +2,7 @@ require "webrick"
 require_relative "storage"
 require_relative "exports"
 require_relative "site"
+require_relative "browser"
 require_relative "stream"
 require_relative "view"
 
@@ -9,7 +10,7 @@ module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
     ROOT = "/_desktop"
-    ASSETS = %w[playback.mjs study.js desktop.js desktop.css boot.js].freeze
+    ASSETS = %w[playback.mjs study.js desktop.js account.js desktop.css boot.js].freeze
     MODES = %w[GET HEAD].freeze
 
     def initialize(server, profile, site:)
@@ -21,7 +22,8 @@ module Faqieh
       @launch = SecureRandom.hex(32)
       @session = SecureRandom.hex(32)
       @catalog = Catalog.new(site, offline: -> { @profile.offline? })
-      @site = Site.new(@catalog, profile)
+      @site = Site.new(@catalog, profile) { @recent.clear }
+      @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
       @await_metered = true
       @storage = Storage.new(profile, @catalog, active: -> { online? && !@await_metered }) do |queue|
@@ -86,10 +88,13 @@ module Faqieh
       res["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'"
       raise WEBrick::HTTPStatus::Forbidden unless req["host"] == @host
       return launch(req, res) if req.path == "#{ROOT}/launch"
+      return browser_return(req, res) if req.path == "#{ROOT}/oauth/return"
       raise WEBrick::HTTPStatus::Forbidden unless authorized?(req)
       if req.path.start_with?("#{ROOT}/")
         path = req.path.delete_prefix(ROOT)
-        if path == "/library" && req.request_method == "POST"
+        if (path.start_with?("/oauth/") || %w[/signout /external].include?(path)) && req.request_method == "POST"
+          account_action(req, res, path)
+        elsif path == "/library" && req.request_method == "POST"
           change_library(res, JSON.parse(req.body))
         elsif path == "/export" && req.request_method == "POST"
           export(res, JSON.parse(req.body))
@@ -101,6 +106,8 @@ module Faqieh
       else
         live(req, res)
       end
+    rescue Site::Superseded
+      res.status = 204
     rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
       @storage.damaged
       json(res, {error: "damaged"}, 409)
@@ -146,7 +153,52 @@ module Faqieh
       File.read(File.join(PUBLIC, "splash.html")).sub("</body>") { "#{extra}</body>" }
     end
 
+    def browser_return(req, res)
+      raise WEBrick::HTTPStatus::Forbidden unless req.request_method == "GET" && @login.receive(req.query)
+      res["Content-Type"] = "text/plain; charset=utf-8"
+      res.body = @profile.language == "ar" ? "يمكنك الآن العودة إلى تطبيق فقيه." : "You can now return to Faqieh."
+    end
+
+    def account_action(req, res, path)
+      data = JSON.parse(req.body || "{}")
+      case path
+      when "/signout" then sign_out
+      when "/oauth/start"
+        raise Catalog::Offline unless online?
+        url, attempt = @login.start(data.fetch("provider"), @profile.language)
+        Browser.open(url)
+        return json(res, {attempt:})
+      when "/oauth/status" then return json(res, {status: @login.status(data.fetch("attempt"))})
+      when "/oauth/exchange" then return exchange(req, res, data.fetch("attempt"))
+      when "/oauth/cancel" then @login.cancel(data.fetch("attempt"))
+      when "/external" then Browser.open(data.fetch("url"))
+      else raise WEBrick::HTTPStatus::NotFound
+      end
+      json(res, {})
+    end
+
+    def exchange(req, res, attempt)
+      raise Catalog::Offline unless online?
+      path, grant = @login.take(attempt)
+      return json(res, {failed: true}) unless grant
+      response = WEBrick::HTTPResponse.new(@server.config)
+      @site.visit(req, response, path:, body: JSON.generate(grant))
+      json(res, response.status == 200 ? JSON.parse(response.body) : {failed: true})
+    end
+
+    def sign_out
+      @site.clear
+      @login.cancel
+      @bootstrap.synchronize { @prepared = nil }
+      @recent.clear
+    end
+
     def live(req, res)
+      # Devise's normal sign-out expires remembered logins on other devices.
+      if req.path.match?(%r{\A/(?:ar/|en/)?users/sign_out\z}) && !MODES.include?(req.request_method)
+        sign_out
+        return redirect(res, "#{ROOT}/home")
+      end
       if (font = req.path[%r{\A/assets/(NotoNaskhArabicUI(?:-Numerals)?)-[a-f0-9]+\.woff2\z}, 1])
         return file(req, res, File.join(PUBLIC, "ui", "#{font}.woff2"))
       end
@@ -241,7 +293,7 @@ module Faqieh
     end
 
     def state
-      {online: @online, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
+      {online: @online, signedIn: @site.signed_in?, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
        count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
     end
@@ -296,6 +348,7 @@ module Faqieh
         downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
       when "/offline"
         @profile.set("offline", data["value"] ? "1" : "0")
+        @login.cancel if @profile.offline?
         probe
       when "/retry" then probe
       when "/forget"
