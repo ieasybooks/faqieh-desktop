@@ -21,9 +21,10 @@
       <% if @issue == "damaged" %>
         <button class="pill" data-restore><%= t(:restore) %></button>
       <% elsif !@issue %>
-      <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= t(:retry) %></button>
+        <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= t(:retry) %></button>
       <% end %>
     </div>
+    <% unless @issue %><p class="muted" data-manual-hint hidden><%= t(:manual_hint) %></p><% end %>
   </section>
 <% else %>
   <div class="actions sort">

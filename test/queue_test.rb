@@ -38,6 +38,42 @@ class QueueTest < DesktopTest
     assert_equal 13, batch.next_job["id"]
   end
 
+  def test_backoff_still_needs_permission_to_resume_on_a_metered_connection
+    queue = downloads(media(1))
+    @library.enqueue(media(1))
+    @library.run("UPDATE media SET retry_at=?", Time.now.to_i + 60)
+    assert_nil queue.next_job
+    assert queue.pending?
+    queue.control("pause", 1)
+    refute queue.pending?
+  end
+
+  def test_metered_consent_applies_only_to_the_existing_connection_and_queue
+    gate = Faqieh::MeteredQueue.new
+    @library.enqueue(media(1))
+    queue = downloads(media(1))
+    gate.connect(queue, true)
+    first = gate.approval
+    assert gate.prompt?
+    gate.respond(first, false)
+    gate.connect(queue, nil)
+    refute gate.prompt?
+    assert_equal first, gate.approval
+    gate.connect(queue, true, reconnect: true)
+    gate.respond(first, true)
+    assert gate.prompt?
+    second = gate.approval
+    gate.connect(downloads(media(1)), true)
+    gate.respond(second, true)
+    assert gate.prompt?
+    gate.respond(gate.approval, true)
+    assert_nil gate.approval
+    gate.connect(queue, true)
+    queue.control("cancel", 1)
+    gate.reconcile
+    assert_nil gate.approval
+  end
+
   def test_space_before_start_and_skipped_audio
     batch = downloads(playlist(10, 1..80, missing: [1, 2, 3, 4, 5]))
     assert_equal [75, 5], batch.offer(10).values_at(:count, :skipped)

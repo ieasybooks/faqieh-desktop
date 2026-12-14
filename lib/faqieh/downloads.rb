@@ -116,6 +116,11 @@ module Faqieh
       end
     end
 
+    def pending?
+      !!library.first("SELECT 1 FROM media WHERE state='queued' LIMIT 1") ||
+        !!library.first("SELECT 1 FROM media WHERE transcript_failed=2 LIMIT 1")
+    end
+
     def next_job
       library.first("SELECT * FROM media WHERE transcript_failed=2 LIMIT 1") ||
         library.first("SELECT * FROM media WHERE state='queued' AND retry_at<=? ORDER BY individual DESC,queued_at LIMIT 1", Time.now.to_f)

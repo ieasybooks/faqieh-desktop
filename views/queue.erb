@@ -1,11 +1,12 @@
 <h1><%= t(:downloads) %></h1>
 <%= partial("tabs") %>
+<button class="pill" data-approve-metered hidden><%= t(:resume_metered) %></button>
 <% @items.each do |row| %>
   <% if row["children"] %>
-    <section class="batch" data-batch="<%= row["id"] %>">
+    <section class="batch" data-batch="<%= row["id"] %>" data-total="<%= row["count"] %>">
       <div class="actions">
         <h3 dir="auto"><%= h(row["title"]) %></h3>
-        <span data-coverage><%= row["done"] %> / <%= row["count"] %></span>
+        <span data-coverage aria-live="polite"><%= number(row["done"]) %> / <%= number(row["count"]) %></span>
         <% action = row["paused"] == 1 ? "resume" : "pause" %>
         <button class="pill" data-control="<%= action %>"><%= t(action) %></button>
         <button class="pill" data-control="cancel"><%= t(:cancel) %></button>
@@ -19,4 +20,4 @@
     <%= partial("transfer", row:) %>
   <% end %>
 <% end %>
-<% if @items.empty? %><p class="empty"><%= t(:idle) %></p><% end %>
+<p class="empty" data-idle <%= "hidden" if @items.any? %>><%= t(:idle) %></p>

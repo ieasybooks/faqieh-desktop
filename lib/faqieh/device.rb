@@ -20,18 +20,18 @@ module Faqieh
       if Gem.win_platform?
         command = '[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile().GetConnectionCost().NetworkCostType'
         output, status = Open3.capture2("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
-        status.success? && %w[Fixed Variable].include?(output.strip)
+        %w[Fixed Variable].include?(output.strip) if status.success? && !output.strip.empty? && output.strip != 'Unknown'
       elsif RUBY_PLATFORM.include?("darwin")
-        output, status = Open3.capture2("/usr/sbin/scutil", "--nwi")
-        status.success? && output.match?(/\b(expensive|constrained)\b/i)
+        output, status = Open3.capture2(File.expand_path("../../runtime/FaqiehNetwork", __dir__))
+        output.strip == "metered" if status.success?
       else
         output, status = Open3.capture2("gdbus", "call", "--system", "--dest", "org.freedesktop.NetworkManager",
           "--object-path", "/org/freedesktop/NetworkManager", "--method", "org.freedesktop.DBus.Properties.Get",
           "org.freedesktop.NetworkManager", "Metered", err: File::NULL)
-        status.success? && output.match?(/uint32 [13]>/)
+        output.match?(/uint32 [13]>/) if status.success? && output.match?(/uint32 [1-4]>/)
       end
     rescue Errno::ENOENT
-      false
+      nil
     end
   end
 end

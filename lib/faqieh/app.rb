@@ -1,5 +1,6 @@
 require "webrick"
 require_relative "storage"
+require_relative "metered_queue"
 require_relative "exports"
 require_relative "site"
 require_relative "browser"
@@ -28,9 +29,9 @@ module Faqieh
       @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
       @updates = Updates.new(profile, online: -> { online? })
-      @await_metered = true
-      @storage = Storage.new(profile, @catalog, active: -> { online? && !@await_metered }) do |queue|
-        @await_metered = @online.nil? || (!!@metered && !!queue.next_job)
+      @cost = MeteredQueue.new
+      @storage = Storage.new(profile, @catalog, active: -> { online? && !@cost.approval }) do |queue|
+        @cost.connect(queue, nil)
       end
       @checks = Mutex.new
       @bootstrap = Mutex.new
@@ -73,14 +74,14 @@ module Faqieh
     def probe
       @checks.synchronize do
         connected = !@profile.offline? && @catalog.reachable?
-        metered = connected && Device.metered?
-        if connected && (!@online || @metered != metered)
-          @await_metered = metered && !!downloads.next_job
+        cost = Device.metered? if connected
+        @storage.use do
+          previous = @cost.metered
+          @cost.connect(downloads, cost, reconnect: !@online) if connected
+          @stream_approval = nil if connected != @online || previous != @cost.metered
+          @online = connected
+          downloads.wake if online?
         end
-        @stream_approval = nil if connected != @online || metered != @metered
-        @metered = metered
-        @online = connected
-        downloads.wake if online?
         @updates.poll if online?
       end
     end
@@ -105,6 +106,9 @@ module Faqieh
           rescue Release::Invalid
             json(res, {error: "update"}, 422)
           end
+        elsif path == "/retry" && req.request_method == "POST"
+          probe
+          @storage.use { json(res, state) }
         elsif path == "/offline" && req.request_method == "POST"
           @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
           if @profile.offline?
@@ -320,7 +324,8 @@ module Faqieh
     def state
       {online: @profile.offline? ? false : @online, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
-       update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
+       update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
+       approval: online? && @cost.approval, prompt: @cost.prompt?}
     end
 
     def export(res, data)
@@ -359,7 +364,9 @@ module Faqieh
       when "/remove"
         ids = Array(data["ids"]).map { Integer(it) }.uniq
         list = Integer(data["playlist"]) if data["playlist"]
-        return json(res, downloads.removal(ids, list, data["confirmation"]))
+        removal = downloads.removal(ids, list, data["confirmation"])
+        @cost.reconcile if removal[:accepted]
+        return json(res, removal)
       when "/check"
         raise Catalog::Offline unless online?
         downloads.feed.request
@@ -367,11 +374,11 @@ module Faqieh
       when "/stream"
         @stream_approval = Integer(data.fetch("id"))
       when "/metered"
-        @await_metered = false
+        @cost.respond(data.fetch("approval"), data["approved"])
         downloads.wake
       when "/control"
         downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
-      when "/retry" then probe
+        @cost.reconcile
       when "/forget"
         @recent.clear
       when "/language"
@@ -388,7 +395,7 @@ module Faqieh
         @disk_id = id
         file(req, res, library.audio(row), row.fetch("type"))
       elsif online?
-        if @metered && @disk_id == id && @stream_approval != id
+        if @cost.metered && @disk_id == id && @stream_approval != id
           return json(res, {error: "metered"}, 409)
         end
         source = URI(@catalog.manifest("media", id).fetch("audio").fetch("url"))

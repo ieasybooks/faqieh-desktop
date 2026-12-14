@@ -85,11 +85,10 @@
   let prompted = false;
   async function metered(next) {
     if (!next.approval) { prompted = false; return; }
-    if (prompted) return;
-    prompted = true;
-    if (await ask(text('الاتصال محدود. هل تريد استئناف التنزيلات؟','Metered connection. Resume downloads?'),text('استئناف','Resume'))) {
-      await send('metered');
-    }
+    if (prompted === next.approval || !next.prompt) return;
+    prompted = next.approval;
+    const approved = await ask(text('الاتصال محدود. هل تريد استئناف التنزيلات؟','Metered connection. Resume downloads?'),text('استئناف','Resume'));
+    await send('metered', {approval:next.approval, approved});
   }
 
 
@@ -162,7 +161,9 @@
     monitorPlayer?.(next);
     account?.(next);
     privacy?.(next);
-    metered(next);
+    metered(next).catch(warn);
+    const resume = $('[data-approve-metered]');
+    if (resume) resume.hidden = !next.approval;
     const section = location.pathname.split("/")[2];
     if (local()) {
       const current = ["media", "queue"].includes(section) ? "downloads" : section;
@@ -175,6 +176,8 @@
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
     all('[data-outage]').forEach(el => el.hidden = next.manual);
+    const hint = $('[data-manual-hint]');
+    if (hint) hint.hidden = !next.manual;
     searchScope(next).catch(warn);
     const entry = $('a[href="/_desktop/downloads"]');
     if (entry) {
@@ -207,16 +210,27 @@
           $('[data-failure]', row).textContent = card.state === 'failed' ? text('تعذّر التنزيل','Download failed') : text('مساحة التخزين غير كافية','Not enough space');
           const retry = $('[data-control=pause],[data-control=resume]', row);
           retry.dataset.control = 'resume';
-          retry.textContent = text('إعادة المحاولة','Retry');
+          retry.textContent = card.state === 'space' ? text('استئناف','Resume') : text('إعادة المحاولة','Retry');
         }
       }
     }
     for (const list of all('[data-batch]')) {
-      const remaining = list.querySelectorAll('[data-transfer]').length;
-      const total = Number($('[data-coverage]',list).textContent.split('/').pop());
-      $('[data-coverage]',list).textContent = (total - remaining) + ' / ' + total;
-      if (!remaining) list.remove();
+      const remaining = Array.from(list.querySelectorAll('[data-transfer]'));
+      const total = Number(list.dataset.total);
+      const done = countLabel(total - remaining.length);
+      if (!remaining.length) {
+        list.remove();
+        continue;
+      }
+      const failed = remaining.every(row => next.cards[row.dataset.transfer]?.state === 'failed');
+      const summary = failed
+        ? text('اكتمل تنزيل ' + done + ' من ' + countLabel(total), 'Downloaded ' + done + ' of ' + countLabel(total))
+        : done + ' / ' + countLabel(total);
+      const coverage = $('[data-coverage]', list);
+      if (coverage.textContent !== summary) coverage.textContent = summary;
     }
+    const idle = $('[data-idle]');
+    if (idle) idle.hidden = next.count > 0;
   }
 
   async function refresh() {
@@ -254,6 +268,10 @@
         appUpdate(update, state.online);
       } finally { button.disabled = false; }
       return;
+    }
+    if (button.matches('[data-approve-metered]')) {
+      await send('metered', {approval:state.approval, approved:true});
+      return refresh();
     }
     if (button.matches('[data-history]')) return history[data.history]();
     if (button.matches('[data-menu]')) {
@@ -316,7 +334,6 @@
     } else if (button.matches('[data-control]')) {
       const transfer = button.closest('[data-transfer]');
       const id = transfer?.dataset.transfer || button.closest('[data-batch]').dataset.batch;
-      if (state.approval && data.control === 'resume') await send('metered');
       const owner = transfer?.closest('[data-batch]')?.dataset.batch;
       await send('control', {id, list:!transfer, owner, action:data.control});
       location.reload();

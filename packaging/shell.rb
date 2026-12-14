@@ -36,6 +36,11 @@ module Shell
     FileUtils.cp_r("#{root}/shell/.", source)
     FileUtils.cp_r("#{root}/shells/#{platform}/.", folder)
     windows_updates(source) if Gem.win_platform?
+    if platform.start_with?("macos")
+      FileUtils.mkdir_p("runtime")
+      system("xcrun", "clang", "-Os", "-fblocks", "-framework", "Network", "packaging/macos-network.c",
+             "-o", "runtime/FaqiehNetwork", exception: true)
+    end
     desktop = File.join(source, "desktop_core.rb")
     code = File.read(desktop)
     original = "Desktop.load_url($app_url)"

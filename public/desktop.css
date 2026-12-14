@@ -2,7 +2,8 @@
 [data-desktop-download] svg { flex-shrink: 0; }
 [data-desktop-download]:disabled { opacity: .6; cursor: default; }
 [data-count] { position: relative; }
-[data-count]::after { content: attr(data-count); position: absolute; inset-inline-end: 0; top: 0; background: var(--color-primary); color: white; font-size: .825rem; border-radius: 1rem; padding-inline: 6px; }
+[data-count][aria-current]::after { background: var(--color-input); color: var(--color-primary); }
+[data-count]::after { content: attr(data-count); position: absolute; inset-inline-end: 3px; top: 3px; background: var(--color-primary); color: white; font-size: .825rem; border-radius: 1rem; padding-inline: 6px; }
 #connection { position: relative; z-index: 65; display: none; font-size: .95rem; }
 [data-disconnected] #connection { display: block; }
 #connection summary { display: flex; align-items: center; gap: 6px; white-space: nowrap; padding: 6px 10px; border-radius: 24px; background: var(--color-muted); cursor: pointer; }
@@ -58,6 +59,10 @@
   & .transfer { border-bottom: var(--line); padding-block: 16px; }
   & .transfer h3 { flex: 1; }
   & progress, & input { accent-color: var(--ink); }
+  & progress { border-radius: 1rem; overflow: hidden; height: 6px; background: var(--color-border); }
+  & progress::-webkit-progress-bar { background: var(--color-border); }
+  & progress::-webkit-progress-value { background: var(--ink); }
+  & [data-approve-metered] { margin-block-start: 1rem; }
   & mark { background: #ffe089; color: #182920; }
 }
 .dark [data-local] { --ink: var(--color-accent); }

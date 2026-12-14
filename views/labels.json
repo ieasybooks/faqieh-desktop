@@ -306,5 +306,13 @@
   "check_app": [
     "التحقق من التحديثات",
     "Check for updates"
+  ],
+  "resume_metered": [
+    "استئناف التنزيلات على الاتصال المحدود",
+    "Resume downloads on this metered connection"
+  ],
+  "manual_hint": [
+    "أوقف «العمل دون اتصال» من قائمة «دون اتصال» أعلى الصفحة للاتصال بفقيه.",
+    "To reconnect, open Offline in the header and turn off Work offline."
   ]
 }
