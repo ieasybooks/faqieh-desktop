@@ -3,6 +3,7 @@ require_relative "storage"
 require_relative "exports"
 require_relative "site"
 require_relative "browser"
+require_relative "updates"
 require_relative "stream"
 require_relative "view"
 
@@ -26,6 +27,7 @@ module Faqieh
       @site = Site.new(@catalog, profile) { @recent.clear }
       @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
+      @updates = Updates.new(profile, online: -> { online? })
       @await_metered = true
       @storage = Storage.new(profile, @catalog, active: -> { online? && !@await_metered }) do |queue|
         @await_metered = @online.nil? || (!!@metered && !!queue.next_job)
@@ -59,6 +61,7 @@ module Faqieh
       @stopping = true
       FileUtils.rm_f(@launch_file)
       @monitor&.join
+      @updates.stop
       @storage.stop
       @profile.close
     end
@@ -78,6 +81,7 @@ module Faqieh
         @metered = metered
         @online = connected
         downloads.wake if online?
+        @updates.poll if online?
       end
     end
 
@@ -94,7 +98,14 @@ module Faqieh
       res["X-Frame-Options"] = "SAMEORIGIN" if STUDY.match?(req.path)
       if req.path.start_with?("#{ROOT}/")
         path = req.path.delete_prefix(ROOT)
-        if path == "/offline" && req.request_method == "POST"
+        if path == "/update" && req.request_method == "POST"
+          begin
+            JSON.parse(req.body)["install"] ? @updates.install : @updates.poll(manual: true)
+            json(res, @updates.state)
+          rescue Release::Invalid
+            json(res, {error: "update"}, 422)
+          end
+        elsif path == "/offline" && req.request_method == "POST"
           @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
           if @profile.offline?
             @online = false
@@ -309,7 +320,7 @@ module Faqieh
     def state
       {online: @profile.offline? ? false : @online, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
-       count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
+       update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
     end
 
     def export(res, data)

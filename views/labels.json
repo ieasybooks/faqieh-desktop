@@ -298,5 +298,13 @@
   "signin": [
     "تسجيل الدخول",
     "Sign in"
+  ],
+  "updates": [
+    "تحديثات فقيه",
+    "Faqieh updates"
+  ],
+  "check_app": [
+    "التحقق من التحديثات",
+    "Check for updates"
   ]
 }

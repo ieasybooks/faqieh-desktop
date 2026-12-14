@@ -105,6 +105,38 @@
     header.append(menu);
   }
 
+  function appUpdate(update, online) {
+    const output = $('[data-update-status]');
+    if (output) {
+      const labels = {
+        apt: text('يتولّى مدير تحديثات النظام تحديث فقيه.','Your system updater manages Faqieh updates.'),
+        current: text('لديك أحدث إصدار.','Faqieh is up to date.'),
+        checking: text('جارٍ التحقق من التحديثات…','Checking for updates…'),
+        development: text('نسخة تجريبية','Development build'),
+        error: text('تعذّر إكمال التحديث. أعد المحاولة.','Update failed. Try again.'),
+        ready: text('تحديث فقيه جاهز','Faqieh update ready'),
+        installing: text('جارٍ تثبيت التحديث…','Installing update…')
+      };
+      const candidate = update.status === 'apt' && update.available ? ' · ' + update.available : '';
+      output.textContent = update.status === 'ready' ? update.version : update.version + ' · ' + labels[update.status] + candidate;
+      const check = $('[data-update-check]');
+      check.hidden = ['development','apt','ready','installing'].includes(update.status);
+      check.disabled = !online || update.status === 'checking';
+    }
+    const ready = $('#desktop-update');
+    if (update.status !== 'ready') return ready?.remove();
+    if (ready) return;
+    const notice = document.createElement('aside');
+    notice.id = 'desktop-update';
+    notice.textContent = text('تحديث فقيه جاهز','Faqieh update ready') + ' · ' + update.available;
+    const restart = document.createElement('button');
+    restart.dataset.installUpdate = '';
+    restart.textContent = text('إعادة التشغيل والتحديث','Restart and update');
+    notice.append(restart);
+    if (output) output.after(notice);
+    else document.body.append(notice);
+  }
+
   function draw(next) {
     if (state && next.generation !== state.generation && local() && !$('[data-study]')) {
       location.reload();
@@ -138,6 +170,7 @@
       active?.setAttribute("aria-current", "page");
     }
     navigation();
+    appUpdate(next.update, next.online);
     document.documentElement.toggleAttribute('data-disconnected', !next.online);
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
@@ -214,6 +247,14 @@
     const button = event.target.closest('button,a');
     if (!button) return;
     const data = button.dataset;
+    if (button.matches('[data-update-check],[data-install-update]')) {
+      button.disabled = true;
+      try {
+        const update = await send('update', {install:button.hasAttribute('data-install-update')});
+        appUpdate(update, state.online);
+      } finally { button.disabled = false; }
+      return;
+    }
     if (button.matches('[data-history]')) return history[data.history]();
     if (button.matches('[data-menu]')) {
       const expanded = $('#side-menu-drawer').toggleAttribute('data-expanded');

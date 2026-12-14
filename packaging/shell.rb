@@ -2,6 +2,30 @@ require "fileutils"
 require "werb"
 
 module Shell
+  # Werb closes its Windows server job with the window. Launch the installer
+  # from the shell so it can wait for Ruby and the web view to exit.
+  def self.windows_updates(source)
+    file = File.join(source, "desktop_windows.rb")
+    shell = File.read(file)
+    raise "Check the Werb window timer" unless shell.sub!("    if a == 1\n      Win.KillTimer(window, 1) if check_server", <<~'SPINEL'.rstrip)
+      if a == 1
+        Win.KillTimer(window, 1) if check_server
+      elsif a == 3
+        pid = Process.pid.to_s
+        request = "#{$profile}/tmp/update-#{pid}-#{$server_port}"
+        if File.exist?(request)
+          Win.KillTimer(window, 3)
+          values = File.read(request).split("|")
+          folder = "#{$profile}/updates"
+          version = values[0]
+          package = "#{folder}/Faqieh-#{version}-windows-x86_64-setup.exe"
+          Process.spawn("#{folder}/FaqiehUpdate.exe", File.dirname(File.expand_path($0)), package, version, values[1], pid, values[2], chdir: folder, out: File::NULL, err: File::NULL)
+        end
+    SPINEL
+    raise "Check the Werb Windows run loop" unless shell.sub!("    message = Win.malloc(64)", "    Win.SetTimer($window, 3, 500, nil)\n    message = Win.malloc(64)")
+    File.write(file, shell)
+  end
+
   def self.build
     root = Gem.loaded_specs.fetch("werb").full_gem_path
     platform = Werb.platform
@@ -11,6 +35,7 @@ module Shell
     FileUtils.mkdir_p([source, folder])
     FileUtils.cp_r("#{root}/shell/.", source)
     FileUtils.cp_r("#{root}/shells/#{platform}/.", folder)
+    windows_updates(source) if Gem.win_platform?
     desktop = File.join(source, "desktop_core.rb")
     code = File.read(desktop)
     original = "Desktop.load_url($app_url)"
@@ -29,7 +54,7 @@ module Shell
     main = File.join(source, "shell.rb")
     code = File.read(main)
     code.sub!("target = ARGV[0]", '$profile = ENV["FAQIEH_DATA"] || ""' + "\n" + "target = ARGV[0]")
-    raise "Check the Werb data folder" unless code.sub!(/    data = data_folder\(identity\.settings.*$/, '\\0' + "\n" + '    $profile = data')
+    raise "Check the Werb data folder" unless code.sub!(/    data = data_folder\(identity\.settings.*$/, '\\0' + "\n" + '    $profile = data' + "\n" + '    ENV["FAQIEH_WINDOW_PID"] = Process.pid.to_s')
     File.write(main, code)
     shell = Gem.win_platform? ? "werb.exe" : "werb"
     Dir.chdir(source) do
