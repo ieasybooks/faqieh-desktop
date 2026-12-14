@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize releases from main while allowing independent pull request builds.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - name: Find the next release version
+        id: next
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          patch=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' |
+            sed -nE 's/^v0\.0\.([1-9][0-9]*)$/\1/p' | sort -n | tail -1)
+          echo "version=0.0.$((patch + 1))" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            file: Faqieh-${{ needs.version.outputs.version }}-macos-arm64.dmg
+          - runner: macos-15-intel
+            file: Faqieh-${{ needs.version.outputs.version }}-macos-x86_64.dmg
+          - runner: ubuntu-24.04
+            file: faqieh_${{ needs.version.outputs.version }}_amd64.deb
+          - runner: ubuntu-24.04-arm
+            file: faqieh_${{ needs.version.outputs.version }}_arm64.deb
+          - runner: windows-2025
+            file: Faqieh-${{ needs.version.outputs.version }}-windows-x86_64-setup.exe
+    runs-on: ${{ matrix.runner }}
+    name: Build ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+      - run: bundle exec werb dist
+        env:
+          FAQIEH_VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Publish the five installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          shopt -s nullglob
+          files=(dist/Faqieh-"$VERSION"-*.dmg dist/faqieh_"$VERSION"_*.deb dist/Faqieh-"$VERSION"-*.exe)
+          test "${#files[@]}" -eq 5
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+
+          # GitHub ignores --target when a tag already exists.
+          existing=$(git ls-remote --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/v$VERSION")
+          if [[ -n "$existing" ]]; then
+            echo "::error::Tag v$VERSION already exists"
+            exit 1
+          fi
+
+          gh release create "v$VERSION" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Faqieh $VERSION" --generate-notes --fail-on-no-commits

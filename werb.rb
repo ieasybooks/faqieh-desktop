@@ -1,7 +1,7 @@
 Werb.configure do |app|
   app.name = "Faqieh"
   app.identifier = "com.faqieh.desktop.online"
-  app.version = "0.1.0"
+  app.version = ENV.fetch("FAQIEH_VERSION", "0.0.1")
 
   app.bundle ignore: %w[/README.md /.gitignore]
   app.server = "bundle exec ruby server.rb 127.0.0.1 %{port}"

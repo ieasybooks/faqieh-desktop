@@ -23,11 +23,17 @@ bundle exec werb dist
 
 | System | Prerequisites | Output in `dist/` |
 | --- | --- | --- |
-| macOS | Xcode Command Line Tools | Disk image (`.dmg`) |
-| Windows | RubyInstaller x64 and WebView2 | Setup program (`.exe`) |
-| Linux | GTK 3 and WebKitGTK 4.1 | Debian package (`.deb`) |
+| macOS (Apple Silicon or Intel) | Xcode Command Line Tools | Disk image (`.dmg`) |
+| Windows (x64) | RubyInstaller x64 and WebView2 | Setup program (`.exe`) |
+| Linux (AMD64 or ARM64) | GTK 3 and WebKitGTK 4.1 | Debian package (`.deb`) |
 
-The macOS build uses an ad hoc signature for local testing. Windows packaging is unverified.
+Local builds default to `0.0.1`. Set `FAQIEH_VERSION` to override the version. macOS apps use an ad hoc signature and lack notarization. Windows installers are unsigned.
+
+## Release
+
+Pull requests build all five installers and keep them as GitHub Actions artifacts for seven days.
+
+To publish, open [Actions → Release](https://github.com/ieasybooks/faqieh-desktop/actions/workflows/release.yml), choose **Run workflow** and select `main`. The workflow starts at `v0.0.1` and increments the highest published `v0.0.x` patch number. After all five builds succeed, it tags the commit it built and attaches the installers to one GitHub release.
 
 ## How it starts
 
