@@ -1,0 +1,8 @@
+<article class="transfer" data-transfer="<%= row["id"] %>">
+  <h3 dir="auto"><%= h(row["title"]) %></h3>
+  <progress value="<%= row["bytes"] %>" max="<%= row["total"] %>"></progress>
+  <span data-failure><%= t(row["state"]) if %w[space failed].include?(row["state"]) %></span>
+  <% action = row["state"] == "queued" && row["owner_paused"] != 1 ? "pause" : "resume" %>
+  <button class="pill" data-control="<%= action %>"><%= t(row["state"] == "failed" ? "retry" : action) %></button>
+  <button class="pill" data-control="cancel"><%= t(:cancel) %></button>
+</article>

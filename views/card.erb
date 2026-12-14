@@ -1,11 +1,22 @@
+<% data = JSON.parse(row["metadata"]) %>
 <article class="media-card">
-  <a href="/_desktop/media/<%= row["id"] %>" data-open-media="<%= row["id"] %>">
+  <a href="<%= media_link(row) %>" data-open-media="<%= row["id"] %>">
     <div class="cover">
-      <%= icon("play") %>
-      <bdi dir="ltr"><%= duration(row) %></bdi>
+      <% if (digest = @library.picture("media", row["id"], data["image"])) %>
+        <img src="/_desktop/images/<%= digest %>" alt="" loading="lazy">
+      <% else %>
+        <%= icon("play") %>
+      <% end %>
+      <bdi dir="ltr"><%= time(data["duration"]) %></bdi>
     </div>
-    <h3 dir="auto"><%= h(row["title"]) %></h3>
+    <h3 dir="auto"><%= row["position"] && "#{row["position"]}. " %><%= h(row["title"]) %></h3>
   </a>
   <button data-desktop-download="media" data-id="<%= row["id"] %>" title="<%= t(:saved) %>" aria-label="<%= t(:saved) %>"><%= icon("check") %></button>
+  <label hidden class="select-row"><input type="checkbox" value="<%= row["id"] %>" aria-label="<%= h(row["title"]) %>"></label>
+  <div class="muted"><%= h((data["speakers"] + data["channels"]).map { it["name"] }.join(" · ")) %></div>
   <bdi class="muted" dir="ltr"><%= bytes(row["total"]) %></bdi>
+  <% if row["excluded"] == 1 %><p><%= t(:excluded) %></p><% end %>
+  <% if row["transcript_failed"] == 1 %>
+    <p><%= t(:text_failed) %> <button class="pill" data-retry-text="<%= row["id"] %>"><%= t(:retry) %></button></p>
+  <% end %>
 </article>

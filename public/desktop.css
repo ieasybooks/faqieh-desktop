@@ -61,3 +61,17 @@
   & mark { background: #ffe089; color: #182920; }
 }
 .dark [data-local] { --ink: var(--color-accent); }
+[data-local] .media-card button[data-retry-text] { position: static; }
+[data-local] .media-card .select-row { position: absolute; inset-inline-end: 24px; top: 24px; cursor: pointer; }
+[data-local] .select-row input { width: 24px; height: 24px; }
+[data-local] .cover img { width: 100%; height: 100%; object-fit: cover; }
+[data-local] .author-image { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
+[data-local] details summary { cursor: pointer; }
+[data-local] .batch { padding: 12px; border-bottom: var(--line); }
+[data-local] .batch h3 { flex: 1; }
+.desktop-dialog { color: var(--color-foreground); background: var(--color-input); padding: 24px; max-width: min(420px,90vw); max-height: 85vh; border-radius: 20px; margin: auto; border: 1px solid var(--color-border); }
+.desktop-dialog::backdrop { background: #10252955; }
+.desktop-dialog p { white-space: pre-line; font-size: 1.05rem; line-height: 1.9; }
+.desktop-dialog form { display: flex; gap: 12px; margin-top: 16px; }
+.desktop-dialog button { cursor: pointer; padding: 10px 18px; border-radius: 24px; border: 1px solid var(--color-border); }
+.desktop-dialog button[value=accept] { background: var(--color-primary); color: white; }

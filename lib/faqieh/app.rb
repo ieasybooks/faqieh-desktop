@@ -22,7 +22,8 @@ module Faqieh
       @site = Site.new(@catalog, profile)
       @library = Library.new(profile.library_path)
       @online = nil
-      @downloads = Downloads.new(@library, @catalog, active: -> { online? })
+      @await_metered = true
+      @downloads = Downloads.new(@library, @catalog, active: -> { online? && !@await_metered })
       @checks = Mutex.new
       @bootstrap = Mutex.new
       @launch_file = File.join(profile.directory, "tmp", "launch-#{server.config[:Port]}.html")
@@ -61,7 +62,13 @@ module Faqieh
 
     def probe
       @checks.synchronize do
-        @online = !@profile.offline? && @catalog.reachable?
+        connected = !@profile.offline? && @catalog.reachable?
+        metered = connected && Device.metered?
+        if connected && (!@online || @metered != metered)
+          @await_metered = metered && !!@downloads.next_job
+        end
+        @metered = metered
+        @online = connected
         @downloads.wake if online?
       end
     end
@@ -80,6 +87,8 @@ module Faqieh
       else
         live(req, res)
       end
+    rescue Downloads::NoSpace => e
+      json(res, {error: "space", shortfall: e.shortfall}, 409)
     rescue *Catalog::TRANSPORT, Catalog::Failure => e
       warn "Connection: #{e.class}"
       @online = false if e.is_a?(IOError) || e.is_a?(SocketError)
@@ -157,11 +166,14 @@ module Faqieh
         @site.visit(req, response, path:)
         raise Catalog::Failure unless response.status.between?(200, 399)
         @bootstrap.synchronize { @prepared = [path, response] }
-        @online = true
         json(res, {path:})
       when "/state"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         json(res, state.merge(cards: @library.cards(ids)))
+      when %r{\A/images/([0-9a-f]{64})\z}
+        digest = $1
+        row = @library.first("SELECT mime FROM pictures WHERE digest=?", digest) || raise(WEBrick::HTTPStatus::NotFound)
+        file(req, res, @library.picture_file(digest), row["mime"])
       when %r{\A/audio/(\d+)\z}
         audio(req, res, Integer($1))
       when %r{\A/ui/([\w.-]+\.(?:svg|css|woff2))\z}
@@ -184,7 +196,7 @@ module Faqieh
 
     def state
       {online: @online, manual: @profile.offline?, saved: @library.any?, lang: @profile.language,
-       count: @library.first("SELECT count(*) n FROM media WHERE saved_at IS NULL")["n"]}
+       count: @library.queue_count, metered: @metered, approval: online? && @await_metered}
     end
 
     def action(res, path, data)
@@ -192,8 +204,18 @@ module Faqieh
       when "/download"
         raise Catalog::Offline unless online?
         @downloads.add(Integer(data.fetch("id")))
+      when "/playlist"
+        raise Catalog::Offline unless online?
+        return json(res, @downloads.offer(Integer(data.fetch("id")), data["confirmation"]))
+      when "/remove"
+        ids = Array(data["ids"]).map { Integer(it) }.uniq
+        list = Integer(data["playlist"]) if data["playlist"]
+        return json(res, @downloads.removal(ids, list, data["confirmation"]))
+      when "/metered"
+        @await_metered = false
+        @downloads.wake
       when "/control"
-        @downloads.control(data.fetch("action"), Integer(data.fetch("id")))
+        @downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
       when "/offline"
         @profile.set("offline", data["value"] ? "1" : "0")
         probe

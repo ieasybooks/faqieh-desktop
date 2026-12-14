@@ -1,15 +1,24 @@
 require "digest"
 require "base64"
 require_relative "catalog"
+require_relative "device"
 require_relative "library"
 
 module Faqieh
   class Downloads
     Interrupted = Class.new(StandardError)
+    class NoSpace < StandardError
+      attr_reader :shortfall
+      def initialize(shortfall)
+        @shortfall = shortfall
+      end
+    end
+
     attr_reader :library
 
-    def initialize(library, catalog, active:)
+    def initialize(library, catalog, active:, device: Device)
       @library, @catalog, @active = library, catalog, active
+      @device = device
       @guard = Mutex.new
       @idle = ConditionVariable.new
       @stopping = false
@@ -52,25 +61,52 @@ module Faqieh
     def add(id)
       record = @catalog.manifest("media", id)
       raise ArgumentError unless record["audio"]
-      library.enqueue(record)
-      wake
+      @guard.synchronize do
+        check_space(record.dig("audio", "bytes")) unless library.item(id)
+        library.enqueue(record)
+        library.reconcile(id)
+        @idle.broadcast
+      end
     end
 
-    def control(action, id)
+    def offer(id, confirmation = nil)
+      record = @catalog.manifest("playlist", id)
       @guard.synchronize do
-        row = library.item(id)
-        return unless row
-        case action
-        when "cancel", "remove"
-          return if row["saved_at"] && action == "cancel"
-          library.run("DELETE FROM media WHERE id=?", id)
-          FileUtils.rm_f([library.partial(id), library.audio(row), *%w[ar en].map { library.transcript(id, it) }])
-        when "pause"
-          library.run("UPDATE media SET state='paused' WHERE id=? AND saved_at IS NULL", id)
-        when "resume"
-          library.run("UPDATE media SET state='queued', attempts=0, retry_at=0 WHERE id=? AND saved_at IS NULL", id)
+        offer = library.describe_batch(record)
+        key = Digest::SHA256.hexdigest(JSON.generate([id, offer, record["media"].map { [it["id"], it.dig("audio", "checksum")] }]))
+        return offer.merge(confirmation: key) unless key == confirmation
+        check_space(offer.fetch(:bytes))
+        library.store_playlist(record, confirm: true)
+        @idle.broadcast
+      end
+      library.artwork("playlist", record, @catalog)
+      {accepted: true}
+    end
+
+    def removal(ids, list_id, confirmation)
+      @guard.synchronize do
+        ids = library.removable(list_id) if list_id
+        details = library.removal(ids, list_id)
+        key = Digest::SHA256.hexdigest(JSON.generate([ids, list_id, details]))
+        return details.merge(confirmation: key) unless key == confirmation
+        library.remove(ids, list_id)
+        {accepted: true}
+      end
+    end
+
+    def check_space(needed)
+      shortfall = needed + library.queued_bytes - @device.free_bytes(library.directory)
+      raise NoSpace, shortfall if shortfall.positive?
+    end
+
+    def control(action, id, list: false, owner: nil)
+      @guard.synchronize do
+        if list
+          library.control_list(id, action)
+        elsif action == "retry_text"
+          library.run("UPDATE media SET transcript_failed=2 WHERE id=? AND saved_at IS NOT NULL", id)
         else
-          raise ArgumentError
+          library.change_request(id, action, owner:)
         end
         @idle.broadcast
       end
@@ -90,9 +126,10 @@ module Faqieh
       raise Catalog::Failure, "Audio no longer available" unless source
       fetch_audio(row, source)
       transcripts(record)
+      library.artwork("media", record, @catalog) if ready? && library.saved(id)
     rescue Interrupted
       # A queued row is resumable after process exit, drive loss or an outage.
-    rescue Errno::ENOSPC
+    rescue Errno::ENOSPC, SQLite3::FullException
       library.run("UPDATE media SET state='space' WHERE id=? AND state='queued'", id)
     rescue *Catalog::TRANSPORT, Catalog::Failure, KeyError, ArgumentError, JSON::ParserError => error
       warn "Download #{id}: #{error.class}"
@@ -165,7 +202,8 @@ module Faqieh
           response.read_body do |bytes|
             check(row)
             file.write(bytes)
-            if file.pos - reported >= 262_144
+            if file.pos - reported >= 4_194_304
+              raise Errno::ENOSPC if @device.free_bytes(library.directory) < total - file.pos
               file.flush
               reported = file.pos
               library.run("UPDATE media SET bytes=? WHERE id=? AND queued_at=?", reported, id, row["queued_at"])

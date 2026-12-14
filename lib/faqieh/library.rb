@@ -1,7 +1,9 @@
 require_relative "database"
+require_relative "collections"
 
 module Faqieh
   class Library < Database
+    include Collections
     TYPES = { "audio/webm" => "webm", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
               "audio/ogg" => "ogg", "audio/wav" => "wav", "audio/x-wav" => "wav", "audio/flac" => "flac" }.freeze
 
@@ -43,16 +45,19 @@ module Faqieh
       source = record.fetch("audio")
       type = source.fetch("type").split(";").first
       raise ArgumentError unless TYPES.key?(type) && source.fetch("bytes").positive?
-      metadata = record.except("audio")
+      metadata = record.except("audio", "position")
       run(<<~SQL, id, record.fetch("title"), JSON.generate(metadata), type, source.fetch("bytes"), source["checksum"], individual ? 1 : 0, Time.now.to_f)
         INSERT INTO media(id,title,metadata,type,total,checksum,individual,queued_at)
         VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET individual=max(individual,excluded.individual),
+          attempts=CASE WHEN state='failed' THEN 0 ELSE attempts END,
+          retry_at=CASE WHEN state='failed' THEN 0 ELSE retry_at END,
           state=CASE WHEN saved_at IS NULL AND state='failed' THEN 'queued' ELSE state END
       SQL
     end
 
     def complete(id, digest)
+      associate(JSON.parse(item(id).fetch("metadata")))
       run("UPDATE media SET state='saved', transcript_failed=2, digest=?, bytes=total, saved_at=? WHERE id=?", digest, Time.now.to_f, id)
     end
 

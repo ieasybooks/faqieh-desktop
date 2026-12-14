@@ -34,7 +34,19 @@ module Faqieh
         order = params["sort"] == "size" ? "total" : "saved_at"
         @items = @library.run("SELECT * FROM media WHERE saved_at IS NOT NULL ORDER BY #{order} DESC LIMIT 50 OFFSET ?", @offset)
       when "queue"
-        @items = @library.run("SELECT * FROM media WHERE saved_at IS NULL ORDER BY individual DESC,queued_at LIMIT 100")
+        @items = @library.queue
+      when "speakers", "channels", "playlists"
+        @group = Integer(@params["id"]) if @params["id"]
+        @items = @library.collection(@tab, @group, offset: @offset)
+        if @group
+          if @tab == "playlists"
+            @playlist = @library.playlist(@group) || raise(WEBrick::HTTPStatus::NotFound)
+            @title = @playlist["title"]
+            @items_count = @library.first("SELECT count(*) n FROM media m JOIN members b ON m.id=b.media_id WHERE b.playlist_id=? AND m.saved_at IS NOT NULL", @group)["n"]
+          else
+            @title = @library.first("SELECT name FROM authors WHERE kind=? AND author_id=?", @tab, @group)&.fetch("name") || @title
+          end
+        end
       end
       content = partial(%w[speakers channels playlists].include?(@tab) ? "groups" : @tab)
       values = {"title" => h(@title), "query" => h(@query), "content" => content}
@@ -52,7 +64,23 @@ module Faqieh
     def icon(key) = ICONS.fetch(key)
     def time(value) = format("%02d:%02d", value.to_i / 60, value.to_i % 60)
     def bytes(size) = format("%.1f MB", size / 1_048_576.0)
-    def duration(row) = time(JSON.parse(row["metadata"])["duration"])
+
+    def media_link(row)
+      suffix = @playlist ? "?list=#{@playlist["id"]}" : ""
+      prefix = @online && row["excluded"] != 1 ? "/#{@lang}" : "/_desktop"
+      "#{prefix}/media/#{row["id"]}#{suffix}"
+    end
+
+    def group_link(id)
+      @tab == "playlists" && @online ? "/#{@lang}/playlists/#{id}" : "/_desktop/#{@tab}?id=#{id}"
+    end
+
+    def group_image(row)
+      return @library.picture("playlist", row["id"], row["image"]) if @tab == "playlists"
+      media = @library.first("SELECT m.id,m.metadata FROM media m JOIN authors a ON m.id=a.media_id WHERE a.kind=? AND a.author_id=? LIMIT 1", @tab, row["id"])
+      author = JSON.parse(media["metadata"])[@tab].find { it["id"] == row["id"] }
+      @library.picture("media", media["id"], author["image"])
+    end
 
     def highlight(text)
       words = Library.normalize(@query).scan(/[[:alnum:]]+/)

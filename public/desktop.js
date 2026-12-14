@@ -27,9 +27,71 @@
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
     });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.error);
+    if (!response.ok) throw Object.assign(new Error(body.error), body);
     return body;
   }
+
+  const countLabel = n => n.toLocaleString(text('ar-EG','en'));
+  const size = bytes => new Intl.NumberFormat(text('ar-EG','en'), {maximumFractionDigits:1}).format(
+    bytes / (bytes >= 1e9 ? 1e9 : 1e6)) + (bytes >= 1e9 ? ' GB' : ' MB');
+
+  function ask(message, label) {
+    return new Promise(resolve => {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'desktop-dialog';
+      const description = document.createElement('p');
+      description.textContent = message;
+      dialog.append(description);
+      const form = document.createElement('form');
+      form.method = 'dialog';
+      for (const [key, value] of [['accept',label],['cancel',text('إلغاء','Cancel')]]) {
+        const button = document.createElement('button');
+        button.textContent = value;
+        button.value = key;
+        form.append(button);
+      }
+      dialog.append(form);
+      document.body.append(dialog);
+      dialog.onclose = () => { resolve(dialog.returnValue === 'accept'); dialog.remove(); };
+      dialog.showModal();
+    });
+  }
+
+  async function playlist(id) {
+    let offer = await send('playlist', {id});
+    while (!offer.accepted) {
+      const skipped = offer.skipped ? text('بلا صوتيات فقيه','Without Faqieh audio') + ' · ' + countLabel(offer.skipped) : '';
+      const count = text('مواد متبقية','Remaining media') + ' · ' + countLabel(offer.count) + text(' من ',' of ') + countLabel(offer.total);
+      const description = [count, size(offer.bytes), skipped].filter(Boolean).join('\n');
+      if (!offer.count && offer.total === offer.skipped) return toast(description);
+      if (!await ask(description, text('تنزيل قائمة التشغيل','Download playlist'))) return;
+      offer = await send('playlist', {id, confirmation:offer.confirmation});
+    }
+    await refresh();
+  }
+
+  async function remove(data) {
+    let offer = await send('remove', data);
+    while (!offer.accepted) {
+      const impact = offer.playlists.length ? text('ستفقد هذه القوائم الوصول إلى المادة دون اتصال','Offline access will be lost in these playlists') : '';
+      const message = [text('إزالة التنزيل','Remove download') + ' · ' + countLabel(offer.count), size(offer.bytes), impact, ...offer.playlists].filter(Boolean).join('\n');
+      if (!await ask(message, text('إزالة التنزيل','Remove download'))) return;
+      offer = await send('remove', {...data, confirmation:offer.confirmation});
+    }
+    if (local()) location.replace(root + 'downloads');
+    else await refresh();
+  }
+
+  let prompted = false;
+  async function metered(next) {
+    if (!next.approval) { prompted = false; return; }
+    if (prompted) return;
+    prompted = true;
+    if (await ask(text('الاتصال محدود. هل تريد استئناف التنزيلات؟','Metered connection. Resume downloads?'),text('استئناف','Resume'))) {
+      await send('metered');
+    }
+  }
+
 
   function navigation() {
     const header = $('[data-desktop-navigation]');
@@ -45,6 +107,7 @@
 
   function draw(next) {
     state = next;
+    metered(next);
     const section = location.pathname.split("/")[2];
     if (local()) {
       const current = ["media", "queue"].includes(section) ? "downloads" : section;
@@ -81,7 +144,21 @@
     for (const row of all('[data-transfer]')) {
       const card = next.cards[row.dataset.transfer];
       if (card?.saved_at) row.remove();
-      else if (card) $('progress', row).value = card.bytes;
+      else if (card) {
+        $('progress', row).value = card.bytes;
+        if (card.state === 'failed' || card.state === 'space') {
+          $('[data-failure]', row).textContent = card.state === 'failed' ? text('تعذّر التنزيل','Download failed') : text('مساحة التخزين غير كافية','Not enough space');
+          const retry = $('[data-control=pause],[data-control=resume]', row);
+          retry.dataset.control = 'resume';
+          retry.textContent = text('إعادة المحاولة','Retry');
+        }
+      }
+    }
+    for (const list of all('[data-batch]')) {
+      const remaining = list.querySelectorAll('[data-transfer]').length;
+      const total = Number($('[data-coverage]',list).textContent.split('/').pop());
+      $('[data-coverage]',list).textContent = (total - remaining) + ' / ' + total;
+      if (!remaining) list.remove();
     }
   }
 
@@ -111,22 +188,40 @@
     } else if (button.matches('[data-retry]')) {
       await send('retry');
       await refresh();
+    } else if (button.matches('[data-select]')) {
+      const select = $('[data-remove-many]').hidden;
+      $('[data-remove-many]').hidden = !select;
+      all('.select-row').forEach(el => el.hidden = !select);
+      all('.media-card [data-desktop-download]').forEach(el => el.hidden = select);
+    } else if (button.matches('[data-remove-many]')) {
+      const ids = all('.select-row input:checked').map(input => input.value);
+      if (ids.length) await remove({ids});
+    } else if (button.matches('[data-remove-list]')) {
+      await remove({playlist:data.removeList});
+    } else if (button.matches('[data-retry-text]')) {
+      await send('control', {id:data.retryText,action:'retry_text'});
+      button.closest('p').remove();
+    } else if (button.matches('[data-desktop-download=playlist]')) {
+      event.preventDefault();
+      button.disabled = true;
+      try { await playlist(data.id); } finally { button.disabled = false; }
     } else if (button.matches('[data-desktop-download=media]')) {
       event.preventDefault();
       const id = data.id, card = state?.cards[id];
       button.disabled = true;
       try {
         if (card?.saved_at) {
-          if (confirm(text('إزالة التنزيل؟','Remove download?'))) {
-            await send('control', {action:'remove', id});
-            if (local()) location.replace(root + 'downloads');
-          }
+          return await remove({ids:[id]});
         } else if (card) await send('control', {action:'cancel', id});
         else await send('download', {id});
         await refresh();
       } finally { button.disabled = false; }
     } else if (button.matches('[data-control]')) {
-      await send('control', {id: button.closest('[data-transfer]').dataset.transfer, action:data.control});
+      const transfer = button.closest('[data-transfer]');
+      const id = transfer?.dataset.transfer || button.closest('[data-batch]').dataset.batch;
+      if (state.approval && data.control === 'resume') await send('metered');
+      const owner = transfer?.closest('[data-batch]')?.dataset.batch;
+      await send('control', {id, list:!transfer, owner, action:data.control});
       location.reload();
     } else if (button.matches('[data-panel]')) {
       all('[data-panel]').forEach(el => el.removeAttribute('aria-current'));
@@ -173,7 +268,7 @@
     }
   }
 
-  const warn = () => toast(text('تعذّر إكمال العملية. أعد المحاولة.','Could not finish. Try again.'));
+  const warn = error => toast(error?.shortfall ? text('المساحة الإضافية المطلوبة ','Additional space needed ') + size(error.shortfall) : text('تعذّر إكمال العملية. أعد المحاولة.','Could not finish. Try again.'));
   document.addEventListener('click', event => click(event).catch(warn), true);
   document.addEventListener('change', async event => {
     if (event.target.matches('[data-manual]')) {

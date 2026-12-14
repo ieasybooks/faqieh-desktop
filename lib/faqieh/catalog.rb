@@ -53,6 +53,20 @@ module Faqieh
       result
     end
 
+    def picture(url)
+      uri = URI(url)
+      body = +"".b
+      request(uri, Net::HTTP::Get.new(uri)) do |response|
+        raise Failure unless response.code == "200" && %w[image/jpeg image/png image/webp].include?(response.content_type)
+        response.read_body do |chunk|
+          body << chunk
+          raise Failure if body.bytesize > 4_194_304
+        end
+        raise Failure if body.empty?
+        return [body, response.content_type]
+      end
+    end
+
     def segments(id, lang)
       raise ArgumentError unless %w[ar en].include?(lang)
       data = json("/api/v1/media/#{Integer(id)}/transcripts/#{lang}?full=true&fields=content,start_time,end_time").fetch("data")

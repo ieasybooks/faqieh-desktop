@@ -28,6 +28,7 @@ class DesktopTest < Minitest::Test
     FileUtils.mkdir_p(@library.folder(id))
     File.write(@library.audio(@library.item(id)), "abcdefgh")
     @library.complete(id, Digest::SHA256.hexdigest("abcdefgh"))
+    @library.run("UPDATE media SET transcript_failed=0 WHERE id=?", id)
   end
 
   def segment(start, content)

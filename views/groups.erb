@@ -1,1 +1,29 @@
-<h1><%= h(@title) %></h1>
+<header class="heading">
+  <h1><%= h(@title) %></h1>
+  <% if @playlist %>
+    <span><%= @items_count %> / <%= @playlist["total"] %> <%= t(:device) %></span>
+    <a class="pill" data-online href="/<%= @lang %>/playlists/<%= @playlist["id"] %>"><%= t(:full) %></a>
+    <button class="pill" data-remove-list="<%= @playlist["id"] %>"><%= t(:remove) %></button>
+  <% end %>
+</header>
+<div class="cards">
+  <% @items.each do |row| %>
+    <% if @group %>
+      <%= partial("card", row:) %>
+    <% else %>
+      <article class="media-card">
+        <a href="<%= group_link(row["id"]) %>">
+          <% if (digest = group_image(row)) %>
+            <img class="author-image" src="/_desktop/images/<%= digest %>" alt="" loading="lazy">
+          <% end %>
+          <h3 dir="auto"><%= h(row["title"]) %></h3>
+          <span><%= row["saved"] %> <%= t(:device) %></span>
+        </a>
+        <% if @tab == "playlists" %>
+          <button data-remove-list="<%= row["id"] %>" title="<%= t(:remove) %>"><%= icon("trash-2") %></button>
+        <% end %>
+      </article>
+    <% end %>
+  <% end %>
+</div>
+<%= partial("pagination", count: @items.length) %>

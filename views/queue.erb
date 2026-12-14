@@ -1,11 +1,22 @@
 <h1><%= t(:downloads) %></h1>
 <%= partial("tabs") %>
 <% @items.each do |row| %>
-  <article class="transfer" data-transfer="<%= row["id"] %>">
-    <h3 dir="auto"><%= h(row["title"]) %></h3>
-    <progress value="<%= row["bytes"] %>" max="<%= row["total"] %>"></progress>
-    <% action = row["state"] == "queued" ? "pause" : "resume" %>
-    <button class="pill" data-control="<%= action %>"><%= t(action) %></button>
-    <button class="pill" data-control="cancel"><%= t(:cancel) %></button>
-  </article>
+  <% if row["children"] %>
+    <section class="batch" data-batch="<%= row["id"] %>">
+      <div class="actions">
+        <h3 dir="auto"><%= h(row["title"]) %></h3>
+        <span data-coverage><%= row["done"] %> / <%= row["count"] %></span>
+        <% action = row["paused"] == 1 ? "resume" : "pause" %>
+        <button class="pill" data-control="<%= action %>"><%= t(action) %></button>
+        <button class="pill" data-control="cancel"><%= t(:cancel) %></button>
+      </div>
+      <details>
+        <summary><%= t(:media) %></summary>
+        <% row["children"].each do |child| %><%= partial("transfer", row: child) %><% end %>
+      </details>
+    </section>
+  <% else %>
+    <%= partial("transfer", row:) %>
+  <% end %>
 <% end %>
+<% if @items.empty? %><p class="empty"><%= t(:idle) %></p><% end %>

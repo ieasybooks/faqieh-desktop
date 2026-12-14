@@ -80,8 +80,8 @@
     "Offline"
   ],
   "failed": [
-    "تعذّر الاتصال بفقيه",
-    "Can’t connect to Faqieh"
+    "تعذّر التنزيل",
+    "Download failed"
   ],
   "open": [
     "فتح فقيه",
@@ -142,5 +142,33 @@
   "all": [
     "البحث في فقيه",
     "Search all of Faqieh"
+  ],
+  "select": [
+    "تحديد",
+    "Select"
+  ],
+  "idle": [
+    "لا توجد تنزيلات قيد التنفيذ",
+    "No active downloads"
+  ],
+  "space": [
+    "مساحة التخزين غير كافية",
+    "Not enough space"
+  ],
+  "excluded": [
+    "لم تعد هذه المادة متاحة على فقيه",
+    "This media is no longer available on Faqieh"
+  ],
+  "text_failed": [
+    "تعذّر تنزيل التفريغ",
+    "Transcript download failed"
+  ],
+  "full": [
+    "عرض القائمة كاملة",
+    "View full playlist"
+  ],
+  "unreachable": [
+    "تعذّر الاتصال بفقيه",
+    "Can’t connect to Faqieh"
   ]
 }

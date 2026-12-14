@@ -1,0 +1,118 @@
+require_relative "test_helper"
+
+class QueueTest < DesktopTest
+  def playlist(id, ids, missing: [])
+    rows = ids.each_with_index.map do |key, index|
+      row = media(key).merge("position" => index + 1)
+      row["audio"] = nil if missing.include?(key)
+      row
+    end
+    {"id" => id, "title" => "Playlist #{id}", "media" => rows}
+  end
+
+  def downloads(record, free: 10**10)
+    catalog = Object.new
+    catalog.define_singleton_method(:manifest) { |_, _| record }
+    device = Object.new
+    device.define_singleton_method(:free_bytes) { |_| free }
+    Faqieh::Downloads.new(@library, catalog, device:, active: -> { true })
+  end
+
+  def test_confirmation_deduplicates_and_no_transfer_starts_during_estimate
+    (1..12).each { save(media(it)) }
+    batch = downloads(playlist(10, 1..80))
+    offer = batch.offer(10)
+    assert_equal [68, 68 * 8, 0], offer.values_at(:count, :bytes, :skipped)
+    assert_nil batch.next_job
+    assert_nil @library.playlist(10)
+    assert batch.offer(10, offer[:confirmation])[:accepted]
+    assert_equal 1, @library.queue_count
+    assert_equal 68, @library.queue.first["children"].size
+    @library.enqueue(media(90))
+    @library.enqueue(media(91))
+    assert_equal 3, @library.queue_count
+    assert_equal 90, batch.next_job["id"]
+    batch.control("pause", 90)
+    assert_equal 91, batch.next_job["id"]
+    batch.control("cancel", 91)
+    assert_equal 13, batch.next_job["id"]
+  end
+
+  def test_space_before_start_and_skipped_audio
+    batch = downloads(playlist(10, 1..80, missing: [1, 2, 3, 4, 5]))
+    assert_equal [75, 5], batch.offer(10).values_at(:count, :skipped)
+    record = playlist(10, [1])
+    record["media"].first["audio"]["bytes"] = 8_000_000_000
+    batch = downloads(record, free: 5_000_000_000)
+    error = assert_raises(Faqieh::Downloads::NoSpace) { batch.offer(10, batch.offer(10)[:confirmation]) }
+    assert_equal 3_000_000_000, error.shortfall
+    assert_nil batch.next_job
+  end
+
+  def test_cancel_preserves_completed_media_and_other_requests
+    save(media(1))
+    @library.store_playlist(playlist(1, [1, 2, 3, 4]), confirm: true)
+    @library.store_playlist(playlist(2, [3, 4]), confirm: true)
+    [2,3].each { @library.complete(it, "digest") }
+    @library.control_list(1, "cancel")
+    assert_equal 1, @library.queue_count
+    assert_equal [2], @library.removable(1)
+    @library.remove(@library.removable(1), 1)
+    assert @library.saved(1)
+    refute @library.saved(2)
+    assert @library.saved(3)
+    assert @library.item(4)
+  end
+
+  def test_bulk_removal_counts_shared_bytes_once
+    [1,2,3].each { save(media(it)) }
+    @library.store_playlist(playlist(8, [1,2]), confirm: true)
+    @library.store_playlist(playlist(9, [2,3]), confirm: true)
+    (1..3).each { @library.run("INSERT INTO pictures VALUES ('media',?, 'url',?, 'image/png',20)", it, "a" * 64) }
+    assert_equal 16, @library.removal([1,2])[:bytes]
+    assert_equal 44, @library.removal([1,2,3])[:bytes]
+    assert_equal ["Playlist 8","Playlist 9"], @library.removal([2])[:playlists].sort
+    @library.remove([1,2])
+    assert @library.saved(3)
+    assert @library.picture("media",3,"url")
+    assert_nil @library.saved(2)
+  end
+  def test_child_controls_only_change_the_selected_owner
+    [1,2].each { @library.store_playlist(playlist(it, [1,2]), confirm: true) }
+    q = downloads(media(1))
+    q.control("pause", 1, owner: 1)
+    assert_equal "queued", @library.item(1)["state"]
+    q.control("pause", 1, owner: 2)
+    assert_equal "paused", @library.item(1)["state"]
+    q.add(1)
+    assert_equal "queued", @library.item(1)["state"]
+    q.control("cancel", 1, owner: 2)
+    assert_equal 1, @library.item(1)["individual"]
+    q.control("cancel", 1)
+    assert_equal "paused", @library.item(1)["state"]
+    q.control("cancel", 1, owner: 1)
+    assert_nil @library.item(1)
+  end
+
+  def test_new_ownership_and_unlinking_recompute_worker_eligibility
+    @library.store_playlist(playlist(1, [1]), confirm: true)
+    @library.control_list(1, "pause")
+    assert_equal "paused", @library.item(1)["state"]
+    @library.store_playlist(playlist(2, [1]), confirm: true)
+    assert_equal "queued", @library.item(1)["state"]
+    @library.remove([], 2)
+    assert_equal "paused", @library.item(1)["state"]
+    @library.store_playlist(playlist(1, []), confirm: false)
+    assert_nil @library.item(1)
+  end
+
+  def test_retry_checks_remaining_bytes_and_resets_attempts
+    @library.enqueue(media(1))
+    @library.run("UPDATE media SET state='failed',attempts=4,bytes=3 WHERE id=1")
+    q = downloads(playlist(2, [1]))
+    offer = q.offer(2)
+    assert_equal 5, offer[:bytes]
+    q.offer(2, offer[:confirmation])
+    assert_equal 0, q.next_job["attempts"]
+  end
+end
