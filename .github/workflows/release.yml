@@ -87,7 +87,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev dpkg-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev dpkg-dev xvfb xauth dbus-daemon
           bundle exec ruby packaging/test_apt.rb
       - name: Prepare the scoped APT key
         if: runner.os == 'Linux' && inputs.publish
@@ -135,6 +135,9 @@ jobs:
           UPDATE_PUBLIC_PEM: ${{ vars.UPDATE_PUBLIC_PEM }}
           DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
         run: ruby packaging/build.rb
+      - name: Verify WebKitGTK navigation without compositing
+        if: runner.os == 'Linux'
+        run: xvfb-run -a dbus-run-session -- bundle exec ruby packaging/test_gtk.rb
       - name: Exercise a rejected and a successful Sparkle upgrade
         if: runner.os == 'macOS'
         run: ruby packaging/test_sparkle.rb

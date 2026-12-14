@@ -28,12 +28,16 @@ module Shell
 
   # Opening a search match is a navigation. The new document does not inherit
   # the click that requested playback at the transcript timestamp.
-  def self.audio_playback(source, platform)
+  def self.configure_webview(source, platform)
     if platform.start_with?("linux")
       file = File.join(source, "desktop_linux.rb")
       code = File.read(file)
       raise "Check the Werb GTK bindings" unless code.sub!("  ffi_func :webkit_web_view_new, [], :ptr", <<~'SPINEL'.rstrip)
         ffi_func :webkit_web_view_get_type, [], :size_t
+        ffi_func :webkit_web_view_get_settings, [:ptr], :ptr
+        ffi_func :webkit_settings_get_hardware_acceleration_policy, [:ptr], :int
+        ffi_func :gtk_settings_get_default, [], :ptr
+        ffi_func :g_object_set, [:ptr, :str, :int, :ptr], :void
         ffi_func :webkit_website_policies_new_with_policies, [:str, :int, :ptr], :ptr
         ffi_func :g_object_new, [:size_t, :str, :ptr, :ptr], :ptr
         ffi_func :g_object_unref, [:ptr], :void
@@ -42,6 +46,12 @@ module Shell
         policies = Gtk.webkit_website_policies_new_with_policies("autoplay", 0, nil)
         $webview = Gtk.g_object_new(Gtk.webkit_web_view_get_type, "website-policies", policies, nil)
         Gtk.g_object_unref(policies)
+        # WebKitGTK 2.52 can enter accelerated compositing during a view
+        # transition even when it reported WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER.
+        settings = Gtk.webkit_web_view_get_settings($webview)
+        if Gtk.webkit_settings_get_hardware_acceleration_policy(settings) == 2
+          Gtk.g_object_set(Gtk.gtk_settings_get_default, "gtk-enable-animations", 0, nil)
+        end
       SPINEL
     elsif platform.start_with?("macos")
       file = File.join(source, "desktop_macos.rb")
@@ -73,7 +83,7 @@ module Shell
     FileUtils.mkdir_p([source, folder])
     FileUtils.cp_r("#{root}/shell/.", source)
     FileUtils.cp_r("#{root}/shells/#{platform}/.", folder)
-    audio_playback(source, platform)
+    configure_webview(source, platform)
     windows_updates(source) if Gem.win_platform?
     if platform.start_with?("macos")
       FileUtils.mkdir_p("runtime")
