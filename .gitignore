@@ -1,0 +1,5 @@
+/.bundle/
+/build/
+/dist/
+/vendor/bundle/
+.DS_Store

@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Attach installers to this tag's draft release and publish it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the package version
+        id: package
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(jq -er '.["."]' .release-please-manifest.json)
+          if [[ "$version" == 0.0.0 && "$PUBLISH" != true ]]; then
+            version=$(jq -er '."initial-version"' release-please-config.json)
+          fi
+          if [[ ! "$version" =~ ^0\.0\.[1-9][0-9]*$ ]]; then
+            echo "::error::Unexpected package version $version"
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != "refs/tags/v$version" ]]; then
+            echo "::error::Publishing requires the tag v$version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            file: Faqieh-${{ needs.version.outputs.version }}-macos-arm64.dmg
+          - runner: macos-15-intel
+            file: Faqieh-${{ needs.version.outputs.version }}-macos-x86_64.dmg
+          - runner: ubuntu-24.04
+            file: faqieh_${{ needs.version.outputs.version }}_amd64.deb
+          - runner: ubuntu-24.04-arm
+            file: faqieh_${{ needs.version.outputs.version }}_arm64.deb
+          - runner: windows-2025
+            file: Faqieh-${{ needs.version.outputs.version }}-windows-x86_64-setup.exe
+    runs-on: ${{ matrix.runner }}
+    name: Build ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+      - run: bundle exec werb dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Publish the five installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          files=(
+            dist/Faqieh-"$VERSION"-macos-{arm64,x86_64}.dmg
+            dist/faqieh_"${VERSION}"_{amd64,arm64}.deb
+            dist/Faqieh-"$VERSION"-windows-x86_64-setup.exe
+          )
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+
+          target=$(gh release view "$GITHUB_REF_NAME" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')
+          if [[ "$target" != "$GITHUB_SHA" ]]; then
+            echo "::error::Expected a draft release for $GITHUB_REF_NAME at $GITHUB_SHA"
+            exit 1
+          fi
+
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false

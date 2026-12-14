@@ -1,0 +1,30 @@
+GIT
+  remote: https://github.com/AliOsm/werb.git
+  revision: 3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3
+  branch: faqieh-bundle
+  specs:
+    werb (0.3.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    webrick (1.9.2)
+
+PLATFORMS
+  aarch64-linux
+  arm64-darwin
+  ruby
+  x64-mingw-ucrt
+  x86_64-darwin
+  x86_64-linux
+
+DEPENDENCIES
+  webrick (~> 1.9)
+  werb!
+
+CHECKSUMS
+  webrick (1.9.2) sha256=beb4a15fc474defed24a3bda4ffd88a490d517c9e4e6118c3edce59e45864131
+  werb (0.3.0)
+
+BUNDLED WITH
+  4.0.20
