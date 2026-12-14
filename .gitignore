@@ -3,3 +3,4 @@
 /dist/
 /vendor/bundle/
 .DS_Store
+/tmp/

@@ -1,0 +1,146 @@
+{
+  "downloads": [
+    "التنزيلات",
+    "Downloads"
+  ],
+  "media": [
+    "المواد",
+    "Media"
+  ],
+  "search": [
+    "البحث",
+    "Search"
+  ],
+  "settings": [
+    "الإعدادات",
+    "Settings"
+  ],
+  "queue": [
+    "قيد التنزيل",
+    "Downloading"
+  ],
+  "speakers": [
+    "المتحدثون",
+    "Speakers"
+  ],
+  "channels": [
+    "القنوات",
+    "Channels"
+  ],
+  "playlists": [
+    "قوائم التشغيل",
+    "Playlists"
+  ],
+  "device": [
+    "على الجهاز",
+    "On device"
+  ],
+  "newest": [
+    "الأحدث تنزيلًا",
+    "Recently downloaded"
+  ],
+  "size": [
+    "حجم الملف",
+    "File size"
+  ],
+  "saved": [
+    "تم التنزيل",
+    "Downloaded"
+  ],
+  "empty": [
+    "لا توجد مواد منزّلة بعد",
+    "No downloaded media yet"
+  ],
+  "retry": [
+    "إعادة المحاولة",
+    "Retry"
+  ],
+  "transcripts": [
+    "التفريغات",
+    "Transcripts"
+  ],
+  "none": [
+    "لا توجد نتائج",
+    "No results"
+  ],
+  "previous": [
+    "السابق",
+    "Previous"
+  ],
+  "next": [
+    "التالي",
+    "Next"
+  ],
+  "manual": [
+    "العمل دون اتصال",
+    "Work offline"
+  ],
+  "offline": [
+    "دون اتصال",
+    "Offline"
+  ],
+  "failed": [
+    "تعذّر الاتصال بفقيه",
+    "Can’t connect to Faqieh"
+  ],
+  "open": [
+    "فتح فقيه",
+    "Open Faqieh"
+  ],
+  "cancel": [
+    "إلغاء التنزيل",
+    "Cancel download"
+  ],
+  "remove": [
+    "إزالة التنزيل",
+    "Remove download"
+  ],
+  "pause": [
+    "إيقاف مؤقت",
+    "Pause"
+  ],
+  "resume": [
+    "استئناف",
+    "Resume"
+  ],
+  "requires": [
+    "هذه الميزة تتطلب اتصالًا بالإنترنت",
+    "This feature requires an internet connection"
+  ],
+  "notes": [
+    "الملاحظات",
+    "Notes"
+  ],
+  "bookmarks": [
+    "الإشارات المرجعية",
+    "Bookmarks"
+  ],
+  "notebook": [
+    "الدفتر",
+    "Notebook"
+  ],
+  "share": [
+    "مشاركة",
+    "Share"
+  ],
+  "cut": [
+    "قص الصوت",
+    "Trim audio"
+  ],
+  "library": [
+    "مجلد المكتبة",
+    "Library folder"
+  ],
+  "existing": [
+    "فتح مكتبة موجودة",
+    "Open existing library"
+  ],
+  "no_transcript": [
+    "لا يتوفر تفريغ لهذه المادة",
+    "No transcript available for this media"
+  ],
+  "all": [
+    "البحث في فقيه",
+    "Search all of Faqieh"
+  ]
+}

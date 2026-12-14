@@ -1,0 +1,18 @@
+<header class="heading">
+  <h1><%= t(:search) %></h1>
+  <a href="/<%= @lang %>/search?q=<%= CGI.escape(@query) %>" data-online class="pill" title="<%= t(:all) %>"><%= t(:downloads) %> <%= icon("x") %></a>
+</header>
+<nav class="tabs">
+  <% %w[transcripts media playlists speakers channels].each do |tab| %>
+    <a href="<%= link("search", tab:, page: nil) %>" <%= 'aria-current="page"' if tab == (@params["tab"] || "transcripts") %>><%= t(tab) %></a>
+  <% end %>
+</nav>
+<% @results.each do |row| %>
+  <a class="match" href="/_desktop/media/<%= row["media_id"] %>?language=<%= row["language"] %>&amp;t=<%= row["start"] %>">
+    <h3 dir="auto"><%= h(row["title"]) %></h3>
+    <bdi class="transcript-segment-time" dir="ltr"><%= time(row["start"]) %></bdi>
+    <span dir="auto"><%= highlight(row["body"]) %></span>
+  </a>
+<% end %>
+<% if @results.empty? && !@query.empty? %><p class="empty"><%= t(:none) %></p><% end %>
+<%= partial("pagination", count: @results.size) %>

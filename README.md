@@ -1,16 +1,17 @@
 # Faqieh Desktop
 
-[Werb](https://github.com/AdamMusa/werb) opens [Faqieh](https://faqieh.com/ar) in the system web view. The app shows a splash screen while the site loads and requires an internet connection.
+[Werb](https://github.com/AdamMusa/werb) opens [Faqieh](https://faqieh.com/ar) in the system web view. The app can also download public audio and search timed transcripts offline. This development build needs a compatible Faqieh web deployment for desktop controls.
 
 The window opens at 1280 × 800. You can resize it down to a content area of 1024 × 640.
 
 ## Run locally
 
-Install Git, Ruby and Bundler. The versions used for testing are Ruby 4.0.10 and Bundler 4.0.20.
+Install Git, Ruby, Bundler and [Spinel](https://github.com/matz/spinel/tree/a93fdcb7cf574757f514d56adebaddfe9810648e). Set `SPINEL` to its executable. Linux builds need GTK 3 and WebKitGTK 4.1 headers. The versions used for testing are Ruby 4.0.10 and Bundler 4.0.20.
 
 ```sh
 bundle install
-bundle exec werb dev
+bundle exec ruby test/all.rb
+bundle exec ruby bin/dev
 ```
 
 Development uses upstream Werb `main`. The lockfile pins the tested revision.
@@ -43,4 +44,10 @@ Pull request builds keep their installers as GitHub Actions artifacts for seven 
 
 ## How it starts
 
-Werb launches a bundled Ruby server on a temporary loopback port. The server redirects the window to `https://faqieh.com/ar`, where Faqieh handles navigation and sign-in. Users do not need Ruby installed.
+Werb launches bundled Ruby and WEBrick on a loopback port. A small shell extension reads a single-use form from the private profile. The app window exchanges it for a per-launch cookie. Ordinary browsers cannot open the library. The server fetches live pages from Faqieh over verified HTTPS and serves saved audio and local pages from the same window origin. The account cookie jar stays on this computer.
+
+For local development set `FAQIEH_SITE` to your trusted HTTPS Faqieh development origin under `.localhost`. The default is `https://faqieh.com`. Development writes to `tmp/dev`. Packaged apps use Werb’s per-user data directory.
+
+## Shared interface
+
+The desktop build pins the rendered Arabic and English shell, icons, styles and Noto fonts under `public/ui`. Refresh from an approved export with `ruby packaging/ui.rb /path/to/export` and review the diff. Run `ruby packaging/ui.rb` to verify the file list and SHA-256 checksums. No Rails checkout is needed to build or run Faqieh Desktop.

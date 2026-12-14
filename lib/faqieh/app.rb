@@ -1,0 +1,243 @@
+require "webrick"
+require_relative "downloads"
+require_relative "site"
+require_relative "stream"
+require_relative "view"
+
+module Faqieh
+  class App < WEBrick::HTTPServlet::AbstractServlet
+    PUBLIC = File.expand_path("../../public", __dir__)
+    ROOT = "/_desktop"
+    ASSETS = %w[desktop.js desktop.css boot.js].freeze
+    MODES = %w[GET HEAD].freeze
+
+    def initialize(server, profile, site:)
+      super(server)
+      @server, @profile = server, profile
+      @host = "127.0.0.1:#{server.config.fetch(:Port)}"
+      @origin = "http://#{@host}"
+      @launch = SecureRandom.hex(32)
+      @session = SecureRandom.hex(32)
+      @catalog = Catalog.new(site, offline: -> { @profile.offline? })
+      @site = Site.new(@catalog, profile)
+      @library = Library.new(profile.library_path)
+      @online = nil
+      @downloads = Downloads.new(@library, @catalog, active: -> { online? })
+      @checks = Mutex.new
+      @bootstrap = Mutex.new
+      @launch_file = File.join(profile.directory, "tmp", "launch-#{server.config[:Port]}.html")
+    end
+
+    def self.get_instance(_, app) = app
+
+    def start
+      FileUtils.mkdir_p(File.dirname(@launch_file), mode: 0o700)
+      html = splash(<<~HTML)
+        <form method="post" action="#{@origin}#{ROOT}/launch">
+          <input type="hidden" name="launch" value="#{@launch}">
+        </form>
+        <script>document.forms[0].submit()</script>
+      HTML
+      File.write(@launch_file, html, perm: 0o600)
+      @downloads.start
+      @monitor = Thread.new do
+        until @stopping
+          probe
+          50.times { break if @stopping; sleep 0.1 }
+        end
+      end
+    end
+
+    def stop
+      @stopping = true
+      FileUtils.rm_f(@launch_file)
+      @downloads.stop
+      @monitor&.join
+      @library.close
+      @profile.close
+    end
+
+    def online? = !!@online && !@profile.offline?
+
+    def probe
+      @checks.synchronize do
+        @online = !@profile.offline? && @catalog.reachable?
+        @downloads.wake if online?
+      end
+    end
+
+    def service(req, res)
+      res["Cache-Control"] = "no-store"
+      res["Referrer-Policy"] = "no-referrer"
+      res["X-Content-Type-Options"] = "nosniff"
+      res["X-Frame-Options"] = "DENY"
+      res["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'"
+      raise WEBrick::HTTPStatus::Forbidden unless req["host"] == @host
+      return launch(req, res) if req.path == "#{ROOT}/launch"
+      raise WEBrick::HTTPStatus::Forbidden unless authorized?(req)
+      if req.path.start_with?("#{ROOT}/")
+        local(req, res, req.path.delete_prefix(ROOT))
+      else
+        live(req, res)
+      end
+    rescue *Catalog::TRANSPORT, Catalog::Failure => e
+      warn "Connection: #{e.class}"
+      @online = false if e.is_a?(IOError) || e.is_a?(SocketError)
+      if !req.path.start_with?("#{ROOT}/") && req["Accept"].to_s.include?("text/html") && req.request_method == "GET"
+        page(req, res, "/downloads")
+      else
+        json(res, {error: "offline"}, 503)
+      end
+    rescue JSON::ParserError, ArgumentError, KeyError, URI::InvalidURIError => e
+      warn "Invalid request: #{e.class}"
+      json(res, {error: "invalid"}, 422)
+    end
+
+    private
+
+    def authorized?(req)
+      return false if req["Origin"] && req["Origin"] != @origin
+      return false if !MODES.include?(req.request_method) && req["Origin"] != @origin
+      return false if %w[iframe frame object embed].include?(req["Sec-Fetch-Dest"])
+      req.cookies.any? { |c| c.name == "faqieh_desktop" && c.value == @session }
+    end
+
+    def launch(req, res)
+      @bootstrap.synchronize do
+        raise WEBrick::HTTPStatus::Forbidden unless req.request_method == "POST" && @launch && req.query["launch"] == @launch
+        @launch = nil
+        FileUtils.rm_f(@launch_file)
+      end
+      res["Set-Cookie"] = "faqieh_desktop=#{@session}; Path=/; HttpOnly; SameSite=Strict"
+      res["Content-Type"] = "text/html; charset=utf-8"
+      res.body = splash(%(<script defer src="#{ROOT}/boot.js"></script>))
+    end
+
+    def splash(extra)
+      File.read(File.join(PUBLIC, "splash.html")).sub("</body>") { "#{extra}</body>" }
+    end
+
+    def live(req, res)
+      if (font = req.path[%r{\A/assets/(NotoNaskhArabicUI(?:-Numerals)?)-[a-f0-9]+\.woff2\z}, 1])
+        return file(req, res, File.join(PUBLIC, "ui", "#{font}.woff2"))
+      end
+      if @profile.offline? || @online == false
+        return page(req, res, "/downloads") if req["Accept"].to_s.include?("text/html")
+        raise Catalog::Offline
+      end
+      if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
+        @profile.set("language", lang) unless @profile.language == lang
+      end
+      res["Referrer-Policy"] = "strict-origin-when-cross-origin"
+      prepared = @bootstrap.synchronize do
+        value = @prepared
+        @prepared = nil
+        value
+      end
+      if prepared && prepared[0] == req.unparsed_uri && req.request_method == "GET"
+        cached = prepared.last
+        cached.header.each { |name, value| res[name] = value }
+        res.status = cached.status
+        res.body = cached.body
+      else
+        @site.visit(req, res)
+      end
+    end
+
+    def local(req, res, path)
+      if req.request_method == "POST"
+        return action(res, path, JSON.parse(req.body || "{}"))
+      end
+      raise WEBrick::HTTPStatus::MethodNotAllowed unless MODES.include?(req.request_method)
+      case path
+      when "/prepare"
+        raise Catalog::Offline if @profile.offline?
+        path = "/#{@profile.language}"
+        response = WEBrick::HTTPResponse.new(@server.config)
+        @site.visit(req, response, path:)
+        raise Catalog::Failure unless response.status.between?(200, 399)
+        @bootstrap.synchronize { @prepared = [path, response] }
+        @online = true
+        json(res, {path:})
+      when "/state"
+        ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
+        json(res, state.merge(cards: @library.cards(ids)))
+      when %r{\A/audio/(\d+)\z}
+        audio(req, res, Integer($1))
+      when %r{\A/ui/([\w.-]+\.(?:svg|css|woff2))\z}
+        file(req, res, File.join(PUBLIC, "ui", $1))
+      when *ASSETS.map { "/#{it}" }
+        file(req, res, File.join(PUBLIC, path))
+      when "/home"
+        redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
+      when %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
+        page(req, res, path)
+      else
+        raise WEBrick::HTTPStatus::NotFound
+      end
+    end
+
+    def page(req, res, path)
+      res["Content-Type"] = "text/html; charset=utf-8"
+      res.body = View.new(@library, @profile, online?).render(path, req.query)
+    end
+
+    def state
+      {online: @online, manual: @profile.offline?, saved: @library.any?, lang: @profile.language,
+       count: @library.first("SELECT count(*) n FROM media WHERE saved_at IS NULL")["n"]}
+    end
+
+    def action(res, path, data)
+      case path
+      when "/download"
+        raise Catalog::Offline unless online?
+        @downloads.add(Integer(data.fetch("id")))
+      when "/control"
+        @downloads.control(data.fetch("action"), Integer(data.fetch("id")))
+      when "/offline"
+        @profile.set("offline", data["value"] ? "1" : "0")
+        probe
+      when "/retry" then probe
+      when "/language"
+        @profile.set("language", @profile.language == "ar" ? "en" : "ar")
+      else
+        raise WEBrick::HTTPStatus::NotFound
+      end
+      json(res, state)
+    end
+
+    def audio(req, res, id)
+      if (row = @library.saved(id))
+        file(req, res, @library.audio(row), row.fetch("type"))
+      elsif online?
+        source = URI(@catalog.manifest("media", id).fetch("audio").fetch("url"))
+        raise ArgumentError unless @catalog.allowed?(source)
+        Stream.new(@catalog).serve(source, req, res)
+      else
+        raise WEBrick::HTTPStatus::NotFound
+      end
+    end
+
+    def file(req, res, name, type = nil)
+      raise WEBrick::HTTPStatus::NotFound unless File.file?(name)
+      res["Accept-Ranges"] = "bytes"
+      begin
+        WEBrick::HTTPServlet::DefaultFileHandler.new(@server, name).do_GET(req, res)
+      ensure
+        res["Content-Type"] = type if type
+      end
+    end
+
+    def json(res, body, status = 200)
+      res.status = status
+      res["Content-Type"] = "application/json"
+      res.body = JSON.generate(body)
+    end
+
+    def redirect(res, location)
+      res.status = 302
+      res["Location"] = location
+      res.body = ""
+    end
+  end
+end

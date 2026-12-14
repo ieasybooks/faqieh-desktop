@@ -1,0 +1,37 @@
+<section class="study" data-study="<%= @id %>">
+  <div>
+    <div class="cover">
+      <audio controls preload="metadata" src="/_desktop/audio/<%= @id %>"></audio>
+    </div>
+    <h1 dir="auto"><%= h(@title) %></h1>
+    <div class="actions">
+      <button class="pill" data-share><%= icon("share-2") %><%= t(:share) %></button>
+      <button class="pill" data-cut><%= icon("scissors") %><%= t(:cut) %></button>
+      <button class="pill" data-desktop-download="media" data-id="<%= @id %>" title="<%= t(:saved) %>"><%= icon("check") %></button>
+    </div>
+  </div>
+  <section class="reading">
+    <nav class="tabs">
+      <% %w[transcripts notes bookmarks notebook].each do |tab| %>
+        <button data-panel="<%= tab %>" <%= 'aria-current="page"' if tab == "transcripts" %>><%= t(tab) %></button>
+      <% end %>
+    </nav>
+    <p hidden data-private><%= t(:requires) %></p>
+    <div data-passages>
+      <% if @languages.length > 1 %>
+        <div class="actions">
+          <% @languages.each do |lang| %>
+            <a class="pill" href="<%= link("media/#{@id}", language: lang) %>"><%= lang == "ar" ? "العربية" : "English" %></a>
+          <% end %>
+        </div>
+      <% end %>
+      <% if @segments.empty? %><p><%= t(:no_transcript) %></p><% end %>
+      <% @segments.each do |row| %>
+        <div class="transcript-segment" data-start="<%= row["start"] %>" data-end="<%= row["finish"] %>">
+          <button dir="ltr" class="transcript-segment-time"><%= time(row["start"]) %></button>
+          <p dir="auto"><%= h(row["body"]) %></p>
+        </div>
+      <% end %>
+    </div>
+  </section>
+</section>

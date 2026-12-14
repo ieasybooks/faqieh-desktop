@@ -4,7 +4,7 @@ Werb.configure do |app|
   app.version = ENV.fetch("FAQIEH_VERSION", "0.0.1")
 
   app.bundle ignore: %w[
-    /packaging /README.md /CHANGELOG.md /.gitignore
+    /packaging /bin /README.md /CHANGELOG.md /.gitignore
     /release-please-config.json /.release-please-manifest.json
   ] if app.respond_to?(:bundle)
   app.server = "bundle exec ruby server.rb 127.0.0.1 %{port}"

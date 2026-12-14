@@ -1,0 +1,7 @@
+<h1><%= t(:settings) %></h1>
+<section class="preferences">
+  <label><input type="checkbox" data-manual <%= "checked" if @profile.offline? %>> <%= t(:manual) %></label>
+  <h2><%= t(:library) %></h2>
+  <bdi dir="ltr"><%= h(@profile.library_path) %></bdi>
+  <button class="pill" data-existing><%= t(:existing) %></button>
+</section>

@@ -1,0 +1,24 @@
+<header class="heading">
+  <h1><%= t(:downloads) %></h1>
+  <a class="pill" href="/<%= @lang %>" data-online><%= t(:open) %></a>
+</header>
+<%= partial("tabs") %>
+<% if @items.empty? %>
+  <section class="empty">
+    <%= icon("hard-drive") %>
+    <h2><%= t(:empty) %></h2>
+    <div class="actions">
+      <button class="pill" data-existing><%= t(:existing) %></button>
+      <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= t(:retry) %></button>
+    </div>
+  </section>
+<% else %>
+  <div class="actions sort">
+    <a href="/_desktop/downloads"><%= t(:newest) %></a>
+    <a href="?sort=size"><%= t(:size) %></a>
+  </div>
+  <div class="cards">
+    <% @items.each do |row| %><%= partial("card", row:) %><% end %>
+  </div>
+  <%= partial("pagination", count: @items.length) %>
+<% end %>

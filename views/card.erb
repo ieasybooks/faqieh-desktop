@@ -1,0 +1,11 @@
+<article class="media-card">
+  <a href="/_desktop/media/<%= row["id"] %>" data-open-media="<%= row["id"] %>">
+    <div class="cover">
+      <%= icon("play") %>
+      <bdi dir="ltr"><%= duration(row) %></bdi>
+    </div>
+    <h3 dir="auto"><%= h(row["title"]) %></h3>
+  </a>
+  <button data-desktop-download="media" data-id="<%= row["id"] %>" title="<%= t(:saved) %>" aria-label="<%= t(:saved) %>"><%= icon("check") %></button>
+  <bdi class="muted" dir="ltr"><%= bytes(row["total"]) %></bdi>
+</article>

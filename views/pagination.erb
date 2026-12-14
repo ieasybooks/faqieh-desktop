@@ -1,0 +1,4 @@
+<nav class="actions">
+  <% if @page > 1 %><a class="pill" href="<%= link(@tab, page: @page - 1) %>"><%= t(:previous) %></a><% end %>
+  <% if count == 50 %><a class="pill" href="<%= link(@tab, page: @page + 1) %>"><%= t(:next) %></a><% end %>
+</nav>

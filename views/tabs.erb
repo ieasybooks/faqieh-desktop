@@ -1,0 +1,5 @@
+<nav class="tabs">
+  <% {"downloads" => "device", "queue" => "queue"}.each do |key, label| %>
+    <a href="/_desktop/<%= key %>" <%= 'aria-current="page"' if key == @tab %>><%= t(label) %></a>
+  <% end %>
+</nav>

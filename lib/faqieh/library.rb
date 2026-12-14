@@ -1,0 +1,88 @@
+require_relative "database"
+
+module Faqieh
+  class Library < Database
+    TYPES = { "audio/webm" => "webm", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
+              "audio/ogg" => "ogg", "audio/wav" => "wav", "audio/x-wav" => "wav", "audio/flac" => "flac" }.freeze
+
+    def initialize(directory, readonly: false)
+      super(directory, "library.sqlite3", readonly:)
+      @db.execute_batch(File.read(File.join(__dir__, "schema.sql"))) unless readonly
+      set("uuid", SecureRandom.uuid) unless get("uuid")
+      raise "Unsupported library" unless get("format") == "1"
+    end
+
+    def self.media_path(id)
+      number = Integer(id)
+      raise ArgumentError if number <= 0
+      width = [9, (number.to_s.size + 2) / 3 * 3].max
+      File.join("media", *number.to_s.rjust(width, "0").scan(/.../))
+    end
+
+    def folder(id) = File.join(directory, self.class.media_path(id))
+    def audio(row) = File.join(folder(row.fetch("id")), "audio.#{TYPES.fetch(row.fetch("type"))}")
+    def partial(id) = File.join(folder(id), "audio.part")
+
+    def transcript(id, language)
+      raise ArgumentError unless %w[ar en].include?(language)
+      File.join(folder(id), "transcript.#{language}.json")
+    end
+
+    def item(id) = first("SELECT * FROM media WHERE id=?", id)
+    def saved(id) = first("SELECT * FROM media WHERE id=? AND saved_at IS NOT NULL", id)
+    def any? = !first("SELECT 1 FROM media WHERE saved_at IS NOT NULL LIMIT 1").nil?
+
+    def cards(ids)
+      return {} if ids.empty?
+      run("SELECT id, state, bytes, total, saved_at FROM media WHERE id IN (#{(['?'] * ids.size).join(',')})", *ids)
+        .to_h { |row| [row["id"], row] }
+    end
+
+    def enqueue(record, individual: true)
+      id = record.fetch("id")
+      source = record.fetch("audio")
+      type = source.fetch("type").split(";").first
+      raise ArgumentError unless TYPES.key?(type) && source.fetch("bytes").positive?
+      metadata = record.except("audio")
+      run(<<~SQL, id, record.fetch("title"), JSON.generate(metadata), type, source.fetch("bytes"), source["checksum"], individual ? 1 : 0, Time.now.to_f)
+        INSERT INTO media(id,title,metadata,type,total,checksum,individual,queued_at)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET individual=max(individual,excluded.individual),
+          state=CASE WHEN saved_at IS NULL AND state='failed' THEN 'queued' ELSE state END
+      SQL
+    end
+
+    def complete(id, digest)
+      run("UPDATE media SET state='saved', transcript_failed=2, digest=?, bytes=total, saved_at=? WHERE id=?", digest, Time.now.to_f, id)
+    end
+
+    def self.normalize(text)
+      text.unicode_normalize(:nfkd).gsub(/[\p{M}ـ]/, "").tr("ى", "ي").downcase
+    end
+
+    def index(id, language, segments, revision)
+      path = transcript(id, language)
+      raise ArgumentError if segments.empty? || segments.any? { |s| !s["content"].is_a?(String) || !s["start_time"].is_a?(Numeric) || !s["end_time"].is_a?(Numeric) }
+      File.write("#{path}.part", JSON.generate(segments))
+      transaction do
+        run("DELETE FROM passages WHERE media_id=? AND language=?", id, language)
+        @db.prepare("INSERT INTO passages(media_id,language,start,finish,body,terms) VALUES (?,?,?,?,?,?)") do |stmt|
+          segments.each do |s|
+            stmt.execute!([id, language, s["start_time"], s["end_time"], s["content"], self.class.normalize(s["content"])])
+          end
+        end
+        run("INSERT OR REPLACE INTO transcripts VALUES(?,?,?)", id, language, revision)
+        File.rename("#{path}.part", path)
+      end
+    end
+
+    def search(query, offset: 0)
+      words = self.class.normalize(query.to_s[0, 160]).scan(/[[:alnum:]]+/).first(12)
+      return [] if words.empty?
+      run(<<~SQL, words.map { |w| %("#{w}") }.join(" AND "), offset)
+        SELECT p.*,m.title FROM search JOIN passages p ON p.id=search.rowid JOIN media m ON p.media_id=m.id
+        WHERE search MATCH ? AND m.saved_at IS NOT NULL ORDER BY rank, p.id LIMIT 50 OFFSET ?
+      SQL
+    end
+  end
+end
