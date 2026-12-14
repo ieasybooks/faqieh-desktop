@@ -70,6 +70,36 @@ class StorageTest < DesktopTest
     fresh&.close
   end
 
+  def test_switching_libraries_cancels_a_stalled_transfer_without_losing_it
+    started, stalled = Queue.new, Queue.new
+    source = Object.new
+    record = media(1)
+    source.define_singleton_method(:manifest) { |*| record }
+    response = Net::HTTPOK.new("1.1", "200", "OK")
+    response["Content-Type"] = "audio/webm"
+    response["Content-Length"] = "8"
+    response["ETag"] = '"file"'
+    response.define_singleton_method(:read_body) do |&block|
+      block.call("abc")
+      started << true
+      stalled.pop
+    end
+    source.define_singleton_method(:request) { |*, &block| block.call(response) }
+    @library.enqueue(record)
+    @library.close
+    external = File.join(@dir, "external")
+    Faqieh::Library.new(external).close
+    @storage = Faqieh::Storage.new(@profile, source, active: -> { true })
+    Timeout.timeout(3) do
+      started.pop
+      @storage.open(external)
+    end
+    assert_equal external, @storage.library.directory
+    assert_equal "abc", File.read(@library.partial(1))
+  ensure
+    stalled&.close
+  end
+
   def test_bad_selection_does_not_replace_a_healthy_library
     save
     mount

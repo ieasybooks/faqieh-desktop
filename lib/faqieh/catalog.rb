@@ -18,6 +18,38 @@ module Faqieh
     TRANSPORT = [SocketError, Timeout::Error, IOError, SystemCallError, OpenSSL::SSL::SSLError, Net::HTTPBadResponse].freeze
     attr_reader :site
 
+    # Only deliver cancellation inside a network wait. A switch or unplug must
+    # never interrupt a database transaction or a rename of a verified file.
+    Cancelled = Class.new(StandardError)
+
+    def self.worker(&work)
+      ready = Queue.new
+      worker = Thread.new do
+        Thread.handle_interrupt(Cancelled => :never) do
+          ready << true
+          work.call
+        end
+      rescue Cancelled
+        nil
+      end
+      ready.pop
+      worker
+    end
+
+    def self.stop(worker)
+      return unless worker
+      worker.raise(Cancelled) if worker.alive?
+      worker.join
+    end
+
+    def self.read_body(response)
+      Thread.handle_interrupt(Cancelled => :on_blocking) do
+        response.read_body do |chunk|
+          Thread.handle_interrupt(Cancelled => :never) { yield chunk }
+        end
+      end
+    end
+
     def initialize(site, offline:)
       @site = URI(site)
       raise ArgumentError, "HTTPS site required" unless @site.is_a?(URI::HTTPS) && !@site.userinfo && @site.path.empty?
@@ -29,11 +61,16 @@ module Faqieh
     def request(uri, request, timeout: 20, &block)
       raise Offline if @offline.call
       raise ArgumentError unless allowed?(uri)
-      request["Accept-Encoding"] = "identity"
-      Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: [4, timeout].min,
-                      read_timeout: timeout, max_retries: 0, verify_mode: OpenSSL::SSL::VERIFY_PEER) do |connection|
-        raise Offline if @offline.call
-        connection.request(request, &block)
+      request["Accept-Encoding"] = "identity" if block
+      Thread.handle_interrupt(Cancelled => :on_blocking) do
+        Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: [4, timeout].min,
+                        read_timeout: timeout, max_retries: 0, verify_mode: OpenSSL::SSL::VERIFY_PEER) do |connection|
+          raise Offline if @offline.call
+          return connection.request(request) unless block
+          connection.request(request) do |response|
+            Thread.handle_interrupt(Cancelled => :never) { block.call(response) }
+          end
+        end
       end
     end
 
@@ -63,12 +100,26 @@ module Faqieh
       result
     end
 
+    # A player can request several ranges in a single seek. Keep just the current
+    # stream in memory and refresh short-lived storage links between sessions.
+    def stream_source(id)
+      cached = @stream
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return cached[:uri] if cached && cached[:id] == id && now < cached[:expires]
+      audio = manifest("media", id).fetch("audio")
+      return unless audio
+      uri = URI(audio.fetch("url"))
+      raise ArgumentError unless allowed?(uri)
+      @stream = {id:, uri:, expires: now + 60}
+      uri
+    end
+
     def picture(url)
       uri = URI(url)
       body = +"".b
       request(uri, Net::HTTP::Get.new(uri)) do |response|
         raise Failure unless response.code == "200" && %w[image/jpeg image/png image/webp].include?(response.content_type)
-        response.read_body do |chunk|
+        Catalog.read_body(response) do |chunk|
           body << chunk
           raise Failure if body.bytesize > 4_194_304
         end

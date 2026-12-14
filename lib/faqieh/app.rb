@@ -16,7 +16,7 @@ module Faqieh
     STUDY = %r{\A/(ar|en)/desktop/study/\d+/(?:notes|bookmarks|notebook)\z}
     MODES = %w[GET HEAD].freeze
 
-    def initialize(server, profile, site:)
+    def initialize(server, profile, catalog:)
       super(server)
       @server, @profile = server, profile
       @host = "127.0.0.1:#{server.config.fetch(:Port)}"
@@ -24,7 +24,7 @@ module Faqieh
       @recent = []
       @launch = SecureRandom.hex(32)
       @session = SecureRandom.hex(32)
-      @catalog = Catalog.new(site, offline: -> { @profile.offline? })
+      @catalog = catalog
       @site = Site.new(@catalog, profile) { @recent.clear }
       @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
@@ -36,6 +36,7 @@ module Faqieh
       end
       @checks = Mutex.new
       @bootstrap = Mutex.new
+      @preparing = Mutex.new
       @launch_file = File.join(profile.directory, "tmp", "launch-#{server.config[:Port]}.html")
     end
 
@@ -50,11 +51,16 @@ module Faqieh
         <script>document.forms[0].submit()</script>
       HTML
       File.write(@launch_file, html, perm: 0o600)
-      @monitor = Thread.new do
+      @monitor = Catalog.worker do
         until @stopping
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           @storage.poll
           probe
-          50.times { break if @stopping; sleep 0.1 }
+          if connected? && @home == :failed && Time.now >= @retry_home_at && !@retry&.alive?
+            @retry = Catalog.worker { retry_home }
+          end
+          interval = @online && !@storage.issue ? 5 : 1
+          sleep 0.1 until @stopping || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= started + interval
         end
       end
     end
@@ -62,7 +68,8 @@ module Faqieh
     def stop
       @stopping = true
       FileUtils.rm_f(@launch_file)
-      @monitor&.join
+      Catalog.stop(@monitor)
+      Catalog.stop(@retry)
       @updates.stop
       @storage.stop
       @profile.close
@@ -77,7 +84,10 @@ module Faqieh
     def probe
       @checks.synchronize do
         connected = !@profile.offline? && @catalog.reachable?
-        cost = Device.metered? if connected
+        if connected && (!@online || !Gem.win_platform? || Time.now >= @next_cost_check)
+          cost = Device.metered?
+          @next_cost_check = Time.now + 30
+        end
         @storage.use do
           previous = @cost.metered
           @cost.connect(downloads, cost, reconnect: !@online) if connected
@@ -131,6 +141,10 @@ module Faqieh
           export(res, JSON.parse(req.body))
         elsif path == "/prepare"
           local(req, res, path)
+        elsif req.request_method == "POST" && %w[/download /playlist].include?(path)
+          request_download(res, path, JSON.parse(req.body))
+        elsif MODES.include?(req.request_method) && path.match?(%r{\A/audio/\d+\z})
+          audio(req, res, path.split("/").last.to_i)
         else
           @storage.use { local(req, res, path) }
         end
@@ -240,7 +254,7 @@ module Faqieh
       # Devise's normal sign-out expires remembered logins on other devices.
       if req.path.match?(%r{\A/(?:ar/|en/)?users/sign_out\z}) && !MODES.include?(req.request_method)
         sign_out
-        return redirect(res, "#{ROOT}/home")
+        return redirect(res, "#{ROOT}/home", 303)
       end
       if (font = req.path[%r{\A/assets/(NotoNaskhArabicUI(?:-Numerals)?)-[a-f0-9]+\.woff2\z}, 1])
         return file(req, res, File.join(PUBLIC, "ui", "#{font}.woff2"))
@@ -286,6 +300,7 @@ module Faqieh
         query = Search.new(library, req.query["q"].to_s.dup.force_encoding("UTF-8").scrub, {})
         json(res, query.choices(req.query["key"], after: req.query["after"].to_i))
       when "/state"
+        @storage.poll if @storage.issue == "missing"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         if req.query.key?("reading")
           reading = req.query["reading"].to_i
@@ -297,8 +312,6 @@ module Faqieh
         digest = $1
         row = library.first("SELECT mime FROM pictures WHERE digest=?", digest) || raise(WEBrick::HTTPStatus::NotFound)
         file(req, res, library.picture_file(digest), row["mime"])
-      when %r{\A/audio/(\d+)\z}
-        audio(req, res, Integer($1))
       when %r{\A/ui/([\w.-]+\.(?:svg|css|woff2))\z}
         file(req, res, File.join(PUBLIC, "ui", $1))
       when *ASSETS.map { "/#{it}" }
@@ -314,18 +327,33 @@ module Faqieh
       end
     end
 
-    def prepare(req)
-      @home = :loading
+    def retry_home
+      @preparing.synchronize do
+        load_home(Net::HTTP::Get.new("/#{@profile.language}", "Accept" => "text/html")) if @home == :failed && connected?
+      end
+    rescue Site::Incompatible
+      @home = :incompatible
+    rescue Site::Superseded, *Catalog::TRANSPORT, Catalog::Failure
+      nil
+    end
+
+    def prepare(req) = @preparing.synchronize { load_home(req) }
+
+    def load_home(req)
+      @home = :loading unless unavailable?
       path = "/#{@profile.language}"
       response = WEBrick::HTTPResponse.new(@server.config)
       @site.visit(req, response, path:, method: "GET")
       unless response.status == 200 && response["Content-Type"].to_s.start_with?("text/html")
-        @home = :failed
         raise Catalog::Failure
       end
       @bootstrap.synchronize { @prepared = [path, response] }
       @home = :ready
       path
+    rescue *Catalog::TRANSPORT, Catalog::Failure
+      @retry_home_at = Time.now + 10
+      @home = :failed unless @home == :incompatible
+      raise
     ensure
       @home = :unknown if @home == :loading
     end
@@ -333,8 +361,10 @@ module Faqieh
     def fallback(req, res)
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
-      route = segment && library.saved(segment.to_i) ? "/media/#{segment}" : "/downloads"
-      page(req, res, route)
+      @storage.use do
+        route = segment && library.saved(segment.to_i) ? "/media/#{segment}" : "/downloads"
+        page(req, res, route)
+      end
     end
 
     def page(req, res, path)
@@ -377,17 +407,26 @@ module Faqieh
       json(res, {error: "library"}, 409)
     end
 
+    def request_download(res, path, data)
+      raise Catalog::Offline unless online?
+      generation = @storage.generation
+      kind = path == "/playlist" ? "playlist" : "media"
+      record = @catalog.manifest(kind, Integer(data.fetch("id")))
+      @storage.use do
+        return json(res, {error: "library"}, 409) unless generation == @storage.generation
+        return json(res, {error: "readonly"}, 409) if library.read_only?
+        raise Catalog::Offline unless online?
+        return json(res, downloads.offer(record, data["confirmation"])) if kind == "playlist"
+        downloads.add(record)
+        json(res, state)
+      end
+    end
+
     def action(res, path, data)
-      if library.read_only? && %w[/download /playlist /check /control /remove].include?(path)
+      if library.read_only? && %w[/check /control /remove].include?(path)
         return json(res, {error: "readonly"}, 409)
       end
       case path
-      when "/download"
-        raise Catalog::Offline unless online?
-        downloads.add(Integer(data.fetch("id")))
-      when "/playlist"
-        raise Catalog::Offline unless online?
-        return json(res, downloads.offer(Integer(data.fetch("id")), data["confirmation"]))
       when "/remove"
         ids = Array(data["ids"]).map { Integer(it) }.uniq
         list = Integer(data["playlist"]) if data["playlist"]
@@ -417,20 +456,19 @@ module Faqieh
     end
 
     def audio(req, res, id)
-      if (row = library.saved(id)) && library.mounted? && File.file?(library.audio(row))
-        @stream_approval = nil
-        @disk_id = id
-        file(req, res, library.audio(row), row.fetch("type"))
-      elsif online?
+      @storage.use do
+        if (row = library.saved(id)) && library.mounted? && File.file?(library.audio(row))
+          @stream_approval = nil
+          @disk_id = id
+          return file(req, res, library.audio(row), row.fetch("type"))
+        end
+        raise WEBrick::HTTPStatus::NotFound unless online?
         if @cost.metered && @disk_id == id && @stream_approval != id
           return json(res, {error: "metered"}, 409)
         end
-        source = URI(@catalog.manifest("media", id).fetch("audio").fetch("url"))
-        raise ArgumentError unless @catalog.allowed?(source)
-        Stream.new(@catalog).serve(source, req, res)
-      else
-        raise WEBrick::HTTPStatus::NotFound
       end
+      source = @catalog.stream_source(id) || raise(WEBrick::HTTPStatus::NotFound)
+      Stream.new(@catalog).serve(source, req, res)
     end
 
     def file(req, res, name, type = nil)
@@ -449,8 +487,8 @@ module Faqieh
       res.body = JSON.generate(body)
     end
 
-    def redirect(res, location)
-      res.status = 302
+    def redirect(res, location, status = 302)
+      res.status = status
       res["Location"] = location
       res.body = ""
     end

@@ -8,7 +8,8 @@ abort "Unsupported site" unless site == "https://faqieh.com" || site.match?(%r{\
 
 server = WEBrick::HTTPServer.new(BindAddress: host, Port: Integer(port), AccessLog: [], DoNotListen: true,
   MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge("woff2" => "font/woff2", "js" => "text/javascript"))
-app = Faqieh::App.new(server, profile, site:)
+catalog = Faqieh::Catalog.new(site, offline: -> { profile.offline? })
+app = Faqieh::App.new(server, profile, catalog:)
 server.mount "/", Faqieh::App, app
 %w[TERM INT].each { |signal| trap(signal) { server.shutdown } }
 begin

@@ -21,16 +21,21 @@ module Faqieh
       @library, @catalog, @active = library, catalog, active
       @device = device
       @feed = Feed.new(library, catalog, active: method(:ready?), &method(:apply_change))
+      @covers = Queue.new
       @guard = Mutex.new
       @idle = ConditionVariable.new
       @stopping = false
     end
 
     def start
-      @thread = Thread.new do
+      @thread = Catalog.worker do
         loop do
           break if @stopping
           next if library.rebuild_batch
+          if ready? && !@covers.empty?
+            library.artwork("playlist", @covers.pop, @catalog)
+            next
+          end
           work = ready? && next_job
           if work
             if work["saved_at"]
@@ -56,14 +61,14 @@ module Faqieh
     def stop
       @stopping = true
       wake
-      @thread&.join
+      Catalog.stop(@thread)
     end
 
     def wake = @guard.synchronize { @idle.broadcast }
     def ready? = !@stopping && !library.read_only? && @active.call && library.mounted?
 
-    def add(id)
-      record = @catalog.manifest("media", id)
+    def add(record)
+      id = record.fetch("id")
       raise ArgumentError unless record["audio"]
       @guard.synchronize do
         check_space(record.dig("audio", "bytes")) unless library.item(id)
@@ -73,17 +78,17 @@ module Faqieh
       end
     end
 
-    def offer(id, confirmation = nil)
-      record = @catalog.manifest("playlist", id)
+    def offer(record, confirmation = nil)
+      id = record.fetch("id")
       @guard.synchronize do
         offer = library.describe_batch(record)
         key = Digest::SHA256.hexdigest(JSON.generate([id, offer, record["media"].map { [it["id"], it.dig("audio", "checksum")] }]))
         return offer.merge(confirmation: key) unless key == confirmation
         check_space(offer.fetch(:bytes))
         library.store_playlist(record, confirm: true)
+        @covers << record.slice("id", "image") if record["image"]
         @idle.broadcast
       end
-      library.artwork("playlist", record, @catalog)
       {accepted: true}
     end
 
@@ -240,7 +245,7 @@ module Faqieh
         end
         begin
           reported = offset
-          response.read_body do |bytes|
+          Catalog.read_body(response) do |bytes|
             check(row)
             file.write(bytes)
             if file.pos - reported >= 4_194_304

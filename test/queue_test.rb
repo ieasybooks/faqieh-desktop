@@ -10,22 +10,21 @@ class QueueTest < DesktopTest
     {"id" => id, "title" => "Playlist #{id}", "media" => rows}
   end
 
-  def downloads(record, free: 10**10)
-    catalog = Object.new
-    catalog.define_singleton_method(:manifest) { |_, _| record }
+  def downloads(free: 10**10)
     device = Object.new
     device.define_singleton_method(:free_bytes) { |_| free }
-    Faqieh::Downloads.new(@library, catalog, device:, active: -> { true })
+    Faqieh::Downloads.new(@library, nil, device:, active: -> { true })
   end
 
   def test_confirmation_deduplicates_and_no_transfer_starts_during_estimate
     (1..12).each { save(media(it)) }
-    batch = downloads(playlist(10, 1..80))
-    offer = batch.offer(10)
+    batch = downloads
+    record = playlist(10, 1..80)
+    offer = batch.offer(record)
     assert_equal [68, 68 * 8, 0], offer.values_at(:count, :bytes, :skipped)
     assert_nil batch.next_job
     assert_nil @library.playlist(10)
-    assert batch.offer(10, offer[:confirmation])[:accepted]
+    assert batch.offer(record, offer[:confirmation])[:accepted]
     assert_equal 1, @library.queue_count
     assert_equal 68, @library.queue.first["children"].size
     @library.enqueue(media(90))
@@ -39,7 +38,7 @@ class QueueTest < DesktopTest
   end
 
   def test_backoff_still_needs_permission_to_resume_on_a_metered_connection
-    queue = downloads(media(1))
+    queue = downloads
     @library.enqueue(media(1))
     @library.run("UPDATE media SET retry_at=?", Time.now.to_i + 60)
     assert_nil queue.next_job
@@ -51,7 +50,7 @@ class QueueTest < DesktopTest
   def test_metered_consent_applies_only_to_the_existing_connection_and_queue
     gate = Faqieh::MeteredQueue.new
     @library.enqueue(media(1))
-    queue = downloads(media(1))
+    queue = downloads
     gate.connect(queue, true)
     first = gate.approval
     assert gate.prompt?
@@ -63,7 +62,7 @@ class QueueTest < DesktopTest
     gate.respond(first, true)
     assert gate.prompt?
     second = gate.approval
-    gate.connect(downloads(media(1)), true)
+    gate.connect(downloads, true)
     gate.respond(second, true)
     assert gate.prompt?
     gate.respond(gate.approval, true)
@@ -75,12 +74,13 @@ class QueueTest < DesktopTest
   end
 
   def test_space_before_start_and_skipped_audio
-    batch = downloads(playlist(10, 1..80, missing: [1, 2, 3, 4, 5]))
-    assert_equal [75, 5], batch.offer(10).values_at(:count, :skipped)
+    batch = downloads
+    record = playlist(10, 1..80, missing: [1, 2, 3, 4, 5])
+    assert_equal [75, 5], batch.offer(record).values_at(:count, :skipped)
     record = playlist(10, [1])
     record["media"].first["audio"]["bytes"] = 8_000_000_000
-    batch = downloads(record, free: 5_000_000_000)
-    error = assert_raises(Faqieh::Downloads::NoSpace) { batch.offer(10, batch.offer(10)[:confirmation]) }
+    batch = downloads(free: 5_000_000_000)
+    error = assert_raises(Faqieh::Downloads::NoSpace) { batch.offer(record, batch.offer(record)[:confirmation]) }
     assert_equal 3_000_000_000, error.shortfall
     assert_nil batch.next_job
   end
@@ -115,12 +115,12 @@ class QueueTest < DesktopTest
   end
   def test_child_controls_only_change_the_selected_owner
     [1,2].each { @library.store_playlist(playlist(it, [1,2]), confirm: true) }
-    q = downloads(media(1))
+    q = downloads
     q.control("pause", 1, owner: 1)
     assert_equal "queued", @library.item(1)["state"]
     q.control("pause", 1, owner: 2)
     assert_equal "paused", @library.item(1)["state"]
-    q.add(1)
+    q.add(media(1))
     assert_equal "queued", @library.item(1)["state"]
     q.control("cancel", 1, owner: 2)
     assert_equal 1, @library.item(1)["individual"]
@@ -145,10 +145,11 @@ class QueueTest < DesktopTest
   def test_retry_checks_remaining_bytes_and_resets_attempts
     @library.enqueue(media(1))
     @library.run("UPDATE media SET state='failed',attempts=4,bytes=3 WHERE id=1")
-    q = downloads(playlist(2, [1]))
-    offer = q.offer(2)
+    q = downloads
+    record = playlist(2, [1])
+    offer = q.offer(record)
     assert_equal 5, offer[:bytes]
-    q.offer(2, offer[:confirmation])
+    q.offer(record, offer[:confirmation])
     assert_equal 0, q.next_job["attempts"]
   end
 end

@@ -7,7 +7,8 @@ if ARGV.first == "--inside"
   profile = Faqieh::Profile.new(ENV.fetch("WERB_DATA"))
   profile.set("offline", "1")
   server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [])
-  app = Faqieh::App.new(server, profile, site: "https://faqieh.com")
+  catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { profile.offline? })
+  app = Faqieh::App.new(server, profile, catalog:)
   server.mount "/", Faqieh::App, app
   port = server.config[:Port]
   origin = URI("http://127.0.0.1:#{port}/_desktop/")

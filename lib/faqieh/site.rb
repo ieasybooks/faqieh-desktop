@@ -45,6 +45,9 @@ module Faqieh
       headers["X-Faqieh-Desktop"] = VERSION
       headers["Origin"] = uri.origin if request["Origin"]
       asset = method == "GET" && uri.path.start_with?("/assets/")
+      if asset
+        %w[If-None-Match If-Modified-Since].each { |name| headers[name] = request[name] if request[name] }
+      end
       generation = @lock.synchronize do
         headers["Cookie"] = HTTP::Cookie.cookie_value(@jar.cookies(uri)) unless asset
         @generation
@@ -60,6 +63,9 @@ module Faqieh
       end
       accept_response(generation, uri, upstream) unless asset
       response.status = upstream.code.to_i
+      if asset && %w[200 304].include?(upstream.code)
+        %w[cache-control etag last-modified].each { |key| response[key] = upstream[key] if upstream[key] }
+      end
       RESPONSE.each { |key| response[key] = upstream[key] if upstream[key] }
       if upstream["Location"]
         location = uri + upstream["Location"]

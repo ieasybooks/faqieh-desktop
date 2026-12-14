@@ -546,6 +546,9 @@
   document.addEventListener('turbo:load', refresh);
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', refresh);
+  window.addEventListener('online', () => {
+    if (!state?.manual) send('retry').then(refresh).catch(refresh);
+  });
   setInterval(refresh, 1500);
   refresh();
   if (local()) document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark');

@@ -8,7 +8,9 @@ class WindowTest < DesktopTest
     @profile.set("offline", "1")
     @server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
     @port = @server.config[:Port]
-    @app = Faqieh::App.new(@server, @profile, site: "https://faqieh.com")
+    @catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { @profile.offline? })
+    @catalog.define_singleton_method(:reachable?) { true }
+    @app = Faqieh::App.new(@server, @profile, catalog: @catalog)
     @server.mount "/", Faqieh::App, @app
     @app.start
     @thread = Thread.new { @server.start }
@@ -29,6 +31,55 @@ class WindowTest < DesktopTest
 
   def get(path, headers = {})
     Net::HTTP.get_response(URI("#{@origin}/_desktop/#{path}"), headers)
+  end
+
+  def test_slow_catalog_requests_do_not_block_status_or_saved_audio
+    @profile.set("offline", "0")
+    @app.probe
+    started, release = Queue.new, Queue.new
+    @catalog.define_singleton_method(:manifest) do |*|
+      started << true
+      release.pop
+      raise Faqieh::Catalog::Failure
+    end
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    calls = %w[download playlist audio/45].map do |path|
+      Thread.new do
+        if path.start_with?("audio")
+          get(path, headers)
+        else
+          Net::HTTP.post(URI("#{@origin}/_desktop/#{path}"), '{"id":45}', headers)
+        end
+      end
+    end
+    Timeout.timeout(5) do
+      calls.size.times { started.pop }
+      assert JSON.parse(get("state", headers).body)["online"]
+      assert_equal "abcdefgh", get("audio/268454", headers).body
+      @profile.set("offline", "1")
+      refute JSON.parse(get("state", headers).body)["online"]
+    end
+  ensure
+    release&.close
+    calls&.each(&:join)
+  end
+
+  def test_streaming_media_with_no_hosted_audio_is_unavailable
+    @catalog.define_singleton_method(:manifest) { |*| {"audio" => nil} }
+    @profile.set("offline", "0")
+    @app.probe
+    assert_equal "404", get("audio/45", "Cookie" => @cookie).code
+  end
+
+  def test_seeking_reuses_the_current_stream_without_writing_to_the_library
+    calls = []
+    @catalog.define_singleton_method(:manifest) do |_, id|
+      calls << id
+      {"audio" => {"url" => "https://files.faqieh.com/#{id}.webm"}}
+    end
+    [1, 1, 2].each { |id| assert_equal "/#{id}.webm", @catalog.stream_source(id).path }
+    assert_equal [1, 2], calls
+    refute @app.library.item(1)
   end
 
   def test_manual_mode_only_serves_local_files_and_keeps_the_current_media
