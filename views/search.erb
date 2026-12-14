@@ -7,6 +7,12 @@
     <a href="<%= link("search", tab:, page: nil) %>" <%= 'aria-current="page"' if tab == (@params["tab"] || "transcripts") %>><%= t(tab) %></a>
   <% end %>
 </nav>
+<% if (progress = @progress) && progress[:done] < progress[:total] %>
+  <div class="actions" data-indexed="<%= progress[:done] %>">
+    <span role="status"><%= t(:incomplete) %> · <bdi data-progress></bdi></span>
+    <a class="pill" href="<%= link("search") %>" hidden><%= t(:refresh) %></a>
+  </div>
+<% end %>
 <% @results.each do |row| %>
   <a class="match" href="/_desktop/media/<%= row["media_id"] %>?language=<%= row["language"] %>&amp;t=<%= row["start"] %>">
     <h3 dir="auto"><%= h(row["title"]) %></h3>

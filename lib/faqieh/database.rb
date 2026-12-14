@@ -9,16 +9,18 @@ module Faqieh
     attr_reader :directory
 
     def initialize(directory, name, readonly: false)
-      @directory = File.expand_path(directory)
+      @directory = File.expand_path(directory) if directory
       @readonly = readonly
-      FileUtils.mkdir_p(@directory, mode: 0o700) unless readonly
+      FileUtils.mkdir_p(@directory, mode: 0o700) if directory && !readonly
       @lock = Monitor.new
-      @db = SQLite3::Database.new(File.join(@directory, name), readonly:, results_as_hash: true)
+      @db = SQLite3::Database.new(directory ? File.join(@directory, name) : ":memory:", readonly:, results_as_hash: true)
       @db.busy_timeout = 5000
       @db.execute("PRAGMA foreign_keys=ON")
+      @db.execute("PRAGMA trusted_schema=OFF")
       @db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)") unless readonly
     end
 
+    def synchronize(&block) = @lock.synchronize(&block)
     def read_only? = @readonly
     def close = @lock.synchronize { @db.close unless @db.closed? }
     def run(sql, *args) = @lock.synchronize { @db.execute(sql, args) }

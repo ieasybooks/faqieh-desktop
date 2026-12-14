@@ -186,5 +186,33 @@
   "of": [
     "من",
     "of"
+  ],
+  "readonly": [
+    "للقراءة فقط",
+    "Read only"
+  ],
+  "move": [
+    "نقل المكتبة",
+    "Move library"
+  ],
+  "restore": [
+    "استعادة المكتبة",
+    "Restore library"
+  ],
+  "missing": [
+    "تعذّر الوصول إلى المكتبة. أعد توصيل القرص.",
+    "Library unavailable. Reconnect the drive."
+  ],
+  "damaged": [
+    "تعذّر فتح الفهرس. يمكنك استعادته من النسخة الاحتياطية.",
+    "The catalog could not open. Restore it from the local backup."
+  ],
+  "incomplete": [
+    "النتائج غير مكتملة",
+    "Results are incomplete"
+  ],
+  "refresh": [
+    "تحديث النتائج",
+    "Refresh results"
   ]
 }

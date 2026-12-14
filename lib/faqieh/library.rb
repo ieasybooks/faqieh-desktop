@@ -1,17 +1,32 @@
 require_relative "database"
 require_relative "collections"
+require_relative "recovery"
 
 module Faqieh
   class Library < Database
     include Collections
+    include Recovery
     TYPES = { "audio/webm" => "webm", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
               "audio/ogg" => "ogg", "audio/wav" => "wav", "audio/x-wav" => "wav", "audio/flac" => "flac" }.freeze
 
     def initialize(directory, readonly: false)
       super(directory, "library.sqlite3", readonly:)
       @db.execute_batch(File.read(File.join(__dir__, "schema.sql"))) unless readonly
-      set("uuid", SecureRandom.uuid) unless get("uuid")
-      raise "Unsupported library" unless get("format") == "1"
+      set("uuid", SecureRandom.uuid) unless readonly || get("uuid")
+      raise ArgumentError unless get("format") == "1" && get("uuid")
+      @file = File.join(directory, "library.sqlite3") if directory
+      @identity = File.stat(@file) if @file
+      protect_catalog if directory && !readonly
+      @readonly = true unless directory
+    rescue StandardError
+      close if @db && @lock
+      raise
+    end
+
+    def mounted?
+      @file && File.stat(@file).then { it.dev == @identity.dev && it.ino == @identity.ino }
+    rescue SystemCallError
+      false
     end
 
     def self.media_path(id)
@@ -84,17 +99,24 @@ module Faqieh
 
     def index(id, language, segments, revision)
       path = transcript(id, language)
-      raise ArgumentError if segments.empty? || segments.any? { |s| !s["content"].is_a?(String) || !s["start_time"].is_a?(Numeric) || !s["end_time"].is_a?(Numeric) }
       File.write("#{path}.part", JSON.generate(segments))
       transaction do
-        run("DELETE FROM passages WHERE media_id=? AND language=?", id, language)
-        @db.prepare("INSERT INTO passages(media_id,language,start,finish,body,terms) VALUES (?,?,?,?,?,?)") do |stmt|
-          segments.each do |s|
-            stmt.execute!([id, language, s["start_time"], s["end_time"], s["content"], self.class.normalize(s["content"])])
-          end
-        end
+        index_passages(id, language, segments)
         run("INSERT OR REPLACE INTO transcripts VALUES(?,?,?)", id, language, revision)
+        run("DELETE FROM rebuild WHERE media_id=? AND language=?", id, language)
         File.rename("#{path}.part", path)
+      end
+    end
+
+    def index_passages(id, language, segments)
+      raise ArgumentError unless segments.is_a?(Array) && !segments.empty? && segments.all? do |s|
+        s.is_a?(Hash) && s["content"].is_a?(String) && s["start_time"].is_a?(Numeric) && s["end_time"].is_a?(Numeric)
+      end
+      run("DELETE FROM passages WHERE media_id=? AND language=?", id, language)
+      @db.prepare("INSERT INTO passages(media_id,language,start,finish,body,terms) VALUES (?,?,?,?,?,?)") do |stmt|
+        segments.each do |s|
+          stmt.execute!([id, language, s["start_time"], s["end_time"], s["content"], self.class.normalize(s["content"])])
+        end
       end
     end
 

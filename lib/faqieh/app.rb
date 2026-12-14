@@ -1,5 +1,5 @@
 require "webrick"
-require_relative "downloads"
+require_relative "storage"
 require_relative "site"
 require_relative "stream"
 require_relative "view"
@@ -20,10 +20,11 @@ module Faqieh
       @session = SecureRandom.hex(32)
       @catalog = Catalog.new(site, offline: -> { @profile.offline? })
       @site = Site.new(@catalog, profile)
-      @library = Library.new(profile.library_path)
       @online = nil
       @await_metered = true
-      @downloads = Downloads.new(@library, @catalog, active: -> { online? && !@await_metered })
+      @storage = Storage.new(profile, @catalog, active: -> { online? && !@await_metered }) do |queue|
+        @await_metered = @online.nil? || (!!@metered && !!queue.next_job)
+      end
       @checks = Mutex.new
       @bootstrap = Mutex.new
       @launch_file = File.join(profile.directory, "tmp", "launch-#{server.config[:Port]}.html")
@@ -40,9 +41,9 @@ module Faqieh
         <script>document.forms[0].submit()</script>
       HTML
       File.write(@launch_file, html, perm: 0o600)
-      @downloads.start
       @monitor = Thread.new do
         until @stopping
+          @storage.poll
           probe
           50.times { break if @stopping; sleep 0.1 }
         end
@@ -52,12 +53,13 @@ module Faqieh
     def stop
       @stopping = true
       FileUtils.rm_f(@launch_file)
-      @downloads.stop
       @monitor&.join
-      @library.close
+      @storage.stop
       @profile.close
     end
 
+    def library = @storage.library
+    def downloads = @storage.downloads
     def online? = !!@online && !@profile.offline?
 
     def probe
@@ -65,11 +67,11 @@ module Faqieh
         connected = !@profile.offline? && @catalog.reachable?
         metered = connected && Device.metered?
         if connected && (!@online || @metered != metered)
-          @await_metered = metered && !!@downloads.next_job
+          @await_metered = metered && !!downloads.next_job
         end
         @metered = metered
         @online = connected
-        @downloads.wake if online?
+        downloads.wake if online?
       end
     end
 
@@ -83,10 +85,23 @@ module Faqieh
       return launch(req, res) if req.path == "#{ROOT}/launch"
       raise WEBrick::HTTPStatus::Forbidden unless authorized?(req)
       if req.path.start_with?("#{ROOT}/")
-        local(req, res, req.path.delete_prefix(ROOT))
+        path = req.path.delete_prefix(ROOT)
+        if path == "/library" && req.request_method == "POST"
+          change_library(res, JSON.parse(req.body))
+        elsif path == "/prepare"
+          local(req, res, path)
+        else
+          @storage.use { local(req, res, path) }
+        end
       else
         live(req, res)
       end
+    rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
+      @storage.damaged
+      json(res, {error: "damaged"}, 409)
+    rescue SQLite3::Exception, Errno::ENOENT, Errno::EACCES, Errno::EROFS => e
+      warn "Storage: #{e.class}"
+      json(res, {error: "library"}, 409)
     rescue Downloads::NoSpace => e
       json(res, {error: "space", shortfall: e.shortfall}, 409)
     rescue *Catalog::TRANSPORT, Catalog::Failure => e
@@ -169,12 +184,12 @@ module Faqieh
         json(res, {path:})
       when "/state"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
-        @downloads.feed.reading = req.query["reading"].to_i if req.query.key?("reading")
-        json(res, state.merge(cards: @library.cards(ids)))
+        downloads.feed.reading = req.query["reading"].to_i if req.query.key?("reading")
+        json(res, state.merge(cards: library.cards(ids)))
       when %r{\A/images/([0-9a-f]{64})\z}
         digest = $1
-        row = @library.first("SELECT mime FROM pictures WHERE digest=?", digest) || raise(WEBrick::HTTPStatus::NotFound)
-        file(req, res, @library.picture_file(digest), row["mime"])
+        row = library.first("SELECT mime FROM pictures WHERE digest=?", digest) || raise(WEBrick::HTTPStatus::NotFound)
+        file(req, res, library.picture_file(digest), row["mime"])
       when %r{\A/audio/(\d+)\z}
         audio(req, res, Integer($1))
       when %r{\A/ui/([\w.-]+\.(?:svg|css|woff2))\z}
@@ -192,35 +207,53 @@ module Faqieh
 
     def page(req, res, path)
       res["Content-Type"] = "text/html; charset=utf-8"
-      res.body = View.new(@library, @profile, online?).render(path, req.query)
+      res.body = View.new(library, @profile, online?, issue: @storage.issue).render(path, req.query)
     end
 
     def state
-      {online: @online, manual: @profile.offline?, saved: @library.any?, lang: @profile.language,
-       count: @library.queue_count, feed: @downloads.feed.status, metered: @metered, approval: online? && @await_metered}
+      {online: @online, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
+       issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
+       count: library.queue_count, feed: downloads.feed.status, metered: @metered, approval: online? && @await_metered}
+    end
+
+    def change_library(res, data)
+      case data.fetch("action")
+      when "open", "move"
+        folder = Dialog.folder
+        return json(res, {canceled: true}) unless folder
+        data["action"] == "open" ? @storage.open(folder) : @storage.move(folder)
+      when "restore" then @storage.restore
+      else raise ArgumentError
+      end
+      json(res, state)
+    rescue SQLite3::Exception, SystemCallError, ArgumentError
+      json(res, {error: "library"}, 409)
     end
 
     def action(res, path, data)
+      if library.read_only? && %w[/download /playlist /check /control /remove].include?(path)
+        return json(res, {error: "readonly"}, 409)
+      end
       case path
       when "/download"
         raise Catalog::Offline unless online?
-        @downloads.add(Integer(data.fetch("id")))
+        downloads.add(Integer(data.fetch("id")))
       when "/playlist"
         raise Catalog::Offline unless online?
-        return json(res, @downloads.offer(Integer(data.fetch("id")), data["confirmation"]))
+        return json(res, downloads.offer(Integer(data.fetch("id")), data["confirmation"]))
       when "/remove"
         ids = Array(data["ids"]).map { Integer(it) }.uniq
         list = Integer(data["playlist"]) if data["playlist"]
-        return json(res, @downloads.removal(ids, list, data["confirmation"]))
+        return json(res, downloads.removal(ids, list, data["confirmation"]))
       when "/check"
         raise Catalog::Offline unless online?
-        @downloads.feed.request
-        @downloads.wake
+        downloads.feed.request
+        downloads.wake
       when "/metered"
         @await_metered = false
-        @downloads.wake
+        downloads.wake
       when "/control"
-        @downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
+        downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
       when "/offline"
         @profile.set("offline", data["value"] ? "1" : "0")
         probe
@@ -234,8 +267,8 @@ module Faqieh
     end
 
     def audio(req, res, id)
-      if (row = @library.saved(id))
-        file(req, res, @library.audio(row), row.fetch("type"))
+      if (row = library.saved(id))
+        file(req, res, library.audio(row), row.fetch("type"))
       elsif online?
         source = URI(@catalog.manifest("media", id).fetch("audio").fetch("url"))
         raise ArgumentError unless @catalog.allowed?(source)

@@ -30,6 +30,7 @@ module Faqieh
       @thread = Thread.new do
         loop do
           break if @stopping
+          next if library.rebuild_batch
           work = ready? && next_job
           if work
             if work["saved_at"]
@@ -59,7 +60,7 @@ module Faqieh
     end
 
     def wake = @guard.synchronize { @idle.broadcast }
-    def ready? = !@stopping && !library.read_only? && @active.call
+    def ready? = !@stopping && !library.read_only? && @active.call && library.mounted?
 
     def add(id)
       record = @catalog.manifest("media", id)
@@ -140,8 +141,8 @@ module Faqieh
 
     def transfer(row)
       id = row.fetch("id")
-      FileUtils.mkdir_p(library.folder(id))
       check(row)
+      FileUtils.mkdir_p(library.folder(id))
       record = @catalog.manifest("media", id)
       source = record.fetch("audio")
       raise Catalog::Failure, "Audio no longer available" unless source

@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS transcripts(
   media_id INTEGER REFERENCES media ON DELETE CASCADE, language TEXT, revision TEXT,
   PRIMARY KEY(media_id,language)
 );
+CREATE TABLE IF NOT EXISTS rebuild(
+  media_id INTEGER REFERENCES media ON DELETE CASCADE, language TEXT, PRIMARY KEY(media_id,language)
+);
 CREATE TABLE IF NOT EXISTS passages(
   id INTEGER PRIMARY KEY, media_id INTEGER REFERENCES media ON DELETE CASCADE,
   language TEXT NOT NULL, start REAL NOT NULL, finish REAL NOT NULL, body TEXT NOT NULL, terms TEXT NOT NULL

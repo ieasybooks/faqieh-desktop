@@ -106,6 +106,18 @@
   }
 
   function draw(next) {
+    if (state && next.generation !== state.generation && local() && !$('[data-study]')) {
+      location.reload();
+      return;
+    }
+    document.documentElement.toggleAttribute('data-readonly', next.readonly);
+    const index = $('[data-indexed]');
+    if (index && next.indexing) {
+      const {done, total} = next.indexing;
+      $('span', index).hidden = done === total;
+      $('[data-progress]', index).textContent = countLabel(done) + text(' من ', ' of ') + countLabel(total);
+      $('a', index).hidden = done <= Number(index.dataset.indexed);
+    }
     const check = $('[data-check]');
     if (check) {
       check.disabled = next.feed === 'checking';
@@ -147,7 +159,7 @@
       button.title = label;
       button.setAttribute('aria-label', label);
       if (button.innerHTML !== content) button.innerHTML = content;
-      button.disabled = !card && !next.online;
+      button.disabled = next.readonly || (!card && !next.online);
     }
     for (const row of all('[data-transfer]')) {
       const card = next.cards[row.dataset.transfer];
@@ -197,6 +209,13 @@
     } else if (button.matches('[data-retry]')) {
       await send('retry');
       await refresh();
+    } else if (button.matches('[data-existing],[data-move],[data-restore]')) {
+      const action = button.hasAttribute('data-existing') ? 'open' : button.hasAttribute('data-move') ? 'move' : 'restore';
+      button.disabled = true;
+      try {
+        const result = await send('library', {action});
+        if (!result.canceled) location.replace(root + 'downloads');
+      } finally { button.disabled = false; }
     } else if (button.matches('[data-check]')) {
       await send('check');
       state.feed = 'checking';

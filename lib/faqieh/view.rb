@@ -8,7 +8,8 @@ module Faqieh
     ICONS = JSON.parse(File.read(File.join(UI, "icons.json"))).freeze
     LABELS = JSON.parse(File.read(File.join(DIRECTORY, "labels.json"))).freeze
 
-    def initialize(library, profile, online)
+    def initialize(library, profile, online, issue: nil)
+      @issue = issue
       @library, @profile, @online = library, profile, online
       @lang = profile.language
     end
@@ -29,7 +30,10 @@ module Faqieh
         @language = @languages.include?(@params["language"]) ? @params["language"] : @languages.first
         @segments = @library.run("SELECT * FROM passages WHERE media_id=? AND language=? ORDER BY start", @id, @language)
       when "search"
-        @results = @library.search(@query, offset: @offset)
+        @library.synchronize do
+          @progress = @library.rebuild_progress
+          @results = @library.search(@query, offset: @offset)
+        end
       when "downloads"
         order = params["sort"] == "size" ? "total" : "saved_at"
         @items = @library.run("SELECT * FROM media WHERE saved_at IS NOT NULL ORDER BY #{order} DESC LIMIT 50 OFFSET ?", @offset)
@@ -49,6 +53,7 @@ module Faqieh
         end
       end
       content = partial(%w[speakers channels playlists].include?(@tab) ? "groups" : @tab)
+      content = partial("storage") + content if @library.read_only? && !(@issue && @tab == "downloads")
       values = {"title" => h(@title), "query" => h(@query), "content" => content}
       File.read(File.join(UI, "#{@lang}.html")).gsub(/\{\{(\w+)\}\}/) { values.fetch($1) }
     end

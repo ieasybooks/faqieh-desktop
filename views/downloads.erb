@@ -15,10 +15,14 @@
 <% if @items.empty? %>
   <section class="empty">
     <%= icon("hard-drive") %>
-    <h2><%= t(:empty) %></h2>
+    <h2><%= t(@issue || :empty) %></h2>
     <div class="actions">
       <button class="pill" data-existing><%= t(:existing) %></button>
+      <% if @issue == "damaged" %>
+        <button class="pill" data-restore><%= t(:restore) %></button>
+      <% elsif !@issue %>
       <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= t(:retry) %></button>
+      <% end %>
     </div>
   </section>
 <% else %>

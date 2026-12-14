@@ -1,0 +1,6 @@
+<section class="actions" role="status">
+  <span><%= t(@issue || :readonly) %></span>
+  <% if @issue == "damaged" %>
+    <button class="pill" data-restore><%= t(:restore) %></button>
+  <% end %>
+</section>
