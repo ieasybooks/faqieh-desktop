@@ -47,7 +47,8 @@ module Faqieh
       index = @catalog.json(ROOT)
       raise Catalog::Failure unless index.fetch("version") == 1
       latest = index.fetch("latest")
-      return if latest <= checkpoint
+      return if latest < checkpoint
+      return match(index.fetch("current", [])) if latest == checkpoint
       if !@library.first("SELECT 1 FROM media LIMIT 1") && !@library.first("SELECT 1 FROM playlists LIMIT 1")
         @library.set("checkpoint", latest)
       elsif checkpoint < index.fetch("earliest")
@@ -71,6 +72,7 @@ module Faqieh
           @library.set("checkpoint", id)
         end
       end
+      match(index.fetch("current", []))
     end
 
     # Only matching IDs enter the journal. Replaying a page after interruption

@@ -46,6 +46,17 @@ class FeedTest < DesktopTest
     assert_equal 4, @requests.size
   end
 
+  def test_manual_checks_apply_current_changes_once_before_the_next_daily_edition
+    @pages["changes"].merge!("latest" => 1, "editions" => [1], "current" => [["media",1,"current-1"]])
+    2.times do
+      @feed.request
+      @feed.tick(20)
+    end
+    assert_equal [["media",1]], @requests.grep(Array)
+    assert_equal 56, @library.search("احمد").first["start"]
+    assert_equal 1, @library.get("checkpoint").to_i
+  end
+
   def test_pending_retries_survive_reopen_without_treating_a_missing_response_as_exclusion
     record = @record
     @record = nil
