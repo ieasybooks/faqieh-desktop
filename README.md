@@ -13,14 +13,14 @@ bundle install
 bundle exec werb dev
 ```
 
-The lockfile pins a [Werb fork](https://github.com/AliOsm/werb/tree/faqieh-bundle) that combines upstream `main` with `app.bundle` and rebuilt desktop runtimes that enforce the minimum window size.
+Development uses upstream Werb `main`. The lockfile pins the tested revision.
 
 ## Build a package
 
-Run the following command on the target operating system and CPU architecture.
+Run on the target operating system and CPU architecture. Upstream Werb supports `app.server` for development. Until its `app.bundle` work lands on main, the packaging Gemfile pins the [combined build](https://github.com/AliOsm/werb/tree/3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3) with Ruby bundling and minimum window sizes.
 
 ```sh
-bundle exec werb dist
+ruby packaging/build.rb
 ```
 
 | System | Prerequisites | Output in `dist/` |

@@ -1,0 +1,27 @@
+GIT
+  remote: https://github.com/AliOsm/werb.git
+  revision: 3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3
+  ref: 3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3
+  specs:
+    werb (0.3.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+
+PLATFORMS
+  aarch64-linux
+  arm64-darwin
+  ruby
+  x64-mingw-ucrt
+  x86_64-darwin
+  x86_64-linux
+
+DEPENDENCIES
+  werb!
+
+CHECKSUMS
+  werb (0.3.0)
+
+BUNDLED WITH
+  4.0.20

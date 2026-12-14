@@ -1,7 +1,7 @@
 GIT
-  remote: https://github.com/AliOsm/werb.git
-  revision: 3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3
-  branch: faqieh-bundle
+  remote: https://github.com/AdamMusa/werb.git
+  revision: b03b5d50f3324a52bb5df1d649c0048ea0320627
+  branch: main
   specs:
     werb (0.3.0)
 
