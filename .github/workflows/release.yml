@@ -3,11 +3,15 @@ name: Release
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Attach installers to this tag's draft release and publish it
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# Serialize releases from main while allowing independent pull request builds.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -16,18 +20,29 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.next.outputs.version }}
+      version: ${{ steps.package.outputs.version }}
     steps:
-      - name: Find the next release version
-        id: next
-        shell: bash
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the package version
+        id: package
         env:
-          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          patch=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false) | .tag_name' |
-            sed -nE 's/^v0\.0\.([1-9][0-9]*)$/\1/p' | sort -n | tail -1)
-          echo "version=0.0.$((patch + 1))" >> "$GITHUB_OUTPUT"
+          version=$(jq -er '.["."]' .release-please-manifest.json)
+          if [[ "$version" == 0.0.0 && "$PUBLISH" != true ]]; then
+            version=$(jq -er '."initial-version"' release-please-config.json)
+          fi
+          if [[ ! "$version" =~ ^0\.0\.[1-9][0-9]*$ ]]; then
+            echo "::error::Unexpected package version $version"
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != "refs/tags/v$version" ]]; then
+            echo "::error::Publishing requires the tag v$version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -56,8 +71,6 @@ jobs:
           ruby-version: "4.0"
           bundler-cache: true
       - run: bundle exec werb dist
-        env:
-          FAQIEH_VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.file }}
@@ -68,7 +81,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
     needs: [version, build]
     runs-on: ubuntu-24.04
     permissions:
@@ -82,21 +95,23 @@ jobs:
       - name: Publish the five installers
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          shopt -s nullglob
-          files=(dist/Faqieh-"$VERSION"-*.dmg dist/faqieh_"$VERSION"_*.deb dist/Faqieh-"$VERSION"-*.exe)
-          test "${#files[@]}" -eq 5
+          files=(
+            dist/Faqieh-"$VERSION"-macos-{arm64,x86_64}.dmg
+            dist/faqieh_"${VERSION}"_{amd64,arm64}.deb
+            dist/Faqieh-"$VERSION"-windows-x86_64-setup.exe
+          )
           for file in "${files[@]}"; do
             test -s "$file"
           done
 
-          # GitHub ignores --target when a tag already exists.
-          existing=$(git ls-remote --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/v$VERSION")
-          if [[ -n "$existing" ]]; then
-            echo "::error::Tag v$VERSION already exists"
+          target=$(gh release view "$GITHUB_REF_NAME" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')
+          if [[ "$target" != "$GITHUB_SHA" ]]; then
+            echo "::error::Expected a draft release for $GITHUB_REF_NAME at $GITHUB_SHA"
             exit 1
           fi
 
-          gh release create "v$VERSION" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Faqieh $VERSION" --generate-notes --fail-on-no-commits
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false

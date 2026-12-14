@@ -27,13 +27,17 @@ bundle exec werb dist
 | Windows (x64) | RubyInstaller x64 and WebView2 | Setup program (`.exe`) |
 | Linux (AMD64 or ARM64) | GTK 3 and WebKitGTK 4.1 | Debian package (`.deb`) |
 
-Local builds default to `0.0.1`. Set `FAQIEH_VERSION` to override the version. macOS apps use an ad hoc signature and lack notarization. Windows installers are unsigned.
+Local builds use the version in `werb.rb`. Set `FAQIEH_VERSION` to override it. macOS apps use an ad hoc signature and lack notarization. Windows installers are unsigned.
 
 ## Release
 
-Pull requests build all five installers and keep them as GitHub Actions artifacts for seven days.
+Use [Conventional Commits](https://www.conventionalcommits.org/) for changes that should ship, such as `feat: add keyboard shortcuts` or `fix: restore the window size`. For squash merges, use that format in the PR title.
 
-To publish, open [Actions → Release](https://github.com/ieasybooks/faqieh-desktop/actions/workflows/release.yml), choose **Run workflow** and select `main`. The workflow starts at `v0.0.1` and increments the highest published `v0.0.x` patch number. After all five builds succeed, it tags the commit it built and attaches the installers to one GitHub release.
+[Release Please](https://github.com/googleapis/release-please) keeps a release PR up to date on `main` with the version and changelog. The first release is `v0.0.1`. Each release increments the patch number, including releases with new features.
+
+**Merge the release PR to ship.** GitHub Actions builds all five installers from the tag and publishes the draft release once all five are attached. If a build or upload fails, rerun the failed jobs in **Actions → Release** for the same tag.
+
+Pull request builds keep their installers as GitHub Actions artifacts for seven days.
 
 ## How it starts
 
