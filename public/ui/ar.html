@@ -1,11 +1,15 @@
 <!DOCTYPE html><html lang="ar" dir="rtl"><head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
+
     <title>{{title}} · فقيه</title>
+
     <link rel="stylesheet" href="/_desktop/ui/faqieh.css">
     <link rel="stylesheet" href="/_desktop/desktop.css">
+
     <script defer="" src="/_desktop/desktop.js"></script>
   </head>
+
   <body class="bg-background font-body text-foreground" data-local="">
     <div class="mx-auto max-w-page px-15">
       <header class="flex items-center gap-6 py-5" data-desktop-navbar="">
@@ -32,17 +36,24 @@
     </button>
 </div>
 
+
         <form action="/_desktop/search" class="mx-auto flex h-13 w-full max-w-145 items-center gap-4 rounded-full border border-border bg-input px-5 text-subtle-foreground">
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true">
   <path d="m21 21-4.34-4.34"></path>
   <circle cx="11" cy="11" r="8"></circle>
 </svg>
+
           <input name="q" autocomplete="off" dir="auto" type="search" maxlength="160" class="min-w-0 flex-1" value="{{query}}" placeholder="ابحث…" aria-label="بحث">
+
           <kbd dir="ltr" class="rounded-xl border border-border px-3 py-1">/</kbd>
         </form>
-        <button data-theme="" type="button" class="flex size-11 shrink-0 items-center justify-center rounded-full border border-border" aria-label="تغيير المظهر"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-5">
+
+        <button data-theme="" type="button" class="flex size-11 shrink-0 items-center justify-center rounded-full border border-border" aria-label="تغيير المظهر">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-5">
   <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path>
-</svg></button>
+</svg>
+        </button>
+
         <button data-language="" type="button" class="flex items-center gap-2 rounded-full border border-border px-5 py-2.5">
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-5">
   <path d="m5 8 6 6"></path>
@@ -54,16 +65,18 @@
 </svg>العربية
         </button>
       </header>
+
       <div class="desktop-layout">
         <aside>
-          <nav id="side-menu-drawer" class="group/sidebar flex flex-col items-start gap-2 rounded-[30px] border-2 border-border bg-input p-3.5 shadow-card">
-            <button type="button" data-menu="" class="mb-2 flex size-13 items-center justify-center rounded-full bg-input shadow-md" aria-expanded="false" aria-label="توسيع القائمة">
+          <nav id="side-menu-drawer" aria-label="التنقل الرئيسي" data-side-menu-target="drawer" class="group/sidebar flex flex-col items-start gap-2 rounded-[30px] border-2 border-border bg-input p-3.5 shadow-card">
+            <button type="button" data-menu="" class="mb-2 flex size-13 items-center justify-center rounded-full bg-input shadow-md" aria-controls="side-menu-drawer" aria-expanded="false" data-expand-label="توسيع القائمة" data-collapse-label="طي القائمة" aria-label="توسيع القائمة">
               <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-7">
   <path d="M4 5h16"></path>
   <path d="M4 12h16"></path>
   <path d="M4 19h16"></path>
 </svg>
             </button>
+
 
 
 <a class="side-menu-item flex size-13 shrink-0 items-center justify-start gap-2.5 overflow-clip rounded-full px-3.5 motion-reduce:transition-none focus-visible:-outline-offset-2 group-data-expanded/sidebar:w-full max-lg:w-full hover:bg-muted active:bg-muted" aria-label="الرئيسية" title="الرئيسية" data-tooltip-text-value="الرئيسية" data-turbo="false" href="/_desktop/home">  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-5 shrink-0 lg:size-6 text-primary dark:text-accent " aria-hidden="true">
@@ -144,6 +157,7 @@
 </a>
           </nav>
         </aside>
+
         <main id="content">{{content}}</main>
       </div>
     </div>

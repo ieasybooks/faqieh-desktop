@@ -26,6 +26,10 @@
   & aside { position: relative; z-index: 50; }
   & #side-menu-drawer { position: sticky; top: 28px; width: 86px; max-height: calc(100vh - 56px); overflow-y: auto; scrollbar-width: none; }
   & #side-menu-drawer[data-expanded] { width: 272px; }
+  @media (max-height: 720px) {
+    & #side-menu-drawer { gap: 4px; }
+    & .side-menu-item { height: 44px; }
+  }
   & .side-menu-item[aria-current] { background: var(--ink); color: white; }
   & .side-menu-item[aria-current] * { color: white; }
   & .heading, & .actions, & .tabs, & .transfer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

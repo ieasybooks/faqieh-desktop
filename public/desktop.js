@@ -266,7 +266,15 @@
     } finally { checking = false; }
   }
 
+  function toggleMenu(button) {
+    const expanded = $('#side-menu-drawer').toggleAttribute('data-expanded');
+    button.setAttribute('aria-expanded', expanded);
+    button.setAttribute('aria-label', expanded ? button.dataset.collapseLabel : button.dataset.expandLabel);
+  }
+
   async function click(event) {
+    const expanded = $('[data-menu][aria-expanded=true]');
+    if (expanded && !event.target.closest('#side-menu-drawer')) toggleMenu(expanded);
     const button = event.target.closest('button,a');
     if (!button) return;
     const data = button.dataset;
@@ -284,8 +292,7 @@
     }
     if (button.matches('[data-history]')) return history[data.history]();
     if (button.matches('[data-menu]')) {
-      const expanded = $('#side-menu-drawer').toggleAttribute('data-expanded');
-      button.setAttribute('aria-expanded', expanded);
+      toggleMenu(button);
     } else if (button.matches('[data-theme]')) {
       const dark = document.documentElement.classList.toggle('dark');
       localStorage.setItem('theme', dark ? 'dark' : 'light');
@@ -520,6 +527,13 @@
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      const expanded = $('[data-menu][aria-expanded=true]');
+      if (expanded) {
+        toggleMenu(expanded);
+        expanded.focus();
+      }
+    }
     if ((event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key)) || (event.metaKey && ['[',']'].includes(event.key))) {
       event.preventDefault();
       history.go(['ArrowLeft','['].includes(event.key) ? -1 : 1);

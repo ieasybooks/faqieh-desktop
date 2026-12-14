@@ -5,21 +5,26 @@ require "json"
 module UI
   DIR = File.expand_path("../public/ui", __dir__)
   FILES = %w[ar.html en.html icons.json faqieh.css faqieh-main-arabic-logo.svg faqieh-white-arabic-logo.svg NotoNaskhArabicUI.woff2 NotoNaskhArabicUI-Numerals.woff2].freeze
+  CONTENTS = (FILES + ["manifest.json"]).sort.freeze
 
   def self.verify(dir = DIR)
+    raise "Unexpected UI contents" unless Dir.children(dir).sort == CONTENTS
+    CONTENTS.each do |name|
+      raise "Expected a regular file: #{name}" unless File.lstat(File.join(dir, name)).file?
+    end
     manifest = JSON.parse(File.read(File.join(dir, "manifest.json")))
     raise "Unexpected UI version" unless manifest["version"] == 1
     raise "Unexpected UI contents" unless manifest.fetch("files").keys.sort == FILES.sort
     FILES.each do |name|
       file = File.join(dir, name)
-      raise "Invalid export: #{name}" if File.symlink?(file) || Digest::SHA256.file(file).hexdigest != manifest["files"][name]
+      raise "Invalid export: #{name}" unless Digest::SHA256.file(file).hexdigest == manifest["files"][name]
     end
   end
 
   def self.import(dir)
     verify(dir)
     FileUtils.mkdir_p(DIR)
-    (FILES + ["manifest.json"]).each { |name| FileUtils.cp(File.join(dir, name), DIR) }
+    CONTENTS.each { |name| FileUtils.cp(File.join(dir, name), DIR) }
   end
 end
 
