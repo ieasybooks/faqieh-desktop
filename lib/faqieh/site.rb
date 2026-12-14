@@ -6,7 +6,9 @@ module Faqieh
   # The browser talks to one loopback origin. Only this adapter talks to Rails
   # with the installation's account cookies. Public media requests never use them.
   class Site
+    VERSION = "1"
     Superseded = Class.new(StandardError)
+    Incompatible = Class.new(StandardError)
     REQUEST = %w[Accept Accept-Language Content-Type Turbo-Frame Sec-Fetch-Site Sec-Fetch-Dest Sec-Fetch-Mode X-CSRF-Token X-Requested-With X-Faqieh-Turbo-Visit User-Agent].freeze
     RESPONSE = %w[content-type content-language content-security-policy content-disposition turbo-location].freeze
 
@@ -35,23 +37,27 @@ module Faqieh
       end
     end
 
-    def visit(request, response, path: request.unparsed_uri, body: nil)
+    def visit(request, response, path: request.unparsed_uri, body: nil, method: request.request_method)
       raise ArgumentError unless path.start_with?("/") && !path.start_with?("//")
       uri = URI(@catalog.site.origin + path)
       raise ArgumentError unless uri.origin == @catalog.site.origin
       headers = REQUEST.filter_map { |key| [key, request[key]] if request[key] }.to_h
-      headers["X-Faqieh-Desktop"] = "1"
+      headers["X-Faqieh-Desktop"] = VERSION
       headers["Origin"] = uri.origin if request["Origin"]
-      asset = request.request_method == "GET" && uri.path.start_with?("/assets/")
+      asset = method == "GET" && uri.path.start_with?("/assets/")
       generation = @lock.synchronize do
         headers["Cookie"] = HTTP::Cookie.cookie_value(@jar.cookies(uri)) unless asset
         @generation
       end
-      method = { "GET" => Net::HTTP::Get, "HEAD" => Net::HTTP::Head, "POST" => Net::HTTP::Post,
-                 "PATCH" => Net::HTTP::Patch, "PUT" => Net::HTTP::Put, "DELETE" => Net::HTTP::Delete }.fetch(request.request_method)
-      outgoing = method.new(uri, headers)
+      message = { "GET" => Net::HTTP::Get, "HEAD" => Net::HTTP::Head, "POST" => Net::HTTP::Post,
+                 "PATCH" => Net::HTTP::Patch, "PUT" => Net::HTTP::Put, "DELETE" => Net::HTTP::Delete }.fetch(method)
+      outgoing = message.new(uri, headers)
       outgoing.body = body || request.body if outgoing.request_body_permitted?
       upstream = @catalog.request(uri, outgoing)
+      if upstream.code == "200" && upstream.content_type == "text/html" && upstream["X-Faqieh-Desktop"] != VERSION &&
+         (request["Sec-Fetch-Dest"] == "document" || uri.path.match?(%r{\A/(ar|en)\z}) || upstream.body.to_s.match?(/\A\s*<!doctype html/i))
+        raise Incompatible
+      end
       accept_response(generation, uri, upstream) unless asset
       response.status = upstream.code.to_i
       RESPONSE.each { |key| response[key] = upstream[key] if upstream[key] }

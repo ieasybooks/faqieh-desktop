@@ -171,11 +171,15 @@
       active?.setAttribute("aria-current", "page");
     }
     navigation();
-    appUpdate(next.update, next.online);
+    appUpdate(next.update, next.connected);
     document.documentElement.toggleAttribute('data-disconnected', !next.online);
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
     all('[data-outage]').forEach(el => el.hidden = next.manual);
+    const open = $('[data-open-home]');
+    if (open) open.hidden = !next.online || next.loadingHome;
+    const incompatible = $('[data-incompatible]');
+    if (incompatible) incompatible.hidden = !next.incompatible;
     const hint = $('[data-manual-hint]');
     if (hint) hint.hidden = !next.manual;
     searchScope(next).catch(warn);
@@ -270,7 +274,7 @@
       button.disabled = true;
       try {
         const update = await send('update', {install:button.hasAttribute('data-install-update')});
-        appUpdate(update, state.online);
+        appUpdate(update, state.connected);
       } finally { button.disabled = false; }
       return;
     }

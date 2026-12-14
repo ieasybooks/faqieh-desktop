@@ -53,6 +53,23 @@ class AccountTest < DesktopTest
     assert_nil @library.get("cookies")
   end
 
+  def test_a_web_deployment_must_accept_the_desktop_protocol_before_display
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    site = Faqieh::Site.new(catalog, @profile)
+    request = Struct.new(:request_method, :unparsed_uri) { def [](key) = nil }.new("GET", "/ar")
+    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+    page = Net::HTTPOK.new("1.1", "200", "OK")
+    page["content-type"] = "text/html; charset=utf-8"
+    def page.body = "<!doctype html><title>Faqieh</title>"
+    catalog.define_singleton_method(:request) { |*| page }
+    assert_raises(Faqieh::Site::Incompatible) { site.visit(request, response) }
+    page["X-Faqieh-Desktop"] = "2"
+    assert_raises(Faqieh::Site::Incompatible) { site.visit(request, response) }
+    page["X-Faqieh-Desktop"] = "1"
+    site.visit(request, response)
+    assert_equal page.body, response.body
+  end
+
   def test_external_links_must_be_web_addresses
     %w[file:///tmp/secret javascript:confirmation https://person@example.com].each do |url|
       assert_raises(ArgumentError) { Faqieh::Browser.open(url) }

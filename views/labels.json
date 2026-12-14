@@ -318,5 +318,9 @@
   "text_pending": [
     "التفريغ قيد التنزيل",
     "Transcript download pending"
+  ],
+  "incompatible": [
+    "إصدار فقيه على الويب غير متوافق مع هذا الإصدار. يمكنك استخدام التنزيلات والتحقق من تحديثات التطبيق في الإعدادات.",
+    "The website is incompatible with this version of Faqieh. You can use Downloads and check for an app update in Settings."
   ]
 }

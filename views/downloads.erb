@@ -2,9 +2,10 @@
   <h1><%= t(:downloads) %></h1>
   <div class="actions" data-online>
     <button class="pill" data-check><%= t(:check) %></button>
-    <a class="pill" href="/<%= @lang %>"><%= t(:open) %></a>
+    <a class="pill" data-open-home hidden href="/<%= @lang %>"><%= t(:open) %></a>
   </div>
 </header>
+<p class="muted" data-incompatible hidden role="status"><%= t(:incompatible) %></p>
 <%= partial("tabs") %>
 <% @library.additions.each do |list| %>
   <div class="actions" data-online>

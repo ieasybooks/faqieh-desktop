@@ -28,7 +28,8 @@ module Faqieh
       @site = Site.new(@catalog, profile) { @recent.clear }
       @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
-      @updates = Updates.new(profile, online: -> { online? })
+      @home = :unknown
+      @updates = Updates.new(profile, online: -> { connected? })
       @cost = MeteredQueue.new
       @storage = Storage.new(profile, @catalog, active: -> { online? && !@cost.approval }) do |queue|
         @cost.connect(queue, nil)
@@ -69,7 +70,9 @@ module Faqieh
 
     def library = @storage.library
     def downloads = @storage.downloads
-    def online? = !!@online && !@profile.offline?
+    def connected? = !!@online && !@profile.offline?
+    def unavailable? = @home == :incompatible || @home == :failed
+    def online? = connected? && !unavailable?
 
     def probe
       @checks.synchronize do
@@ -82,7 +85,7 @@ module Faqieh
           @online = connected
           downloads.wake if online?
         end
-        @updates.poll if online?
+        @updates.poll if connected?
       end
     end
 
@@ -108,6 +111,7 @@ module Faqieh
           end
         elsif path == "/retry" && req.request_method == "POST"
           probe
+          prepare(req) if connected? && unavailable?
           @storage.use { json(res, state) }
         elsif path == "/offline" && req.request_method == "POST"
           @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
@@ -132,6 +136,16 @@ module Faqieh
         end
       else
         live(req, res)
+      end
+    rescue Site::Incompatible
+      @home = :incompatible
+      @bootstrap.synchronize { @prepared = nil }
+      if req.path == "#{ROOT}/retry"
+        @storage.use { json(res, state) }
+      elsif req.path == "#{ROOT}/prepare"
+        json(res, {error: "incompatible"}, 409)
+      else
+        redirect(res, "#{ROOT}/downloads")
       end
     rescue Site::Superseded
       res.status = 204
@@ -231,7 +245,7 @@ module Faqieh
       if (font = req.path[%r{\A/assets/(NotoNaskhArabicUI(?:-Numerals)?)-[a-f0-9]+\.woff2\z}, 1])
         return file(req, res, File.join(PUBLIC, "ui", "#{font}.woff2"))
       end
-      if @profile.offline? || @online == false
+      if @profile.offline? || @online == false || unavailable?
         return fallback(req, res) if req["Accept"].to_s.include?("text/html")
         raise Catalog::Offline
       end
@@ -262,12 +276,7 @@ module Faqieh
       case path
       when "/prepare"
         raise Catalog::Offline if @profile.offline?
-        path = "/#{@profile.language}"
-        response = WEBrick::HTTPResponse.new(@server.config)
-        @site.visit(req, response, path:)
-        raise Catalog::Failure unless response.status.between?(200, 399)
-        @bootstrap.synchronize { @prepared = [path, response] }
-        json(res, {path:})
+        json(res, {path: prepare(req)})
       when "/available"
         kind = req.query["kind"]
         raise ArgumentError unless %w[speakers channels playlists].include?(kind)
@@ -305,6 +314,22 @@ module Faqieh
       end
     end
 
+    def prepare(req)
+      @home = :loading
+      path = "/#{@profile.language}"
+      response = WEBrick::HTTPResponse.new(@server.config)
+      @site.visit(req, response, path:, method: "GET")
+      unless response.status == 200 && response["Content-Type"].to_s.start_with?("text/html")
+        @home = :failed
+        raise Catalog::Failure
+      end
+      @bootstrap.synchronize { @prepared = [path, response] }
+      @home = :ready
+      path
+    ensure
+      @home = :unknown if @home == :loading
+    end
+
     def fallback(req, res)
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
@@ -322,7 +347,8 @@ module Faqieh
     end
 
     def state
-      {online: @profile.offline? ? false : @online, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
+      {online: @profile.offline? || unavailable? ? false : @online, incompatible: @home == :incompatible,
+       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
        update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
        approval: online? && @cost.approval, prompt: @cost.prompt?}
