@@ -196,6 +196,11 @@
         label = text('إلغاء التنزيل','Cancel download');
         content = Math.floor(100 * card.bytes / card.total) + '%';
       }
+      const tile = button.closest('.media-card');
+      if (tile && local()) {
+        $('[data-pending-text]', tile).hidden = card?.transcript_failed !== 2;
+        $('[data-failed-text]', tile).hidden = card?.transcript_failed !== 1;
+      }
       button.title = label;
       button.setAttribute('aria-label', label);
       if (button.innerHTML !== content) button.innerHTML = content;
@@ -315,7 +320,7 @@
       await remove({playlist:data.removeList});
     } else if (button.matches('[data-retry-text]')) {
       await send('control', {id:data.retryText,action:'retry_text'});
-      button.closest('p').remove();
+      await refresh();
     } else if (button.matches('[data-desktop-download=playlist]')) {
       event.preventDefault();
       button.disabled = true;

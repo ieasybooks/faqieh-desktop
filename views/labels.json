@@ -314,5 +314,9 @@
   "manual_hint": [
     "أوقف «العمل دون اتصال» من قائمة «دون اتصال» أعلى الصفحة للاتصال بفقيه.",
     "To reconnect, open Offline in the header and turn off Work offline."
+  ],
+  "text_pending": [
+    "التفريغ قيد التنزيل",
+    "Transcript download pending"
   ]
 }

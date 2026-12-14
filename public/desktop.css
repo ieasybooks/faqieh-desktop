@@ -40,7 +40,7 @@
   & .cards { display: grid; grid-template-columns: repeat(auto-fill,minmax(226px,1fr)); gap: 16px; }
   & .media-card, & .reading, & .preferences { padding: 14px; background: var(--color-input); border: var(--line); border-radius: 20px; box-shadow: 0 2px 12px #00000009; }
   & .media-card { position: relative; }
-  & .media-card button { position: absolute; inset-inline-end: 24px; top: 24px; padding: 5px; }
+  & .media-card > button { position: absolute; inset-inline-end: 24px; top: 24px; padding: 5px; }
   & .media-card h3 { margin-block: 10px 4px; }
   & .cover { display: grid; place-items: center; position: relative; aspect-ratio: 16/9; overflow: hidden; border-radius: 12px; background: var(--color-border); }
   & .cover bdi { font: 500 .8rem system-ui; position: absolute; bottom: 10px; inset-inline-start: 10px; background: #141414cc; color: #fff; padding: 3px 7px; border-radius: 6px; }

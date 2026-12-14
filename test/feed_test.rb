@@ -67,6 +67,18 @@ class FeedTest < DesktopTest
     assert_equal %w[/desktop/v1/changes /desktop/v1/changes/snapshot?checkpoint=2&after=0], @requests
   end
 
+  def test_throttled_correction_waits_for_the_shared_transcript_quota
+    now = Time.now.to_i
+    limit = Faqieh::Catalog::Throttled.new("60")
+    define_singleton_method(:segments) { |*| raise limit }
+    @feed.tick(now)
+    @feed.tick(now + 59)
+    assert_equal 1, @requests.count(["media", 1])
+    assert_equal "pending", @feed.status
+    @feed.tick(limit.retry_at.ceil)
+    assert_equal 2, @requests.count(["media", 1])
+  end
+
   def test_failed_correction_and_reading_during_a_fetch_defer_the_update
     library = @library
     library.index(1,"ar",[segment(56, "قبل")],"before")

@@ -121,9 +121,12 @@ module Faqieh
         !!library.first("SELECT 1 FROM media WHERE transcript_failed=2 LIMIT 1")
     end
 
-    def next_job
-      library.first("SELECT * FROM media WHERE transcript_failed=2 LIMIT 1") ||
-        library.first("SELECT * FROM media WHERE state='queued' AND retry_at<=? ORDER BY individual DESC,queued_at LIMIT 1", Time.now.to_f)
+    def next_job(now = Time.now.to_f)
+      if now >= library.transcripts_after
+        text = library.first("SELECT * FROM media WHERE transcript_failed=2 LIMIT 1")
+        return text if text
+      end
+      library.first("SELECT * FROM media WHERE state='queued' AND retry_at<=? ORDER BY individual DESC,queued_at LIMIT 1", now)
     end
 
     def apply_change(kind, id, record)
@@ -151,9 +154,11 @@ module Faqieh
       record = @catalog.manifest("media", id)
       source = record.fetch("audio")
       raise Catalog::Failure, "Audio no longer available" unless source
-      fetch_audio(row, source)
+      fetch_audio(row, record)
       transcripts(record)
       library.artwork("media", record, @catalog) if ready? && library.saved(id)
+    rescue Catalog::Throttled => error
+      library.run("UPDATE media SET retry_at=? WHERE id=? AND state='queued'", error.retry_at, id)
     rescue Interrupted
       # A queued row is resumable after process exit, drive loss or an outage.
     rescue Errno::ENOSPC, SQLite3::FullException
@@ -174,12 +179,18 @@ module Faqieh
         attempts = 0
         begin
           raise Interrupted unless ready? && library.saved(id)
+          return false if Time.now.to_f < library.transcripts_after
           segments = @catalog.segments(id, lang)
           @guard.synchronize do
             raise Interrupted unless ready? && library.saved(id)
             raise Feed::Deferred if correcting && feed.reading == id
             library.index(id, lang, segments, revision)
           end
+        rescue Catalog::Throttled => error
+          # Rails shares a full-transcript quota across media and languages.
+          library.set("transcripts_after", error.retry_at)
+          raise if correcting
+          return false
         rescue *Catalog::TRANSPORT, Catalog::Failure, JSON::ParserError, KeyError, ArgumentError, Interrupted
           attempts += 1
           retry if attempts < 3 && ready? && library.saved(id)
@@ -197,7 +208,8 @@ module Faqieh
       raise Interrupted unless ready? && current && current["state"] == "queued" && current["queued_at"] == row["queued_at"]
     end
 
-    def fetch_audio(row, source)
+    def fetch_audio(row, record)
+      source = record.fetch("audio")
       id = row.fetch("id")
       total = source.fetch("bytes")
       path = library.partial(id)
@@ -212,6 +224,7 @@ module Faqieh
         request["If-Range"] = tag
       end
       @catalog.request(uri, request) do |response|
+        raise Catalog::Throttled.new(response["Retry-After"]) if response.code == "429"
         if response.code == "200"
           offset = 0
         elsif response.code != "206" || offset.zero? || response["ETag"] != tag ||
@@ -252,7 +265,7 @@ module Faqieh
       @guard.synchronize do
         check(row)
         File.rename(path, library.audio(row))
-        library.complete(id, digest)
+        library.complete(id, digest, record)
       end
     end
   end

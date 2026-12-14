@@ -5,6 +5,15 @@ require "json"
 module Faqieh
   class Catalog
     Failure = Class.new(StandardError)
+    class Throttled < Failure
+      attr_reader :retry_at
+
+      def initialize(retry_after)
+        delay = Integer(retry_after, exception: false)
+        @retry_at = Time.now.to_f + (delay&.positive? ? delay : 60)
+        super("HTTP 429")
+      end
+    end
     Offline = Class.new(IOError)
     TRANSPORT = [SocketError, Timeout::Error, IOError, SystemCallError, OpenSSL::SSL::SSLError, Net::HTTPBadResponse].freeze
     attr_reader :site
@@ -42,6 +51,7 @@ module Faqieh
     def json(path)
       uri = site + path
       response = request(uri, Net::HTTP::Get.new(uri, "Accept" => "application/json"))
+      raise Throttled.new(response["Retry-After"]) if response.code == "429"
       raise Failure, "HTTP #{response.code}" unless response.code == "200"
       JSON.parse(response.body)
     end

@@ -16,7 +16,6 @@
   <div class="muted"><%= h((data["speakers"] + data["channels"]).map { it["name"] }.join(" · ")) %></div>
   <bdi class="muted" dir="ltr"><%= bytes(row["total"]) %></bdi>
   <% if row["excluded"] == 1 %><p><%= t(:excluded) %></p><% end %>
-  <% if row["transcript_failed"] == 1 %>
-    <p><%= t(:text_failed) %> <button class="pill" data-retry-text="<%= row["id"] %>"><%= t(:retry) %></button></p>
-  <% end %>
+  <p class="muted" data-pending-text hidden><%= t(:text_pending) %></p>
+  <p data-failed-text hidden><%= t(:text_failed) %> <button class="pill" data-retry-text="<%= row["id"] %>"><%= t(:retry) %></button></p>
 </article>

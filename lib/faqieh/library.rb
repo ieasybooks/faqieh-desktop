@@ -55,11 +55,12 @@ module Faqieh
 
     def item(id) = first("SELECT * FROM media WHERE id=?", id)
     def saved(id) = first("SELECT * FROM media WHERE id=? AND saved_at IS NOT NULL", id)
+    def transcripts_after = get("transcripts_after").to_f
     def any? = !first("SELECT 1 FROM media WHERE saved_at IS NOT NULL LIMIT 1").nil?
 
     def cards(ids)
       return {} if ids.empty?
-      run("SELECT id, state, bytes, total, saved_at FROM media WHERE id IN (#{(['?'] * ids.size).join(',')})", *ids)
+      run("SELECT id, state, bytes, total, saved_at, transcript_failed FROM media WHERE id IN (#{(['?'] * ids.size).join(',')})", *ids)
         .to_h { |row| [row["id"], row] }
     end
 
@@ -96,9 +97,11 @@ module Faqieh
       SQL
     end
 
-    def complete(id, digest)
+    def complete(id, digest, record = nil)
       transaction do
-        associate(JSON.parse(item(id).fetch("metadata")))
+        record ||= JSON.parse(item(id).fetch("metadata"))
+        associate(record)
+        run("UPDATE media SET metadata=?,title=? WHERE id=?", JSON.generate(record.except("audio", "position")), record.fetch("title"), id)
         run("UPDATE media SET state='saved', transcript_failed=2, digest=?, bytes=total, saved_at=? WHERE id=?", digest, Time.now.to_f, id)
       end
     end

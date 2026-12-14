@@ -14,7 +14,10 @@ class ResumeTest < DesktopTest
       @record, @requests = record, []
     end
     def manifest(*) = @record
-    def segments(*) = transcript || raise(Faqieh::Catalog::Failure)
+    def segments(*)
+      raise transcript if transcript.is_a?(Exception)
+      transcript || raise(Faqieh::Catalog::Failure)
+    end
     def request(_url, request)
       @requests << request
       yield reply
@@ -45,6 +48,28 @@ class ResumeTest < DesktopTest
     assert_equal 0, @library.saved(1)["transcript_failed"]
     assert_equal 1, @source.requests.length
     assert_equal %w[ar en], @library.search("احمد").map { it["language"] }.sort
+  end
+
+  def test_transcript_quota_survives_restart_while_other_audio_continues
+    @source.reply = Response.new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "defgh")
+    @record["transcripts"]["ar"] = "new-edition"
+    limited = Net::HTTPTooManyRequests.new("1.1", "429", "Busy")
+    limited["Retry-After"] = "120"
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    catalog.define_singleton_method(:request) { |*| limited }
+    @source.transcript = assert_raises(Faqieh::Catalog::Throttled) { catalog.segments(1, "ar") }
+    deadline = @source.transcript.retry_at
+    @queue.transfer(@library.item(1))
+    assert @library.saved(1)
+    @library.enqueue(media(2))
+    @library.close
+    @library = Faqieh::Library.new(@profile.library_path)
+    queue = Faqieh::Downloads.new(@library, @source, active: -> { true })
+    assert_equal 2, queue.next_job(deadline - 1)["id"]
+    ready = queue.next_job(deadline)
+    assert_equal 1, ready["id"]
+    assert_equal @record["transcripts"], JSON.parse(ready.fetch("metadata"))["transcripts"]
+    assert_equal 1, @source.requests.length
   end
 
   def test_mismatched_source_cannot_be_concatenated

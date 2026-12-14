@@ -96,16 +96,26 @@ module Faqieh
         break unless @active.call
         kind, id, revision = change.values_at("kind", "resource_id", "revision")
         next if kind == "media" && reading == id
+        if kind == "media" && revision != "excluded" && now < @library.transcripts_after
+          postpone(kind, id, @library.transcripts_after)
+          next
+        end
         record = @catalog.manifest(kind, id) unless revision == "excluded"
         next if kind == "media" && reading == id
         @apply.call(kind, id, revision == "excluded" ? nil : record)
         @library.run("UPDATE changes SET pending=0 WHERE kind=? AND resource_id=?", kind, id)
       rescue Deferred
         next
+      rescue Catalog::Throttled => error
+        postpone(kind, id, error.retry_at)
       rescue *ERRORS => error
         warn "Catalog #{kind} #{id}: #{error.class}"
-        @library.run("UPDATE changes SET retry_at=? WHERE kind=? AND resource_id=?", now + 300, kind, id)
+        postpone(kind, id, now + 300)
       end
+    end
+
+    def postpone(kind, id, until_time)
+      @library.run("UPDATE changes SET retry_at=? WHERE kind=? AND resource_id=?", until_time, kind, id)
     end
   end
 end
