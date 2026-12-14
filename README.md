@@ -2,6 +2,8 @@
 
 [Werb](https://github.com/AdamMusa/werb) opens [Faqieh](https://faqieh.com/ar) in the system web view. The app shows a splash screen while the site loads and requires an internet connection.
 
+The window opens at 1280 × 800. You can resize it down to a content area of 1024 × 640.
+
 ## Run locally
 
 Install Git, Ruby and Bundler. The versions used for testing are Ruby 4.0.10 and Bundler 4.0.20.
@@ -11,7 +13,7 @@ bundle install
 bundle exec werb dev
 ```
 
-Bundler installs Werb from its `bundle` branch for development and packaging. The lockfile pins the exact revision.
+The lockfile pins a [Werb fork](https://github.com/AliOsm/werb/tree/faqieh-bundle) that combines upstream `main` with `app.bundle` and rebuilt desktop runtimes that enforce the minimum window size.
 
 ## Build a package
 

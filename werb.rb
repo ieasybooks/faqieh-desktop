@@ -11,5 +11,6 @@ Werb.configure do |app|
 
   app.icon = "public/icon.png"
   app.splash html: "public/splash.html"
-  app.window width: 1280, height: 800
+  app.window width: 1280, height: 800, min_width: 1024, min_height: 640
+  app.macos sign: false
 end
