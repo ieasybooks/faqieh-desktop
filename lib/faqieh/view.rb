@@ -1,5 +1,5 @@
 require "erb"
-require "cgi"
+require "cgi/escape"
 
 module Faqieh
   class View

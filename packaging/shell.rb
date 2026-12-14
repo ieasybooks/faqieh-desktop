@@ -26,6 +26,44 @@ module Shell
     File.write(file, shell)
   end
 
+  # Opening a search match is a navigation. The new document does not inherit
+  # the click that requested playback at the transcript timestamp.
+  def self.audio_playback(source, platform)
+    if platform.start_with?("linux")
+      file = File.join(source, "desktop_linux.rb")
+      code = File.read(file)
+      raise "Check the Werb GTK bindings" unless code.sub!("  ffi_func :webkit_web_view_new, [], :ptr", <<~'SPINEL'.rstrip)
+        ffi_func :webkit_web_view_get_type, [], :size_t
+        ffi_func :webkit_website_policies_new_with_policies, [:str, :int, :ptr], :ptr
+        ffi_func :g_object_new, [:size_t, :str, :ptr, :ptr], :ptr
+        ffi_func :g_object_unref, [:ptr], :void
+      SPINEL
+      raise "Check the Werb GTK web view" unless code.sub!("    $webview = Gtk.webkit_web_view_new", <<~'SPINEL'.rstrip)
+        policies = Gtk.webkit_website_policies_new_with_policies("autoplay", 0, nil)
+        $webview = Gtk.g_object_new(Gtk.webkit_web_view_get_type, "website-policies", policies, nil)
+        Gtk.g_object_unref(policies)
+      SPINEL
+    elsif platform.start_with?("macos")
+      file = File.join(source, "desktop_macos.rb")
+      code = File.read(file)
+      original = '    $webview = make_webview(frame, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))'
+      raise "Check the Werb Mac web view" unless code.sub!(original, <<~'SPINEL'.rstrip)
+        configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
+        ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 2)
+        $webview = make_webview(frame, configuration)
+      SPINEL
+    else
+      file = File.join(source, "desktop_windows.rb")
+      code = File.read(file)
+      raise "Check the Werb WebView2 startup" unless code.sub!('    loader = Win.LoadLibraryW(wide("WebView2Loader.dll"))', <<~'SPINEL'.rstrip)
+        flags = ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] || ""
+        ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "#{flags} --autoplay-policy=no-user-gesture-required"
+        loader = Win.LoadLibraryW(wide("WebView2Loader.dll"))
+      SPINEL
+    end
+    File.write(file, code)
+  end
+
   def self.build
     root = Gem.loaded_specs.fetch("werb").full_gem_path
     platform = Werb.platform
@@ -35,6 +73,7 @@ module Shell
     FileUtils.mkdir_p([source, folder])
     FileUtils.cp_r("#{root}/shell/.", source)
     FileUtils.cp_r("#{root}/shells/#{platform}/.", folder)
+    audio_playback(source, platform)
     windows_updates(source) if Gem.win_platform?
     if platform.start_with?("macos")
       FileUtils.mkdir_p("runtime")

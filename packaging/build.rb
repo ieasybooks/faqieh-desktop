@@ -27,6 +27,7 @@ if Gem.win_platform?
 end
 Shell.build
 system(*bundle, "exec", "werb", "dist", exception: true)
+system(RbConfig.ruby, "packaging/test_runtime.rb", Werb.platform, exception: true)
 if Werb.platform.start_with?("linux")
   arch = Werb.platform.end_with?("arm64") ? "arm64" : "amd64"
   system(RbConfig.ruby, "packaging/debian.rb", "dist/faqieh_#{version}_#{arch}.deb", exception: true)

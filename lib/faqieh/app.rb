@@ -339,7 +339,8 @@ module Faqieh
 
     def page(req, res, path)
       res["Content-Type"] = "text/html; charset=utf-8"
-      params = CGI.parse(req.query_string.to_s).to_h.transform_values { it.join(",") }
+      pairs = URI.decode_www_form(req.query_string.to_s)
+      params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }
       if path == "/search" && (term = params["q"].to_s.strip[0,160]).size >= 3
         @recent = [term, *@recent].uniq.first(6)
       end

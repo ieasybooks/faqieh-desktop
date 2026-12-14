@@ -9,7 +9,6 @@ GEM
   remote: https://rubygems.org/
   specs:
     base64 (0.3.0)
-    cgi (0.5.2)
     domain_name (0.7.20261117)
     drb (2.3.0)
     erb (6.1.0)
@@ -49,7 +48,6 @@ PLATFORMS
 
 DEPENDENCIES
   base64
-  cgi
   erb
   http-cookie (~> 1.0)
   json
@@ -61,7 +59,6 @@ DEPENDENCIES
 
 CHECKSUMS
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
-  cgi (0.5.2) sha256=61ca30298171190fd4fa0d8018e57ada456eae9b7a2b78526debf7f0a0e6f8bb
   domain_name (0.7.20261117) sha256=13f6a6cc6190892a75041b606d90bfb358ecbd869c1099fdd57b83b11d79269e
   drb (2.3.0) sha256=f9565086a6f73af41499c3ccc051dc5211a8e085816eaae61802105cb42e6118
   erb (6.1.0) sha256=23b3069b7da84f36519eb4a18f40bb8e79b98efa9afacdaaf19e39eff350037b

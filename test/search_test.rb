@@ -43,8 +43,9 @@ class SearchTest < DesktopTest
     view = Faqieh::View.new(@library, @profile, true)
     page = view.render("/search", {"q"=>"أحمد","tab"=>"transcript","speaker_ids[]"=>"2,3","sort"=>"oldest"})
     url = URI(CGI.unescapeHTML(page[%r{href="(/ar/search/page[^"]+)"},1]))
-    assert_equal ["2","3"], CGI.parse(url.query)["speaker_ids[]"]
-    assert_equal ["oldest"], CGI.parse(url.query)["sort"]
+    query = URI.decode_www_form(url.query)
+    assert_equal ["2","3"], query.filter_map { |key, value| value if key == "speaker_ids[]" }
+    assert_includes query, ["sort", "oldest"]
     media = view.render("/media/1", {"list"=>"4"})
     assert_includes media, "التالي على الجهاز · ٥"
     assert_includes media, "/_desktop/media/2?list=4"
