@@ -40,11 +40,28 @@ module Faqieh
         .to_h { |row| [row["id"], row] }
     end
 
+    def begin_tracking(kind, record)
+      if record["revision"]
+        run("INSERT OR IGNORE INTO changes(kind,resource_id,revision,pending) VALUES (?,?,?,0)", kind, record.fetch("id"), record["revision"])
+      end
+      run("INSERT OR IGNORE INTO settings VALUES ('checkpoint',?)", record["checkpoint"]) if record["checkpoint"]
+    end
+
+    def update_metadata(record)
+      id = record.fetch("id")
+      metadata = record.except("audio", "position")
+      transaction do
+        associate(record)
+        run("UPDATE media SET title=?,metadata=?,excluded=0 WHERE id=?", record.fetch("title"), JSON.generate(metadata), id)
+      end
+    end
+
     def enqueue(record, individual: true)
       id = record.fetch("id")
       source = record.fetch("audio")
       type = source.fetch("type").split(";").first
       raise ArgumentError unless TYPES.key?(type) && source.fetch("bytes").positive?
+      begin_tracking("media", record)
       metadata = record.except("audio", "position")
       run(<<~SQL, id, record.fetch("title"), JSON.generate(metadata), type, source.fetch("bytes"), source["checksum"], individual ? 1 : 0, Time.now.to_f)
         INSERT INTO media(id,title,metadata,type,total,checksum,individual,queued_at)

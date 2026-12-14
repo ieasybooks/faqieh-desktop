@@ -39,6 +39,14 @@ module Faqieh
 
     def playlist(id) = first("SELECT * FROM playlists WHERE id=?", id)
 
+    def additions
+      run(<<~SQL)
+        SELECT p.id,p.title,count(*) AS n FROM members b JOIN playlists p ON p.id=b.playlist_id
+        LEFT JOIN media m ON m.id=b.media_id WHERE p.excluded=0 AND b.added=1 AND b.eligible=1 AND m.id IS NULL
+        GROUP BY p.id
+      SQL
+    end
+
     def describe_batch(record)
       rows = record.fetch("media")
       existing = rows.map { it["id"] }.each_slice(500).flat_map { cards(it).values }.to_h { [it["id"], it] }
@@ -56,9 +64,10 @@ module Faqieh
       rows = record.fetch("media")
       previous = run("SELECT * FROM members WHERE playlist_id=?", id).to_h { [it["media_id"], it] }
       transaction do
+        begin_tracking("playlist", record)
         run(<<~SQL, id, record["title"], record["image"], rows.size, Time.now.to_f)
           INSERT INTO playlists(id,title,image,total,queued_at) VALUES(?,?,?,?,?)
-          ON CONFLICT(id) DO UPDATE SET title=excluded.title,image=excluded.image,total=excluded.total
+          ON CONFLICT(id) DO UPDATE SET title=excluded.title,image=excluded.image,total=excluded.total,excluded=0
         SQL
         rows.each do |medium|
           key = medium.fetch("id")
@@ -183,11 +192,13 @@ module Faqieh
           next unless row
           files.concat([audio(row), partial(id)])
           %w[ar en].each { files << transcript(id, it) }
+          run("DELETE FROM changes WHERE kind='media' AND resource_id=?", id)
           run("DELETE FROM media WHERE id=?", id)
           run("DELETE FROM pictures WHERE owner='media' AND owner_id=?", id)
           run("UPDATE members SET owned=0 WHERE media_id=?", id)
         end
         if list_id
+          run("DELETE FROM changes WHERE kind='playlist' AND resource_id=?", list_id)
           run("DELETE FROM playlists WHERE id=?", list_id)
           run("DELETE FROM pictures WHERE owner='playlist' AND owner_id=?", list_id)
         end

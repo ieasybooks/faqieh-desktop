@@ -170,5 +170,21 @@
   "unreachable": [
     "تعذّر الاتصال بفقيه",
     "Can’t connect to Faqieh"
+  ],
+  "check": [
+    "التحقق من التحديثات",
+    "Check for changes"
+  ],
+  "remaining": [
+    "تنزيل المتبقي",
+    "Download remaining"
+  ],
+  "list_excluded": [
+    "لم تعد هذه القائمة متاحة على فقيه",
+    "This playlist is no longer available on Faqieh"
+  ],
+  "of": [
+    "من",
+    "of"
   ]
 }

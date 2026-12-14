@@ -1,4 +1,8 @@
-CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY, kind TEXT, resource_id INTEGER, UNIQUE(kind,resource_id));
+CREATE TABLE IF NOT EXISTS changes(
+  kind TEXT, resource_id INTEGER, revision TEXT NOT NULL, pending INTEGER DEFAULT 1,
+  retry_at INTEGER DEFAULT 0, PRIMARY KEY(kind,resource_id)
+);
+CREATE INDEX IF NOT EXISTS waiting_changes ON changes(retry_at) WHERE pending=1;
 INSERT OR IGNORE INTO settings VALUES('format','1');
 CREATE TABLE IF NOT EXISTS media (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, metadata TEXT NOT NULL,
@@ -38,6 +42,7 @@ CREATE TABLE IF NOT EXISTS members (
   added INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(playlist_id, media_id)
 );
+CREATE INDEX IF NOT EXISTS additions ON members(playlist_id) WHERE added=1;
 CREATE INDEX IF NOT EXISTS membership ON members(media_id,owned);
 CREATE INDEX IF NOT EXISTS playlist_order ON members(playlist_id,position);
 CREATE TABLE IF NOT EXISTS authors (

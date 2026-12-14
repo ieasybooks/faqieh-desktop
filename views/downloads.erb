@@ -1,8 +1,17 @@
 <header class="heading">
   <h1><%= t(:downloads) %></h1>
-  <a class="pill" href="/<%= @lang %>" data-online><%= t(:open) %></a>
+  <div class="actions" data-online>
+    <button class="pill" data-check><%= t(:check) %></button>
+    <a class="pill" href="/<%= @lang %>"><%= t(:open) %></a>
+  </div>
 </header>
 <%= partial("tabs") %>
+<% @library.additions.each do |list| %>
+  <div class="actions" data-online>
+    <span><%= h(list["title"]) %> · <%= new_media(list["n"]) %></span>
+    <button class="pill" data-desktop-download="playlist" data-id="<%= list["id"] %>"><%= t(:remaining) %></button>
+  </div>
+<% end %>
 <% if @items.empty? %>
   <section class="empty">
     <%= icon("hard-drive") %>

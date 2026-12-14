@@ -106,6 +106,14 @@
   }
 
   function draw(next) {
+    const check = $('[data-check]');
+    if (check) {
+      check.disabled = next.feed === 'checking';
+      if (state?.feed === 'checking' && !check.disabled) {
+        if (next.feed === 'error') toast(text('تعذّر التحقق من التحديثات','Could not check for changes'));
+        else location.reload();
+      }
+    }
     state = next;
     metered(next);
     const section = location.pathname.split("/")[2];
@@ -167,7 +175,8 @@
     checking = true;
     try {
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
-      const res = await fetch(root + 'state?ids=' + [...new Set(ids)].join(','));
+      const reading = location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
+      const res = await fetch(root + 'state?reading=' + reading + '&ids=' + [...new Set(ids)].join(','));
       if (res.ok) draw(await res.json());
     } finally { checking = false; }
   }
@@ -188,6 +197,10 @@
     } else if (button.matches('[data-retry]')) {
       await send('retry');
       await refresh();
+    } else if (button.matches('[data-check]')) {
+      await send('check');
+      state.feed = 'checking';
+      button.disabled = true;
     } else if (button.matches('[data-select]')) {
       const select = $('[data-remove-many]').hidden;
       $('[data-remove-many]').hidden = !select;

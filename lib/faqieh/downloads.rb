@@ -3,6 +3,7 @@ require "base64"
 require_relative "catalog"
 require_relative "device"
 require_relative "library"
+require_relative "feed"
 
 module Faqieh
   class Downloads
@@ -14,11 +15,12 @@ module Faqieh
       end
     end
 
-    attr_reader :library
+    attr_reader :library, :feed
 
     def initialize(library, catalog, active:, device: Device)
       @library, @catalog, @active = library, catalog, active
       @device = device
+      @feed = Feed.new(library, catalog, active: method(:ready?), &method(:apply_change))
       @guard = Mutex.new
       @idle = ConditionVariable.new
       @stopping = false
@@ -36,6 +38,7 @@ module Faqieh
               transfer(work)
             end
           else
+            feed.tick if ready?
             wait_for_work
           end
         rescue SQLite3::Exception, SystemCallError => error
@@ -117,6 +120,24 @@ module Faqieh
         library.first("SELECT * FROM media WHERE state='queued' AND retry_at<=? ORDER BY individual DESC,queued_at LIMIT 1", Time.now.to_f)
     end
 
+    def apply_change(kind, id, record)
+      @guard.synchronize do
+        raise Catalog::Offline unless ready?
+        if kind == "playlist"
+          return unless library.playlist(id)
+          return library.run("UPDATE playlists SET excluded=1 WHERE id=?", id) unless record
+          library.store_playlist(record, confirm: false)
+        else
+          return unless library.item(id)
+          return library.run("UPDATE media SET excluded=1 WHERE id=?", id) unless record
+          library.update_metadata(record)
+        end
+      end
+      return if kind == "media" && !library.saved(id)
+      raise Catalog::Failure if kind == "media" && !transcripts(record, correcting: true)
+      library.artwork(kind, record, @catalog)
+    end
+
     def transfer(row)
       id = row.fetch("id")
       FileUtils.mkdir_p(library.folder(id))
@@ -139,7 +160,7 @@ module Faqieh
                   attempts, Time.now.to_f + 2**attempts, attempts >= 4 ? "failed" : "queued", id)
     end
 
-    def transcripts(record)
+    def transcripts(record, correcting: false)
       id = record.fetch("id")
       success = true
       record.fetch("transcripts").each do |lang, revision|
@@ -149,7 +170,8 @@ module Faqieh
           raise Interrupted unless ready? && library.saved(id)
           segments = @catalog.segments(id, lang)
           @guard.synchronize do
-            raise Interrupted unless library.saved(id)
+            raise Interrupted unless ready? && library.saved(id)
+            raise Feed::Deferred if correcting && feed.reading == id
             library.index(id, lang, segments, revision)
           end
         rescue *Catalog::TRANSPORT, Catalog::Failure, JSON::ParserError, KeyError, ArgumentError, Interrupted

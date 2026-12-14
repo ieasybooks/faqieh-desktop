@@ -169,6 +169,7 @@ module Faqieh
         json(res, {path:})
       when "/state"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
+        @downloads.feed.reading = req.query["reading"].to_i if req.query.key?("reading")
         json(res, state.merge(cards: @library.cards(ids)))
       when %r{\A/images/([0-9a-f]{64})\z}
         digest = $1
@@ -196,7 +197,7 @@ module Faqieh
 
     def state
       {online: @online, manual: @profile.offline?, saved: @library.any?, lang: @profile.language,
-       count: @library.queue_count, metered: @metered, approval: online? && @await_metered}
+       count: @library.queue_count, feed: @downloads.feed.status, metered: @metered, approval: online? && @await_metered}
     end
 
     def action(res, path, data)
@@ -211,6 +212,10 @@ module Faqieh
         ids = Array(data["ids"]).map { Integer(it) }.uniq
         list = Integer(data["playlist"]) if data["playlist"]
         return json(res, @downloads.removal(ids, list, data["confirmation"]))
+      when "/check"
+        raise Catalog::Offline unless online?
+        @downloads.feed.request
+        @downloads.wake
       when "/metered"
         @await_metered = false
         @downloads.wake

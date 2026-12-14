@@ -63,7 +63,7 @@ module Faqieh
     def t(key) = LABELS.fetch(key.to_s).fetch(@lang == "ar" ? 0 : 1)
     def icon(key) = ICONS.fetch(key)
     def time(value) = format("%02d:%02d", value.to_i / 60, value.to_i % 60)
-    def bytes(size) = format("%.1f MB", size / 1_048_576.0)
+    def bytes(size) = format("%.1f MB", size / 1_000_000.0)
 
     def media_link(row)
       suffix = @playlist ? "?list=#{@playlist["id"]}" : ""
@@ -71,8 +71,21 @@ module Faqieh
       "#{prefix}/media/#{row["id"]}#{suffix}"
     end
 
-    def group_link(id)
-      @tab == "playlists" && @online ? "/#{@lang}/playlists/#{id}" : "/_desktop/#{@tab}?id=#{id}"
+    def number(n) = @lang == "ar" ? n.to_s.tr("0-9", "٠-٩") : n
+
+    def new_media(count)
+      return "#{count} new media" if @lang == "en"
+      case count
+      when 1 then "مادة جديدة"
+      when 2 then "مادتان جديدتان"
+      when 3..10 then "#{number(count)} مواد جديدة"
+      else "#{number(count)} مادة جديدة"
+      end
+    end
+
+    def group_link(row)
+      id = row.fetch("id")
+      @tab == "playlists" && @online && row["excluded"] != 1 ? "/#{@lang}/playlists/#{id}" : "/_desktop/#{@tab}?id=#{id}"
     end
 
     def group_image(row)
