@@ -5,6 +5,7 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let state, monitorPlayer, account, privacy, checking = false, switching = false, revision = 0;
+  let changingLibrary = false;
   const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
   const root = '/_desktop/';
@@ -138,11 +139,22 @@
   }
 
   function draw(next) {
-    if (state && next.generation !== state.generation && local() && !$('[data-study]')) {
+    if (!changingLibrary && state && next.generation !== state.generation && local() && !$('[data-study]')) {
       location.reload();
       return;
     }
     document.documentElement.toggleAttribute('data-readonly', next.readonly);
+    for (const action of all('[data-move],[data-existing],[data-restore]')) action.disabled = changingLibrary || !!next.moving;
+    const moving = $('[data-move-status]');
+    if (moving) {
+      moving.hidden = !next.moving;
+      const phases = {
+        copy: text('جارٍ نسخ المكتبة…','Copying library…'),
+        verify: text('جارٍ التحقق من الملفات…','Verifying files…'),
+        finish: text('جارٍ إكمال النقل…','Finishing the move…')
+      };
+      moving.textContent = phases[next.moving] || '';
+    }
     const index = $('[data-indexed]');
     if (index && next.indexing) {
       const {done, total} = next.indexing;
@@ -318,12 +330,17 @@
       await send('retry');
       await refresh();
     } else if (button.matches('[data-existing],[data-move],[data-restore]')) {
+      if (changingLibrary || state?.moving) return;
       const action = button.hasAttribute('data-existing') ? 'open' : button.hasAttribute('data-move') ? 'move' : 'restore';
-      button.disabled = true;
+      changingLibrary = true;
+      for (const item of all('[data-move],[data-existing],[data-restore]')) item.disabled = true;
       try {
         const result = await send('library', {action});
         if (!result.canceled) location.replace(root + 'downloads');
-      } finally { button.disabled = false; }
+      } finally {
+        changingLibrary = false;
+        await refresh();
+      }
     } else if (button.matches('[data-forget]')) {
       await send('forget');
       location.reload();

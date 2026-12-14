@@ -6,7 +6,8 @@ module Faqieh
     MIME = {"pdf" => "application/pdf", "srt" => "text/plain", "txt" => "text/plain"}.freeze
     Pending = Class.new(StandardError)
 
-    def initialize(library, catalog, dialog: Dialog, ffmpeg: nil)
+    def initialize(library, catalog, id:, dialog: Dialog, ffmpeg: nil)
+      @id, @row = id, library.saved(id)
       @library, @catalog, @dialog = library, catalog, dialog
       name = Gem.win_platform? ? "ffmpeg.exe" : "ffmpeg"
       bundled = File.expand_path("../../runtime/#{name}", __dir__)
@@ -14,8 +15,7 @@ module Faqieh
     end
 
     def save(data)
-      id = Integer(data.fetch("id"))
-      row = @library.saved(id)
+      id, row = @id, @row
       meta = row ? JSON.parse(row["metadata"]) : @catalog.manifest("media", id)
       basename = meta.fetch("filename").gsub(/[[:cntrl:]<>:"\/\\|?*]+/, " ").squeeze(" ").strip[0, 150]
       kind = data.fetch("format")

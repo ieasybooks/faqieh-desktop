@@ -70,6 +70,80 @@ class StorageTest < DesktopTest
     fresh&.close
   end
 
+  def test_a_long_move_allows_reads_and_recovers_after_a_failed_copy
+    save
+    mount
+    original = @profile.library_path
+    target = File.join(@dir, "target")
+    Dir.mkdir(target)
+    started, finish = Queue.new, Queue.new
+    @storage.define_singleton_method(:copy_files) do |*|
+      started << true
+      finish.pop
+      raise Errno::ENOSPC
+    end
+    move = Thread.new do
+      @storage.move(target)
+    rescue Errno::ENOSPC
+      :full
+    end
+    Timeout.timeout(3) do
+      started.pop
+      @storage.use do
+        assert @storage.moving?
+        assert_equal "abcdefgh", File.read(@storage.library.audio(@storage.library.saved(268454)))
+        assert_raises(ArgumentError) { @storage.open(target) }
+      end
+    end
+    finish.close
+    assert_equal :full, move.value
+    refute @storage.moving?
+    assert_equal original, @profile.library_path
+    assert @storage.library.any?
+    refute File.exist?(File.join(target, "Faqieh Library"))
+  ensure
+    finish&.close
+    move&.join
+  end
+
+  def test_failed_move_leaves_a_replacement_drive_untouched
+    save
+    mount
+    target = File.join(@dir, "target")
+    Dir.mkdir(target)
+    @storage.define_singleton_method(:copy_files) do |_, staging|
+      File.rename(staging, "#{staging}.disconnected")
+      Dir.mkdir(staging)
+      File.write(File.join(staging, "other"), "unrelated")
+      raise Errno::EIO
+    end
+    assert_raises(Errno::EIO) { @storage.move(target) }
+    assert_equal "unrelated", File.read(Dir.glob(File.join(target, "*.part", "other")).fetch(0))
+    assert @storage.library.any?
+  end
+
+  def test_failed_move_activation_retains_the_source_and_allows_retry
+    save
+    mount
+    original = @profile.library_path
+    target = File.join(@dir, "target")
+    Dir.mkdir(target)
+    fail_once = true
+    @profile.define_singleton_method(:transaction) do |&change|
+      if fail_once
+        fail_once = false
+        raise Errno::ENOSPC
+      end
+      super(&change)
+    end
+    assert_raises(Errno::ENOSPC) { @storage.move(target) }
+    assert_equal original, @profile.library_path
+    assert @storage.library.any?
+    refute File.exist?(File.join(target, "Faqieh Library"))
+    @storage.move(target)
+    assert_equal "abcdefgh", File.read(@storage.library.audio(@storage.library.saved(268454)))
+  end
+
   def test_switching_libraries_cancels_a_stalled_transfer_without_losing_it
     started, stalled = Queue.new, Queue.new
     source = Object.new

@@ -7,6 +7,7 @@
   <h2><%= t(:library) %></h2>
   <bdi dir="ltr"><%= h(@profile.library_path) %></bdi>
   <% unless @library.read_only? %><button class="pill" data-move><%= t(:move) %></button><% end %>
+  <p role="status" data-move-status hidden></p>
   <button class="pill" data-existing><%= t(:existing) %></button>
   <h2><%= t(:updates) %></h2>
   <p data-update-status role="status"></p>

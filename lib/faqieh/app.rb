@@ -37,6 +37,7 @@ module Faqieh
       @checks = Mutex.new
       @bootstrap = Mutex.new
       @preparing = Mutex.new
+      @dialogs = Mutex.new
       @launch_file = File.join(profile.directory, "tmp", "launch-#{server.config[:Port]}.html")
     end
 
@@ -136,9 +137,9 @@ module Faqieh
         elsif (path.start_with?("/oauth/") || %w[/signout /external].include?(path)) && req.request_method == "POST"
           account_action(req, res, path)
         elsif path == "/library" && req.request_method == "POST"
-          change_library(res, JSON.parse(req.body))
+          @dialogs.synchronize { change_library(res, JSON.parse(req.body)) }
         elsif path == "/export" && req.request_method == "POST"
-          export(res, JSON.parse(req.body))
+          @dialogs.synchronize { export(res, JSON.parse(req.body)) }
         elsif path == "/prepare"
           local(req, res, path)
         elsif req.request_method == "POST" && %w[/download /playlist].include?(path)
@@ -380,13 +381,14 @@ module Faqieh
     def state
       {online: @profile.offline? || unavailable? ? false : @online, incompatible: @home == :incompatible,
        connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.account_version, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
-       issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
+       issue: @storage.issue, generation: @storage.generation, readonly: @storage.read_only?, moving: @storage.moving, indexing: library.rebuild_progress,
        update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
        spaceHeld: downloads.held?, approval: online? && @cost.approval, prompt: @cost.prompt?}
     end
 
     def export(res, data)
-      json(res, Exports.new(library, @catalog).save(data))
+      export = @storage.use { Exports.new(library, @catalog, id: Integer(data.fetch("id"))) }
+      json(res, export.save(data))
     rescue Exports::Pending
       json(res, {pending: true})
     rescue IOError, SystemCallError
@@ -402,8 +404,8 @@ module Faqieh
       when "restore" then @storage.restore
       else raise ArgumentError
       end
-      json(res, state)
-    rescue SQLite3::Exception, SystemCallError, ArgumentError
+      @storage.use { json(res, state) }
+    rescue SQLite3::Exception, SystemCallError, ArgumentError, IOError
       json(res, {error: "library"}, 409)
     end
 
@@ -414,7 +416,7 @@ module Faqieh
       record = @catalog.manifest(kind, Integer(data.fetch("id")))
       @storage.use do
         return json(res, {error: "library"}, 409) unless generation == @storage.generation
-        return json(res, {error: "readonly"}, 409) if library.read_only?
+        return json(res, {error: "readonly"}, 409) if @storage.read_only?
         raise Catalog::Offline unless online?
         return json(res, downloads.offer(record, data["confirmation"])) if kind == "playlist"
         downloads.add(record)
@@ -423,7 +425,7 @@ module Faqieh
     end
 
     def action(res, path, data)
-      if library.read_only? && %w[/check /control /remove].include?(path)
+      if @storage.read_only? && %w[/check /control /remove].include?(path)
         return json(res, {error: "readonly"}, 409)
       end
       case path

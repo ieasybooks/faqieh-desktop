@@ -3,7 +3,7 @@ require_relative "dialog"
 
 module Faqieh
   class Storage
-    attr_reader :library, :downloads, :issue, :generation
+    attr_reader :library, :downloads, :issue, :generation, :moving
 
     def initialize(profile, catalog, active:, &on_activate)
       @on_activate = on_activate
@@ -15,6 +15,9 @@ module Faqieh
 
     def use(&block) = @lock.synchronize(&block)
 
+    def moving? = !moving.nil?
+    def read_only? = moving? || library.read_only?
+
     def stop
       use do
         downloads&.stop
@@ -24,6 +27,7 @@ module Faqieh
 
     def poll
       use do
+        return if moving?
         path = @profile.library_path
         file = File.join(path, "library.sqlite3")
         if issue == "missing"
@@ -38,6 +42,7 @@ module Faqieh
 
     def open(folder)
       use do
+        raise ArgumentError if moving?
         path = File.realpath(folder)
         return if path == @profile.library_path && !issue
         candidate = load_existing(path)
@@ -46,28 +51,48 @@ module Faqieh
     end
 
     def move(parent)
-      use do
-        raise ArgumentError if library.read_only?
+      from, target, source = use do
+        raise ArgumentError if moving? || library.read_only?
         from = File.realpath(library.directory)
         target = File.join(File.realpath(parent), "Faqieh Library")
         raise ArgumentError if File.exist?(target) || target.start_with?(from + File::SEPARATOR)
         downloads.stop
-        library.close
-        begin
-          Dir.mkdir(target, 0o700)
-          copy_files(from, target)
-          candidate = load_existing(target, @profile.get("library_id"))
-          replace(candidate) { clear_source(from, target) }
-        rescue StandardError
-          connect
-          raise
+        @moving = "copy"
+        [from, target, library]
+      end
+      staging = "#{target}.#{SecureRandom.hex(6)}.part"
+      begin
+        Dir.mkdir(staging, 0o700)
+        staged = identity(staging)
+        copy_files(from, staging)
+        raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
+        id = @profile.get("library_id")
+        load_existing(staging, id).close
+        File.rename(staging, target)
+        staging = target
+        staged = identity(target)
+        candidate = load_existing(target, id)
+        use do
+          raise IOError unless library.equal?(source) && source.mounted?
+          replace(candidate)
+          staged = nil
+        end
+        @moving = "finish"
+        clear_source(from, target) if source.mounted? && candidate.mounted?
+      ensure
+        candidate&.close unless candidate.equal?(library)
+        discard_copy(staging, staged) if staged && library.equal?(source)
+        use do
+          @moving = nil
+          activate if source.equal?(library)
+          downloads.start unless library.read_only?
         end
       end
     end
 
     def restore
       use do
-        raise ArgumentError unless issue == "damaged"
+        raise ArgumentError if moving? || issue != "damaged"
         Recovery.restore(@profile.library_path, @profile.get("library_id"))
         connect
       end
@@ -134,23 +159,24 @@ module Faqieh
 
     def replace(candidate, issue = nil)
       return candidate.close if issue && issue == @issue
-      stop
       unless issue
+        file_id = identity(File.join(candidate.directory, "library.sqlite3"))
         @profile.transaction do
           @profile.set("library", candidate.directory)
           @profile.set("library_id", candidate.get("uuid"))
         end
-        @identity = identity(File.join(candidate.directory, "library.sqlite3"))
+        @identity = file_id
       end
+      stop
       @library, @issue = candidate, issue
       @generation += 1
-      @downloads = Downloads.new(candidate, @catalog, active: @active)
+      activate
+      downloads.start unless read_only?
+    end
+
+    def activate
+      @downloads = Downloads.new(library, @catalog, active: @active)
       @on_activate&.call(@downloads)
-      begin
-        yield if block_given?
-      ensure
-        @downloads.start unless candidate.read_only?
-      end
     end
 
     def copy_files(from, target)
@@ -158,8 +184,9 @@ module Faqieh
         original = File.join(from, name)
         next unless File.exist?(original)
         raise ArgumentError if File.symlink?(original)
-        FileUtils.cp_r(original, target, preserve: true)
+        FileUtils.cp_r(original, target)
       end
+      @moving = "verify"
       each_copy(from, target) do |source, copy|
         raise IOError unless FileUtils.compare_file(source, copy)
       end
@@ -177,8 +204,17 @@ module Faqieh
       end
     end
 
+    def discard_copy(path, staged)
+      FileUtils.rm_rf(path) if !File.symlink?(path) && identity(path) == staged
+    rescue SystemCallError
+      # The destination may have been unplugged during the copy.
+    end
+
     def clear_source(from, target)
+      drives = [identity(from), identity(target)]
       each_copy(from, target) do |source, copy|
+        break unless drives == [identity(from), identity(target)]
+        next if File.symlink?(source)
         next unless File.file?(source) && FileUtils.compare_file(source, copy)
         File.delete(source)
       end

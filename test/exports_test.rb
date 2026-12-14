@@ -16,12 +16,12 @@ class ExportsTest < DesktopTest
       choices << name
       File.join(directory, name) unless name.end_with?(".mp3")
     end
-    @exports = Faqieh::Exports.new(@library, nil, dialog:)
+    @exports = Faqieh::Exports.new(@library, nil, id: 268454, dialog:)
   end
 
   def test_read_only_exports_use_selected_language_and_timestamps
-    @exports.save({"id"=>268454,"format"=>"srt","language"=>"en"})
-    @exports.save({"id"=>268454,"format"=>"txt","language"=>"ar"})
+    @exports.save({"format"=>"srt","language"=>"en"})
+    @exports.save({"format"=>"txt","language"=>"ar"})
     assert_equal "\uFEFF1\n00:00:56,125 --> 00:01:00,125\nKnowledge\n", File.read(File.join(@dir,"Reading.srt"))
     assert_equal "\uFEFFطلب العلم", File.read(File.join(@dir,"Reading.txt"))
   end
@@ -35,8 +35,8 @@ class ExportsTest < DesktopTest
     chosen = @chosen
     dialog = Object.new
     dialog.define_singleton_method(:save) { |name| chosen << name; path }
-    exporter = Faqieh::Exports.new(@library, nil, dialog:, ffmpeg: File.join(@dir, "absent"))
-    assert_raises(IOError) { exporter.save({"id"=>268454,"format"=>"mp3","start"=>56,"end"=>64,"duration"=>161}) }
+    exporter = Faqieh::Exports.new(@library, nil, id: 268454, dialog:, ffmpeg: File.join(@dir, "absent"))
+    assert_raises(IOError) { exporter.save({"format"=>"mp3","start"=>56,"end"=>64,"duration"=>161}) }
     assert_operator @chosen.first.bytesize, :<=, 255
     assert @chosen.first.valid_encoding?
     assert @chosen.first.end_with?("-0-56-1-04.mp3")
@@ -44,7 +44,7 @@ class ExportsTest < DesktopTest
   end
 
   def test_cancel_in_save_as_and_invalid_ranges_leave_no_output
-    data = {"id"=>268454,"format"=>"mp3","start"=>56,"end"=>130}
+    data = {"format"=>"mp3","start"=>56,"end"=>130}
     assert @exports.save(data)[:canceled]
     assert_raises(ArgumentError) { @exports.save(data.merge("end"=>55)) }
     assert_raises(ArgumentError) { @exports.save(data.merge("end"=>500)) }
