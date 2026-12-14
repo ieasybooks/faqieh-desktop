@@ -56,7 +56,7 @@ class StorageTest < DesktopTest
     refute @storage.library.read_only?
     @storage.move(external)
     moved = @profile.library_path
-    assert_equal File.join(external, "Faqieh Library"), moved
+    assert_equal File.join(File.realpath(external), "Faqieh Library"), moved
     refute File.exist?(@library.audio(@storage.library.saved(268454)))
     assert_equal "abc", File.read(@storage.library.partial(10))
     assert_equal "abcdefgh", File.read(@storage.library.audio(@storage.library.saved(268454)))

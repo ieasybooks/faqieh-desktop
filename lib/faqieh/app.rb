@@ -9,7 +9,7 @@ module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
     ROOT = "/_desktop"
-    ASSETS = %w[study.js desktop.js desktop.css boot.js].freeze
+    ASSETS = %w[playback.mjs study.js desktop.js desktop.css boot.js].freeze
     MODES = %w[GET HEAD].freeze
 
     def initialize(server, profile, site:)
@@ -71,6 +71,7 @@ module Faqieh
         if connected && (!@online || @metered != metered)
           @await_metered = metered && !!downloads.next_job
         end
+        @stream_approval = nil if connected != @online || metered != @metered
         @metered = metered
         @online = connected
         downloads.wake if online?
@@ -112,7 +113,7 @@ module Faqieh
       warn "Connection: #{e.class}"
       @online = false if e.is_a?(IOError) || e.is_a?(SocketError)
       if !req.path.start_with?("#{ROOT}/") && req["Accept"].to_s.include?("text/html") && req.request_method == "GET"
-        page(req, res, "/downloads")
+        fallback(req, res)
       else
         json(res, {error: "offline"}, 503)
       end
@@ -150,7 +151,7 @@ module Faqieh
         return file(req, res, File.join(PUBLIC, "ui", "#{font}.woff2"))
       end
       if @profile.offline? || @online == false
-        return page(req, res, "/downloads") if req["Accept"].to_s.include?("text/html")
+        return fallback(req, res) if req["Accept"].to_s.include?("text/html")
         raise Catalog::Offline
       end
       if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
@@ -196,7 +197,11 @@ module Faqieh
         json(res, query.choices(req.query["key"], after: req.query["after"].to_i))
       when "/state"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
-        downloads.feed.reading = req.query["reading"].to_i if req.query.key?("reading")
+        if req.query.key?("reading")
+          reading = req.query["reading"].to_i
+          @disk_id = @stream_approval = nil unless @disk_id == reading
+          downloads.feed.reading = reading
+        end
         json(res, state.merge(cards: library.cards(ids)))
       when %r{\A/images/([0-9a-f]{64})\z}
         digest = $1
@@ -207,7 +212,7 @@ module Faqieh
       when %r{\A/ui/([\w.-]+\.(?:svg|css|woff2))\z}
         file(req, res, File.join(PUBLIC, "ui", $1))
       when *ASSETS.map { "/#{it}" }
-        file(req, res, File.join(PUBLIC, path))
+        file(req, res, File.join(PUBLIC, path), path.end_with?(".mjs") ? "text/javascript" : nil)
       when "/shorts"
         redirect(res, online? ? "/#{@profile.language}/shorts" : "#{ROOT}/downloads")
       when "/home"
@@ -217,6 +222,13 @@ module Faqieh
       else
         raise WEBrick::HTTPStatus::NotFound
       end
+    end
+
+    def fallback(req, res)
+      return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
+      segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
+      route = segment && library.saved(segment.to_i) ? "/media/#{segment}" : "/downloads"
+      page(req, res, route)
     end
 
     def page(req, res, path)
@@ -275,6 +287,8 @@ module Faqieh
         raise Catalog::Offline unless online?
         downloads.feed.request
         downloads.wake
+      when "/stream"
+        @stream_approval = Integer(data.fetch("id"))
       when "/metered"
         @await_metered = false
         downloads.wake
@@ -295,9 +309,14 @@ module Faqieh
     end
 
     def audio(req, res, id)
-      if (row = library.saved(id))
+      if (row = library.saved(id)) && library.mounted? && File.file?(library.audio(row))
+        @stream_approval = nil
+        @disk_id = id
         file(req, res, library.audio(row), row.fetch("type"))
       elsif online?
+        if @metered && @disk_id == id && @stream_approval != id
+          return json(res, {error: "metered"}, 409)
+        end
         source = URI(@catalog.manifest("media", id).fetch("audio").fetch("url"))
         raise ArgumentError unless @catalog.allowed?(source)
         Stream.new(@catalog).serve(source, req, res)
