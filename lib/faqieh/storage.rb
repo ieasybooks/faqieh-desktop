@@ -154,7 +154,7 @@ module Faqieh
     end
 
     def copy_files(from, target)
-      %w[library.sqlite3 recovery.sqlite3 media images].each do |name|
+      %w[library.sqlite3 recovery.sqlite3 media images queue.paused queue.reserve].each do |name|
         original = File.join(from, name)
         next unless File.exist?(original)
         raise ArgumentError if File.symlink?(original)

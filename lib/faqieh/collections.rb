@@ -102,10 +102,15 @@ module Faqieh
       first("SELECT coalesce(sum(total-bytes),0) n FROM media WHERE saved_at IS NULL AND state='queued'")["n"]
     end
 
+    def remaining_bytes(id, list:)
+      target = list ? "id IN (SELECT media_id FROM members WHERE playlist_id=? AND owned=1)" : "id=?"
+      first("SELECT coalesce(sum(total-bytes),0) n FROM media WHERE #{target} AND saved_at IS NULL AND state<>'queued'", id)["n"]
+    end
+
     def queue
       lists = run(<<~SQL)
         SELECT p.id,p.title,p.queued_at, count(*) AS count, count(m.saved_at) AS done,
-               max(b.paused) AS paused, sum(m.state='failed') AS failures
+               max(b.paused OR m.state='space') AS paused, max(m.state='space') AS space
         FROM playlists p JOIN members b ON b.playlist_id=p.id JOIN media m ON m.id=b.media_id
         WHERE b.owned=1 GROUP BY p.id HAVING count(m.saved_at)<count(*)
       SQL
@@ -253,6 +258,8 @@ module Faqieh
           end
           run("INSERT OR REPLACE INTO pictures VALUES(?,?,?,?,?,?)", owner, id, source, digest, mime, bytes)
         end
+      rescue Errno::ENOSPC
+        raise
       rescue *Catalog::TRANSPORT, Catalog::Failure, URI::InvalidURIError, ArgumentError
         next
       end

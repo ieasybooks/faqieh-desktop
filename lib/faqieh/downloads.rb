@@ -3,6 +3,7 @@ require "base64"
 require_relative "catalog"
 require_relative "device"
 require_relative "library"
+require_relative "download_space"
 require_relative "feed"
 
 module Faqieh
@@ -19,7 +20,7 @@ module Faqieh
 
     def initialize(library, catalog, active:, device: Device)
       @library, @catalog, @active = library, catalog, active
-      @device = device
+      @space = DownloadSpace.new(library, device)
       @feed = Feed.new(library, catalog, active: method(:ready?), &method(:apply_change))
       @covers = Queue.new
       @guard = Mutex.new
@@ -31,6 +32,10 @@ module Faqieh
       @thread = Catalog.worker do
         loop do
           break if @stopping
+          if @space.held?
+            wait_for_work
+            next
+          end
           next if library.rebuild_batch
           if ready? && !@covers.empty?
             library.artwork("playlist", @covers.pop, @catalog)
@@ -47,6 +52,9 @@ module Faqieh
             feed.tick if ready?
             wait_for_work
           end
+        rescue *DownloadSpace::FULL
+          @guard.synchronize { @space.pause }
+          wait_for_work
         rescue SQLite3::Exception, SystemCallError => error
           warn "Library unavailable: #{error.class}"
           wait_for_work
@@ -65,7 +73,8 @@ module Faqieh
     end
 
     def wake = @guard.synchronize { @idle.broadcast }
-    def ready? = !@stopping && !library.read_only? && @active.call && library.mounted?
+    def held? = @space.held?
+    def ready? = !@stopping && !held? && !library.read_only? && @active.call && library.mounted?
 
     def add(record)
       id = record.fetch("id")
@@ -104,12 +113,18 @@ module Faqieh
     end
 
     def check_space(needed)
-      shortfall = needed + library.queued_bytes - @device.free_bytes(library.directory)
+      shortfall = @space.shortfall(needed + library.queued_bytes)
       raise NoSpace, shortfall if shortfall.positive?
     end
 
     def control(action, id, list: false, owner: nil)
       @guard.synchronize do
+        @space.persist if held?
+        raise NoSpace, DownloadSpace::HEADROOM if held?
+        if action == "resume"
+          needed = library.remaining_bytes(id, list:)
+          check_space(needed)
+        end
         if list
           library.control_list(id, action)
         elsif action == "retry_text"
@@ -122,11 +137,13 @@ module Faqieh
     end
 
     def pending?
+      return false if held?
       !!library.first("SELECT 1 FROM media WHERE state='queued' LIMIT 1") ||
         !!library.first("SELECT 1 FROM media WHERE transcript_failed=2 LIMIT 1")
     end
 
     def next_job(now = Time.now.to_f)
+      return if held?
       if now >= library.transcripts_after
         text = library.first("SELECT * FROM media WHERE transcript_failed=2 LIMIT 1")
         return text if text
@@ -166,8 +183,8 @@ module Faqieh
       library.run("UPDATE media SET retry_at=? WHERE id=? AND state='queued'", error.retry_at, id)
     rescue Interrupted
       # A queued row is resumable after process exit, drive loss or an outage.
-    rescue Errno::ENOSPC, SQLite3::FullException
-      library.run("UPDATE media SET state='space' WHERE id=? AND state='queued'", id)
+    rescue *DownloadSpace::FULL
+      @guard.synchronize { @space.pause(id) }
     rescue *Catalog::TRANSPORT, Catalog::Failure, KeyError, ArgumentError, JSON::ParserError => error
       warn "Download #{id}: #{error.class}"
       return unless ready?
@@ -196,6 +213,8 @@ module Faqieh
           library.set("transcripts_after", error.retry_at)
           raise if correcting
           return false
+        rescue *DownloadSpace::FULL
+          raise
         rescue *Catalog::TRANSPORT, Catalog::Failure, JSON::ParserError, KeyError, ArgumentError, Interrupted
           attempts += 1
           retry if attempts < 3 && ready? && library.saved(id)
@@ -238,6 +257,7 @@ module Faqieh
           raise Catalog::Failure, "Source identity changed"
         end
         raise Catalog::Failure unless response.content_type.to_s.start_with?("audio/") && response.content_length == total - offset
+        @space.before_transfer(total - offset)
         file = @guard.synchronize do
           check(row)
           library.run("UPDATE media SET etag=?,bytes=?,total=?,checksum=? WHERE id=?", response["ETag"], offset, total, source["checksum"], id)
@@ -247,9 +267,9 @@ module Faqieh
           reported = offset
           Catalog.read_body(response) do |bytes|
             check(row)
+            @space.consume(bytes.bytesize, total - file.pos)
             file.write(bytes)
-            if file.pos - reported >= 4_194_304
-              raise Errno::ENOSPC if @device.free_bytes(library.directory) < total - file.pos
+            if file.pos - reported >= 1_048_576
               file.flush
               reported = file.pos
               library.run("UPDATE media SET bytes=? WHERE id=? AND queued_at=?", reported, id, row["queued_at"])

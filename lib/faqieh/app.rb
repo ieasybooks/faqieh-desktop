@@ -382,7 +382,7 @@ module Faqieh
        connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
        update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
-       approval: online? && @cost.approval, prompt: @cost.prompt?}
+       spaceHeld: downloads.held?, approval: online? && @cost.approval, prompt: @cost.prompt?}
     end
 
     def export(res, data)

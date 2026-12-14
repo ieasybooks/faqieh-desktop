@@ -35,6 +35,8 @@ module Faqieh
       end
       drain(now)
       @status = @library.first("SELECT 1 FROM changes WHERE pending=1") ? "pending" : "idle"
+    rescue Errno::ENOSPC
+      raise
     rescue *ERRORS => e
       warn "Catalog check: #{e.class}"
       @status = "error"
@@ -110,6 +112,8 @@ module Faqieh
         next
       rescue Catalog::Throttled => error
         postpone(kind, id, error.retry_at)
+      rescue Errno::ENOSPC
+        raise
       rescue *ERRORS => error
         warn "Catalog #{kind} #{id}: #{error.class}"
         postpone(kind, id, now + 300)

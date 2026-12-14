@@ -72,6 +72,43 @@ class ResumeTest < DesktopTest
     assert_equal 1, @source.requests.length
   end
 
+  def test_low_space_holds_a_short_file_and_its_playlist_until_manual_resume
+    @library.store_playlist({"id"=>9,"title"=>"Course","media"=>[1,2].map { media(it).merge("position"=>it) }}, confirm: true)
+    @source.reply = Response.new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "defgh")
+    device = Object.new
+    device.define_singleton_method(:free_bytes) { |_| 5 * 1024 * 1024 }
+    queue = Faqieh::Downloads.new(@library, @source, active: -> { true }, device:)
+    queue.transfer(@library.item(1))
+    rows = @library.queue.find { it["children"] }["children"]
+    assert_equal %w[space space], rows.map { it["state"] }
+    assert_equal [1,1], @library.cards([1,2]).values.map { it["playlist_owned"] }
+    assert_equal "abc", File.read(@library.partial(1))
+    assert_raises(Faqieh::Downloads::NoSpace) { queue.control("resume", 9, list: true) }
+    @library.close
+    @library = Faqieh::Library.new(@profile.library_path)
+    queue = Faqieh::Downloads.new(@library, @source, active: -> { true })
+    assert_nil queue.next_job
+    assert_equal 1, @library.queue.find { it["children"] }["paused"]
+    queue.control("resume", 9, list: true)
+    queue.transfer(queue.next_job)
+    assert_equal "abcdefgh", File.read(@library.audio(@library.saved(1)))
+    assert_equal 2, queue.next_job["id"]
+  end
+
+  def test_no_automatic_restart_when_sqlite_could_not_record_the_space_pause
+    @source.reply = Class.new(Response) { def read_body = raise(Errno::ENOSPC) }
+      .new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "")
+    @library.define_singleton_method(:transaction) { raise SQLite3::FullException }
+    @queue.transfer(@library.item(1))
+    assert_nil @queue.next_job
+    @library.close
+    @library = Faqieh::Library.new(@profile.library_path)
+    queue = Faqieh::Downloads.new(@library, @source, active: -> { true })
+    assert_nil queue.next_job
+    assert_equal "space", @library.item(1)["state"]
+    assert_equal "abc", File.read(@library.partial(1))
+  end
+
   def test_mismatched_source_cannot_be_concatenated
     @source.reply = Response.new("206", 5, {"ETag" => '"different"', "Content-Range" => "bytes 3-7/8"}, "defgh")
     @queue.transfer(@library.item(1))

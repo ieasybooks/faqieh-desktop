@@ -60,8 +60,12 @@ module Faqieh
 
     def cards(ids)
       return {} if ids.empty?
-      run("SELECT id, state, bytes, total, saved_at, transcript_failed FROM media WHERE id IN (#{(['?'] * ids.size).join(',')})", *ids)
-        .to_h { |row| [row["id"], row] }
+      rows = run(<<~SQL, JSON.generate(ids))
+        SELECT id, state, bytes, total, saved_at, transcript_failed,
+               EXISTS(SELECT 1 FROM members WHERE media_id=media.id AND owned=1) AS playlist_owned
+        FROM media WHERE id IN (SELECT value FROM json_each(?))
+      SQL
+      rows.to_h { |row| [row["id"], row] }
     end
 
     def begin_tracking(kind, record)

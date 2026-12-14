@@ -197,7 +197,7 @@
         label = text('تم التنزيل','Downloaded');
         content = saved;
       } else if (card) {
-        label = text('إلغاء التنزيل','Cancel download');
+        label = card.playlist_owned ? text('إدارة التنزيل','Manage download') : text('إلغاء التنزيل','Cancel download');
         content = Math.floor(100 * card.bytes / card.total) + '%';
       }
       const tile = button.closest('.media-card');
@@ -210,13 +210,18 @@
       if (button.innerHTML !== content) button.innerHTML = content;
       button.disabled = next.readonly || (!card && !next.online);
     }
+    if (next.spaceHeld) {
+      for (const card of Object.values(next.cards)) if (card.state === 'queued') card.state = 'space';
+    }
     for (const row of all('[data-transfer]')) {
       const card = next.cards[row.dataset.transfer];
       if (card?.saved_at) row.remove();
       else if (card) {
         $('progress', row).value = card.bytes;
         if (card.state === 'failed' || card.state === 'space') {
-          $('[data-failure]', row).textContent = card.state === 'failed' ? text('تعذّر التنزيل','Download failed') : text('مساحة التخزين غير كافية','Not enough space');
+          const status = $('[data-failure]', row);
+          status.hidden = card.state === 'space' && !!row.closest('[data-batch]');
+          status.textContent = card.state === 'failed' ? text('تعذّر التنزيل','Download failed') : text('مساحة التخزين غير كافية','Not enough space');
           const retry = $('[data-control=pause],[data-control=resume]', row);
           retry.dataset.control = 'resume';
           retry.textContent = card.state === 'space' ? text('استئناف','Resume') : text('إعادة المحاولة','Retry');
@@ -231,6 +236,12 @@
         list.remove();
         continue;
       }
+      if (remaining.some(row => next.cards[row.dataset.transfer]?.state === 'space')) {
+        $('[data-batch-space]', list).hidden = false;
+        const resume = $('.actions [data-control]', list);
+        resume.dataset.control = 'resume';
+        resume.textContent = text('استئناف','Resume');
+      }
       const failed = remaining.every(row => next.cards[row.dataset.transfer]?.state === 'failed');
       const summary = failed
         ? text('اكتمل تنزيل ' + done + ' من ' + countLabel(total), 'Downloaded ' + done + ' of ' + countLabel(total))
@@ -239,7 +250,10 @@
       if (coverage.textContent !== summary) coverage.textContent = summary;
     }
     const idle = $('[data-idle]');
-    if (idle) idle.hidden = next.count > 0;
+    if (idle) {
+      idle.hidden = next.count > 0;
+      if (next.count && !$('[data-transfer]')) location.reload();
+    }
   }
 
   async function refresh() {
@@ -343,6 +357,8 @@
       try {
         if (card?.saved_at) {
           return await remove({ids:[id]});
+        } else if (card?.playlist_owned) {
+          location.href = root + 'queue#media-' + id;
         } else if (card) await send('control', {action:'cancel', id});
         else await send('download', {id});
         await refresh();
@@ -489,6 +505,16 @@
       location.href = form.action + '?' + params;
     }
   });
+
+  const queued = location.hash.match(/^#media-(\d+)$/);
+  if (queued) {
+    const row = $('[data-batch] [data-transfer="' + queued[1] + '"]');
+    if (row) {
+      row.closest('details').open = true;
+      row.scrollIntoView({block:'center'});
+      $('button', row).focus({preventScroll:true});
+    }
+  }
 
   function playback() {
     const player = $('[data-study] audio');
