@@ -18,7 +18,7 @@ Development uses upstream Werb `main`. The lockfile pins the tested revision.
 
 ## Build a package
 
-Run on the target operating system and CPU architecture. Upstream Werb supports `app.server` for development. Until its `app.bundle` work lands on main, the packaging Gemfile pins the [combined build](https://github.com/AliOsm/werb/tree/3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3) with Ruby bundling and minimum window sizes.
+Run on the target operating system and CPU architecture. Development and packaging use the same upstream Werb revision. Werb starts the local server and bundles Ruby with the app.
 
 ```sh
 ruby packaging/build.rb
@@ -27,8 +27,10 @@ ruby packaging/build.rb
 | System | Prerequisites | Output in `dist/` |
 | --- | --- | --- |
 | macOS (Apple Silicon or Intel) | Xcode Command Line Tools | Disk image (`.dmg`) |
-| Windows (x64) | RubyInstaller x64 and WebView2 | Setup program (`.exe`) |
+| Windows (x64) | RubyInstaller x64, MSYS2 UCRT64 with Make and GCC, and WebView2 | Setup program (`.exe`) |
 | Linux (AMD64 or ARM64) | GTK 3 and WebKitGTK 4.1 | Debian package (`.deb`) |
+
+macOS and Windows builds compile a local-only FFmpeg executable with LAME for MP3 clips. The build script pins and checks both source archives, includes their licenses and prepares the corresponding source archive for distribution. Debian and Ubuntu use system FFmpeg, GStreamer and Zenity. Use `bash packaging/codecs.sh` to rebuild the helper.
 
 Local builds use the version in `werb.rb`. Set `FAQIEH_VERSION` to override it. macOS apps use an ad hoc signature and lack notarization. Windows installers are unsigned.
 

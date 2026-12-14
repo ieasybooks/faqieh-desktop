@@ -1,6 +1,6 @@
 GIT
   remote: https://github.com/AdamMusa/werb.git
-  revision: b03b5d50f3324a52bb5df1d649c0048ea0320627
+  revision: 4272604d274c53507764fe4c69d2599e485a8e47
   branch: main
   specs:
     werb (0.3.0)

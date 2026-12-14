@@ -3,10 +3,12 @@ Werb.configure do |app|
   app.identifier = "com.faqieh.desktop.online"
   app.version = ENV.fetch("FAQIEH_VERSION", "0.0.1")
 
-  app.bundle ignore: %w[
-    /packaging /bin /README.md /CHANGELOG.md /.gitignore
+  ignore = %w[
+    /packaging /bin /README.md /CHANGELOG.md /.gitignore /test /docs
     /release-please-config.json /.release-please-manifest.json
-  ] if app.respond_to?(:bundle)
+  ]
+  ignore << "/runtime" if RUBY_PLATFORM.include?("linux")
+  app.bundle ignore: ignore
   app.server = "bundle exec ruby server.rb 127.0.0.1 %{port}"
 
   app.icon = "public/icon.png"

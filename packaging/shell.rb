@@ -29,7 +29,7 @@ module Shell
     main = File.join(source, "shell.rb")
     code = File.read(main)
     code.sub!("target = ARGV[0]", '$profile = ENV["FAQIEH_DATA"] || ""' + "\n" + "target = ARGV[0]")
-    code.sub!('data = data_folder(identity.setting("identifier", ""))', '\\0' + "\n" + '    $profile = data')
+    raise "Check the Werb data folder" unless code.sub!(/    data = data_folder\(identity\.settings.*$/, '\\0' + "\n" + '    $profile = data')
     File.write(main, code)
     shell = Gem.win_platform? ? "werb.exe" : "werb"
     Dir.chdir(source) do

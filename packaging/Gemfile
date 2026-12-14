@@ -1,4 +1,0 @@
-source "https://rubygems.org"
-
-# The bundle branch and the window sizing changes have not both reached upstream main.
-gem "werb", github: "AliOsm/werb", ref: "3a3e1d189ba2c11a9e50a008ec308d680b3bb7f3"
