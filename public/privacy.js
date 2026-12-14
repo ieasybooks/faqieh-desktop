@@ -1,6 +1,7 @@
 import {playAt} from './playback.mjs';
 
 const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
+const accountAreas = ['.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]'];
 const personalPage = () => document.body.hasAttribute('data-private-page');
 const select = (selector, root = document) => root.querySelector(selector);
 
@@ -96,7 +97,7 @@ export function installPrivacy({text, toast, refresh}) {
 
   function restoreTools(source) {
     for (const selector of [...panels, '#segment-note-modal','#transcript-segment-actions-dialog',
-      '[data-media-watched-action]','.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]']) {
+      '[data-media-watched-action]',...accountAreas]) {
       const previous = select(selector), fresh = select(selector, source);
       if (!previous) continue;
       if (!fresh) { previous.remove(); continue; }
@@ -123,6 +124,28 @@ export function installPrivacy({text, toast, refresh}) {
     }
   }
 
+  async function restoreProgress(signal, accountVersion) {
+    const pages = new Set();
+    for (const item of document.querySelectorAll('[data-restore-progress]')) {
+      const page = item.closest('[data-search-response-url]');
+      if (page) pages.add(page);
+    }
+    for (const page of pages) {
+      if (signal.aborted || !page.isConnected) return;
+      const url = new URL(page.dataset.searchResponseUrl, location.href);
+      if (url.origin !== location.origin || !/^\/(ar|en)\/search$/.test(url.pathname)) continue;
+      const response = await fetch(url, {signal, cache:'no-store'});
+      if (!response.ok || response.headers.get('X-Faqieh-Account-Version') !== String(accountVersion)) return;
+      const template = document.createElement('template');
+      template.innerHTML = await response.text();
+      if (signal.aborted || !page.isConnected) return;
+      for (const ring of template.content.querySelectorAll('[data-playlist-progress]')) {
+        const id = ring.dataset.playlistProgress;
+        select('[data-restore-progress="' + CSS.escape(id) + '"]',page)?.replaceWith(ring);
+      }
+    }
+  }
+
   async function unlock(state) {
     restore?.abort();
     restore = new AbortController();
@@ -131,6 +154,10 @@ export function installPrivacy({text, toast, refresh}) {
     const live = !body.hasAttribute('data-local');
     const response = await fetch(live ? url : '/desktop/v1/session', {signal, cache:'no-store'});
     if (response.status !== 200 || response.redirected) throw new Error();
+    if (response.headers.get('X-Faqieh-Account-Version') !== String(state.accountVersion)) {
+      connection = false;
+      return refresh();
+    }
     const content = await response.text();
     if (signal.aborted || body !== document.body) return;
     if (location.href !== url) throw new Error();
@@ -140,12 +167,25 @@ export function installPrivacy({text, toast, refresh}) {
       const source = template.content;
       if (!select('meta[name="faqieh-desktop"]',source) || (select('#panel-notes') && !select('#panel-notes',source))) throw new Error();
       restoreTools(source);
+      if (state.signedIn) restoreProgress(signal, state.accountVersion).catch(() => {});
     }
     confirmed = true;
     if (!live) localTool({...state, signedIn:JSON.parse(content).signed_in});
     document.documentElement.removeAttribute('data-privacy-lock');
   }
 
+  document.addEventListener('turbo:before-cache', () => {
+    const search = select('#search-page');
+    if (!search) return;
+    search.dataset.restoreSearch = '';
+    for (const area of document.querySelectorAll(accountAreas.join(','))) area.replaceChildren();
+    for (const item of document.querySelectorAll('favorite-toggle')) item.remove();
+    for (const ring of search.querySelectorAll('[data-playlist-progress]')) {
+      const placeholder = document.createElement('span');
+      placeholder.dataset.restoreProgress = ring.dataset.playlistProgress;
+      ring.replaceWith(placeholder);
+    }
+  });
   document.addEventListener('turbo:before-render', () => restore?.abort());
   document.addEventListener('turbo:before-visit', event => {
     if (select('meta[data-offline-policy]')) {
@@ -187,8 +227,16 @@ export function installPrivacy({text, toast, refresh}) {
   return state => {
     if (state.manual) restrictNetwork();
     const changed = previousBody !== document.body;
-    if (!changed && state.accountVersion !== version) {
-      lock();
+    if (version !== undefined && state.accountVersion !== version) {
+      window.Turbo?.cache.clear();
+      if (!changed) {
+        lock();
+        for (const item of document.querySelectorAll('[data-playlist-progress]')) item.remove();
+        connection = false;
+      }
+    }
+    if (changed && select('[data-restore-search]')) {
+      delete select('[data-restore-search]').dataset.restoreSearch;
       connection = false;
     }
     previousBody = document.body;

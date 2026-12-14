@@ -19,10 +19,11 @@ module Faqieh
       @jar = HTTP::CookieJar.new
       @lock = Mutex.new
       @generation = 0
+      @account_version = 0
       JSON.parse(profile.get("cookies") || "[]").each { |value| @jar.parse(value, catalog.site) }
     end
 
-    attr_reader :generation
+    attr_reader :account_version
 
     def signed_in? = @account != "guest"
 
@@ -61,7 +62,7 @@ module Faqieh
          (request["Sec-Fetch-Dest"] == "document" || uri.path.match?(%r{\A/(ar|en)\z}) || upstream.body.to_s.match?(/\A\s*<!doctype html/i))
         raise Incompatible
       end
-      accept_response(generation, uri, upstream) unless asset
+      response["X-Faqieh-Account-Version"] = accept_response(generation, uri, upstream).to_s unless asset
       response.status = upstream.code.to_i
       if asset && %w[200 304].include?(upstream.code)
         %w[cache-control etag last-modified].each { |key| response[key] = upstream[key] if upstream[key] }
@@ -89,12 +90,14 @@ module Faqieh
           saved = @jar.each.reject(&:session?).map(&:set_cookie_value)
           @profile.set("cookies", JSON.generate(saved))
         end
+        @account_version
       end
     end
 
     def account(value)
       return if @account == value
       @generation += 1
+      @account_version += 1
       @account = value
       @profile.set("account", value)
       @on_change&.call

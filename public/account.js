@@ -4,6 +4,7 @@ export function installAccount({send, text, toast, warn}) {
 
   async function leave() {
     await send('signout');
+    window.Turbo?.cache.clear();
     location.replace('/_desktop/home');
   }
 

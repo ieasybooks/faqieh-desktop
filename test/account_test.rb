@@ -41,6 +41,8 @@ class AccountTest < DesktopTest
     catalog.define_singleton_method(:request) { |*| upstream }
     site.visit(request, response)
     assert site.signed_in?
+    assert_equal site.account_version.to_s, response["X-Faqieh-Account-Version"]
+    assert_nil response["X-Faqieh-Account"]
     assert_includes @profile.get("cookies"), "remember"
     catalog.define_singleton_method(:request) do |*|
       site.clear
@@ -51,6 +53,23 @@ class AccountTest < DesktopTest
     refute Faqieh::Site.new(catalog, @profile).signed_in?
     assert_equal "[]", @profile.get("cookies")
     assert_nil @library.get("cookies")
+  end
+
+  def test_loading_a_sign_in_form_is_not_an_account_change
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    site = Faqieh::Site.new(catalog, @profile)
+    form = Net::HTTPOK.new("1.1", "200", "OK")
+    form["X-Faqieh-Account"] = "guest"
+    def form.body = ""
+    catalog.define_singleton_method(:request) { |*| form }
+    request = Net::HTTP::Get.new("/ar/users/sign_in")
+    before = site.account_version
+    2.times do
+      response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+      site.visit(request, response, path: request.path, method: "GET")
+      assert_equal before.to_s, response["X-Faqieh-Account-Version"]
+    end
+    refute site.signed_in?
   end
 
   def test_a_web_deployment_must_accept_the_desktop_protocol_before_display

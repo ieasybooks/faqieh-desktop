@@ -379,7 +379,7 @@ module Faqieh
 
     def state
       {online: @profile.offline? || unavailable? ? false : @online, incompatible: @home == :incompatible,
-       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.generation, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
+       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.account_version, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
        issue: @storage.issue, generation: @storage.generation, readonly: library.read_only?, indexing: library.rebuild_progress,
        update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
        spaceHeld: downloads.held?, approval: online? && @cost.approval, prompt: @cost.prompt?}
