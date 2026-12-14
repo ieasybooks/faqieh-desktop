@@ -139,6 +139,7 @@
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
     all('[data-outage]').forEach(el => el.hidden = next.manual);
+    searchScope(next).catch(warn);
     const entry = $('a[href="/_desktop/downloads"]');
     if (entry) {
       if (next.count) entry.dataset.count = next.count.toLocaleString(text('ar-EG','en'));
@@ -187,9 +188,21 @@
     checking = true;
     try {
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
+      for (const link of all('[data-search-result-kind] a[href*="/media/"],[data-open-media]')) {
+        const id = link.pathname.match(/\/media\/(\d+)/)?.[1];
+        if (id) ids.push(id);
+      }
       const reading = location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
-      const res = await fetch(root + 'state?reading=' + reading + '&ids=' + [...new Set(ids)].join(','));
-      if (res.ok) draw(await res.json());
+      if (reading) ids.unshift(reading);
+      const pending = [...new Set(ids)];
+      const res = await fetch(root + 'state?reading=' + reading + '&ids=' + pending.splice(0, 200).join(','));
+      if (!res.ok) return;
+      const next = await res.json();
+      while (pending.length) {
+        const extra = await fetch(root + 'state?ids=' + pending.splice(0,200).join(',')).then(r => r.json());
+        Object.assign(next.cards, extra.cards);
+      }
+      draw(next);
     } finally { checking = false; }
   }
 
@@ -202,7 +215,8 @@
       const expanded = $('#side-menu-drawer').toggleAttribute('data-expanded');
       button.setAttribute('aria-expanded', expanded);
     } else if (button.matches('[data-theme]')) {
-      document.documentElement.classList.toggle('dark');
+      const dark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme', dark ? 'dark' : 'light');
     } else if (button.matches('[data-language]')) {
       await send('language');
       location.reload();
@@ -216,6 +230,12 @@
         const result = await send('library', {action});
         if (!result.canceled) location.replace(root + 'downloads');
       } finally { button.disabled = false; }
+    } else if (button.matches('[data-forget]')) {
+      await send('forget');
+      location.reload();
+    } else if (button.matches('[data-global-search-trigger]') && state?.online === false) {
+      event.stopImmediatePropagation();
+      location.href = root + 'search';
     } else if (button.matches('[data-check]')) {
       await send('check');
       state.feed = 'checking';
@@ -267,17 +287,129 @@
     } else if (button.matches('a')) {
       const link = new URL(button.href, location.href);
       if (link.origin !== location.origin) return;
+      if (link.pathname === root + 'shorts' && !state?.online) {
+        event.preventDefault();
+        return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
+      }
+      if (state?.online && button.closest('#side-menu-drawer') && /^\/_desktop\/(speakers|channels|playlists)$/.test(link.pathname)) {
+        event.preventDefault();
+        location.href = '/' + state.lang + '/' + link.pathname.split('/').pop();
+        return;
+      }
       const section = link.pathname.match(/^\/(?:ar|en)\/(speakers|channels|playlists|shorts|search|media)(?:\/(\d+))?/);
       if (!state?.online && (section || /^\/(ar|en)$/.test(link.pathname))) {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (section?.[1] === 'shorts') return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
-        if (section?.[1] === 'media' && !state?.cards[section[2]]?.saved_at)
-          return toast(text('هذه المادة غير منزّلة','This media is not downloaded'));
-        location.href = root + (section ? section.slice(1).filter(Boolean).join('/') : 'downloads') + link.search;
+        if (section?.[1] === 'media' && !state?.cards[section[2]]?.saved_at) {
+          const result = await fetch(root + 'state?ids=' + section[2]).then(r => r.json());
+          if (!result.cards[section[2]]?.saved_at) return toast(text('هذه المادة غير منزّلة','This media is not downloaded'));
+        }
+        if (section?.[2] && ['speakers','channels','playlists'].includes(section[1])) {
+          const result = await fetch(root + 'available?kind=' + section[1] + '&ids=' + section[2]).then(r => r.json());
+          if (!result.length) return toast(text('لا توجد مواد منزّلة هنا','No downloads here'));
+        }
+        let page = section?.[1] || 'downloads';
+        if (section?.[2]) {
+          if (page === 'media') page += '/' + section[2];
+          else link.searchParams.set('id', section[2]);
+        }
+        location.href = root + page + link.search;
       }
     }
   }
+
+  async function searchScope(next) {
+    if (local()) return;
+    const panels = all('[data-search-response-url]').filter(panel => panel.getClientRects().length);
+    let offer = $('[data-search-saved]');
+    if (!panels.length || next.online) {
+      offer?.remove();
+      all('[data-unavailable]').forEach(row => row.removeAttribute('data-unavailable'));
+      return;
+    }
+    if (!offer) {
+      offer = document.createElement('a');
+      offer.dataset.searchSaved = '';
+      offer.dataset.turbo = 'false';
+      offer.textContent = text('البحث في التنزيلات','Search downloads');
+      (panels[0].closest('dialog') || document.body).append(offer);
+    }
+    const params = new URL(panels[0].dataset.searchResponseUrl, location.href).searchParams;
+    params.delete('_search_request');
+    params.delete('page');
+    offer.href = root + 'search?' + params;
+    for (const kind of ['speakers','channels','playlists']) {
+      const names = new Map();
+      for (const row of all('[data-search-result-kind]')) {
+        const link = $('a[href*="/' + kind + '/"]',row);
+        if (!link || !row.dataset.searchResultKind.startsWith(kind.slice(0,-1))) continue;
+        names.set(row, Number(link.pathname.split('/').pop()));
+      }
+      if (names.size) {
+        const ids = [...new Set(names.values())], available = new Set();
+        while (ids.length) {
+          const url = root + 'available?kind=' + kind + '&ids=' + ids.splice(0,200).join(',');
+          (await fetch(url).then(r=>r.json())).forEach(id => available.add(id));
+        }
+        if (state !== next) return;
+        names.forEach((id,row) => row.toggleAttribute('data-unavailable', !available.has(id)));
+      }
+    }
+    for (const row of all('[data-search-result-kind]')) {
+      const id = $('a[href*="/media/"]', row)?.pathname.match(/\/media\/(\d+)/)?.[1];
+      if (id) row.toggleAttribute('data-unavailable', !next.cards[id]?.saved_at);
+    }
+  }
+
+  async function loadOptions(section, append = false) {
+    const params = new URLSearchParams({key:section.dataset.choices, q:$('input',section).value});
+    if (append) params.set('after', section.dataset.after);
+    const request = section.request = fetch(root + 'choices?' + params);
+    const rows = await (await request).json();
+    if (request !== section.request) return;
+    const select = $('select',section);
+    if (!append) Array.from(select.options).filter(o => !o.selected).forEach(o => o.remove());
+    const pinned = new Set(Array.from(select.options).map(o => o.value));
+    for (const row of rows) {
+      if (!pinned.has(String(row.id))) select.add(new Option(row.title, row.id));
+    }
+    section.dataset.after = rows.at(-1)?.id || 0;
+    $('[data-more]',section).hidden = rows.length < 100;
+  }
+
+  for (const section of all('[data-choices]')) {
+    section.closest('details').addEventListener('toggle', e => {
+      if (e.target.open) loadOptions(section).catch(warn);
+    });
+    $('input', section).addEventListener('input', () => {
+      clearTimeout(section.timer);
+      section.timer = setTimeout(() => loadOptions(section).catch(warn), 200);
+    });
+    $('[data-more]', section).onclick = () => loadOptions(section, true).catch(warn);
+  }
+
+  document.addEventListener('submit', event => {
+    const form = event.target;
+    if (form.matches('[data-filter-form]')) {
+      event.preventDefault();
+      const params = new URLSearchParams(new FormData(form));
+      for (const key of ['duration_min','duration_max']) {
+        if (params.get(key)) params.set(key, 60 * Number(params.get(key)));
+      }
+      for (const [name,value] of [...params]) if (!value) params.delete(name);
+      if ((params.has('duration_max') && Number(params.get('duration_min')) > Number(params.get('duration_max'))) ||
+          (params.has('published_to') && params.has('published_from') && params.get('published_from') > params.get('published_to')))
+        return toast(text('تحقق من ترتيب القيم','Check the range'));
+      location.href = form.action + '?' + params;
+    } else if (local() && form.closest('[data-desktop-navbar]') && location.pathname === root + 'search') {
+      event.preventDefault();
+      const params = new URLSearchParams(location.search);
+      params.set('q', form.elements.q.value);
+      params.delete('page');
+      location.href = form.action + '?' + params;
+    }
+  });
 
   function playback() {
     const player = $('[data-study] audio');
@@ -309,9 +441,9 @@
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+    if ((event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key)) || (event.metaKey && ['[',']'].includes(event.key))) {
       event.preventDefault();
-      history.go(event.key === 'ArrowLeft' ? -1 : 1);
+      history.go(['ArrowLeft','['].includes(event.key) ? -1 : 1);
     }
     if (event.key === '/' && local() && event.target.tagName !== 'INPUT') {
       event.preventDefault();
@@ -323,5 +455,6 @@
   window.addEventListener('pageshow', refresh);
   setInterval(refresh, 1500);
   refresh();
+  if (local()) document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark');
   playback();
 })();

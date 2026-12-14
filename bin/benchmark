@@ -39,6 +39,8 @@ Dir.mktmpdir("faqieh-scale-", ENV["TMPDIR"]) do |dir|
           INSERT INTO media(id,title,metadata,type,state,total,individual,queued_at,saved_at)
           VALUES(?,?,?,'audio/webm','saved',1,1,?,?)
         SQL
+        library.run("INSERT INTO media_titles(rowid,terms) VALUES(?,?)", id, "مادة #{id}")
+        library.run("INSERT INTO authors VALUES (?,'speakers',?,?)", id, id, "Speaker #{id}")
         folder = library.folder(id)
         FileUtils.mkdir_p(folder)
         file = File.join(folder, "audio.webm")
@@ -66,7 +68,11 @@ Dir.mktmpdir("faqieh-scale-", ENV["TMPDIR"]) do |dir|
   launch = measure(20) { system(RbConfig.ruby, __FILE__, "launch", dir, exception: true) }
   library = Faqieh::Library.new(path)
   terms = ["أحمد", "العِلم", "مقدمة", "طلب العلم", "Conclusion"].cycle
-  query = measure(100) { raise if library.search(terms.next).empty? }
+  view = Faqieh::View.new(library, profile, false)
+  query = measure(100) do
+    page = view.render("/search", {"q"=>terms.next})
+    raise unless page.include?('class="match"') && page.bytesize < 500_000
+  end
   puts "p95 cold processes #{launch}s, warm first results #{query}s"
   library.close
   profile.close

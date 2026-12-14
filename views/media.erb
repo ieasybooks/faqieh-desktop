@@ -9,6 +9,12 @@
       <button class="pill" data-cut><%= icon("scissors") %><%= t(:cut) %></button>
       <button class="pill" data-desktop-download="media" data-id="<%= @id %>" title="<%= t(:saved) %>"><%= icon("check") %></button>
     </div>
+    <% if @next %>
+      <a class="match" href="/_desktop/media/<%= @next["media_id"] %>?list=<%= @list %>">
+        <span class="muted"><%= t(:next_saved) %> · <%= number(@next["position"]) %></span>
+        <h3 dir="auto"><%= h(@next["title"]) %></h3>
+      </a>
+    <% end %>
   </div>
   <section class="reading">
     <nav class="tabs">

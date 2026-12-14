@@ -1,0 +1,43 @@
+<form action="/_desktop/search" data-filter-form>
+  <input type="hidden" name="q" value="<%= h(@query) %>">
+  <input type="hidden" name="tab" value="<%= @search.tab %>">
+  <details>
+    <summary class="pill"><%= icon("list-filter") %><%= t(:filters) %></summary>
+    <div class="filters">
+      <% @search.filters.each do |key| %>
+        <% choices = @search.choices(key, pinned: true) %>
+        <section data-choices="<%= key %>">
+          <input type="search" aria-label="<%= t(key) %>" placeholder="<%= t(key) %>" autocomplete="off">
+          <select aria-label="<%= t(key) %>" name="<%= Search::FILTERS[key] %>" multiple size="4">
+            <% choices.each do |option| %>
+              <option value="<%= option["id"] %>" <%= "selected" if @search.selected(key).include?(option["id"]) %>><%= h(option["title"]) %></option>
+            <% end %>
+          </select>
+          <button type="button" class="muted" hidden data-more><%= t(:next) %></button>
+        </section>
+      <% end %>
+      <% if %w[media transcript].include?(@search.tab) %>
+        <% Search::RANGES.keys.each do |key| %>
+          <label><%= t(key) %>
+            <% if key.start_with?("duration") %>
+              <input name="<%= key %>" type="number" min="0" step="1" value="<%= @params[key].to_i / 60 unless @params[key].to_s.empty? %>">
+            <% else %>
+              <input name="<%= key %>" type="date" value="<%= h(@params[key]) %>">
+            <% end %>
+          </label>
+        <% end %>
+        <label><%= t(:sort) %>
+          <select name="sort">
+            <% ["relevance", *Search::ORDER.keys].each do |key| %>
+              <option value="<%= key %>" <%= "selected" if @params["sort"] == key %>><%= t(key == "newest" ? :newest_date : key) %></option>
+            <% end %>
+          </select>
+        </label>
+      <% end %>
+    </div>
+    <div class="actions">
+      <button type="submit" class="pill"><%= t(:apply) %></button>
+      <a href="/_desktop/search?q=<%= CGI.escape(@query) %>&amp;tab=<%= @search.tab %>"><%= t(:clear) %></a>
+    </div>
+  </details>
+</form>

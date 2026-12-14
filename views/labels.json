@@ -214,5 +214,73 @@
   "refresh": [
     "تحديث النتائج",
     "Refresh results"
+  ],
+  "transcript": [
+    "التفريغات",
+    "Transcripts"
+  ],
+  "next_saved": [
+    "التالي على الجهاز",
+    "Next on this device"
+  ],
+  "filters": [
+    "التصفية",
+    "Filters"
+  ],
+  "apply": [
+    "تطبيق",
+    "Apply"
+  ],
+  "clear": [
+    "مسح",
+    "Clear"
+  ],
+  "duration_min": [
+    "أقل مدة بالدقائق",
+    "Min minutes"
+  ],
+  "duration_max": [
+    "أقصى مدة بالدقائق",
+    "Max minutes"
+  ],
+  "published_from": [
+    "تاريخ النشر من",
+    "Published from"
+  ],
+  "published_to": [
+    "إلى",
+    "Until"
+  ],
+  "recent": [
+    "عمليات البحث الأخيرة",
+    "Recent searches"
+  ],
+  "relevance": [
+    "الأكثر صلة",
+    "Relevance"
+  ],
+  "oldest": [
+    "الأقدم",
+    "Oldest"
+  ],
+  "newest_date": [
+    "الأحدث",
+    "Newest"
+  ],
+  "longest": [
+    "الأطول",
+    "Longest"
+  ],
+  "shortest": [
+    "الأقصر",
+    "Shortest"
+  ],
+  "sort": [
+    "الترتيب",
+    "Sort by"
+  ],
+  "local_search": [
+    "البحث في التنزيلات",
+    "Search downloads"
   ]
 }

@@ -1,6 +1,7 @@
 require_relative "database"
 require_relative "collections"
 require_relative "recovery"
+require_relative "search"
 
 module Faqieh
   class Library < Database
@@ -14,6 +15,13 @@ module Faqieh
       @db.execute_batch(File.read(File.join(__dir__, "schema.sql"))) unless readonly
       set("uuid", SecureRandom.uuid) unless readonly || get("uuid")
       raise ArgumentError unless get("format") == "1" && get("uuid")
+      @db.create_function("normalized", 1) { |fn, text| fn.result = Library.normalize(text.to_s) }
+      if !readonly && !get("titles")
+        transaction do
+          run("INSERT INTO media_titles(rowid,terms) SELECT id,normalized(title) FROM media WHERE saved_at IS NOT NULL")
+          set("titles", "1")
+        end
+      end
       @file = File.join(directory, "library.sqlite3") if directory
       @identity = File.stat(@file) if @file
       protect_catalog if directory && !readonly
@@ -89,8 +97,10 @@ module Faqieh
     end
 
     def complete(id, digest)
-      associate(JSON.parse(item(id).fetch("metadata")))
-      run("UPDATE media SET state='saved', transcript_failed=2, digest=?, bytes=total, saved_at=? WHERE id=?", digest, Time.now.to_f, id)
+      transaction do
+        associate(JSON.parse(item(id).fetch("metadata")))
+        run("UPDATE media SET state='saved', transcript_failed=2, digest=?, bytes=total, saved_at=? WHERE id=?", digest, Time.now.to_f, id)
+      end
     end
 
     def self.normalize(text)
@@ -120,13 +130,6 @@ module Faqieh
       end
     end
 
-    def search(query, offset: 0)
-      words = self.class.normalize(query.to_s[0, 160]).scan(/[[:alnum:]]+/).first(12)
-      return [] if words.empty?
-      run(<<~SQL, words.map { |w| %("#{w}") }.join(" AND "), offset)
-        SELECT p.*,m.title FROM search JOIN passages p ON p.id=search.rowid JOIN media m ON p.media_id=m.id
-        WHERE search MATCH ? AND m.saved_at IS NOT NULL ORDER BY rank, p.id LIMIT 50 OFFSET ?
-      SQL
-    end
+    def search(query, offset: 0) = Search.new(self, query, {}).results(offset)
   end
 end

@@ -2,12 +2,22 @@ module Faqieh
   module Collections
     def associate(record)
       id = record.fetch("id")
+      run("INSERT OR REPLACE INTO media_titles(rowid,terms) VALUES (?,?)", id, Library.normalize(record.fetch("title")))
       run("DELETE FROM authors WHERE media_id=?", id)
       %w[speakers channels].each do |kind|
         record.fetch(kind).each do |author|
           run("INSERT OR REPLACE INTO authors VALUES(?,?,?,?)", id, kind, author.fetch("id"), author.fetch("name"))
         end
       end
+    end
+
+    def available(kind, ids)
+      if kind == "playlists"
+        rows = run("SELECT id FROM playlists WHERE id IN (SELECT value FROM json_each(?))", JSON.generate(ids))
+      else
+        rows = run("SELECT DISTINCT author_id AS id FROM authors WHERE kind=? AND author_id IN (SELECT value FROM json_each(?))", kind, JSON.generate(ids))
+      end
+      rows.map { it["id"] }
     end
 
     def collection(kind, id = nil, offset: 0)

@@ -16,6 +16,7 @@ module Faqieh
       @server, @profile = server, profile
       @host = "127.0.0.1:#{server.config.fetch(:Port)}"
       @origin = "http://#{@host}"
+      @recent = []
       @launch = SecureRandom.hex(32)
       @session = SecureRandom.hex(32)
       @catalog = Catalog.new(site, offline: -> { @profile.offline? })
@@ -182,6 +183,14 @@ module Faqieh
         raise Catalog::Failure unless response.status.between?(200, 399)
         @bootstrap.synchronize { @prepared = [path, response] }
         json(res, {path:})
+      when "/available"
+        kind = req.query["kind"]
+        raise ArgumentError unless %w[speakers channels playlists].include?(kind)
+        ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
+        json(res, library.available(kind, ids))
+      when "/choices"
+        query = Search.new(library, req.query["q"].to_s.dup.force_encoding("UTF-8").scrub, {})
+        json(res, query.choices(req.query["key"], after: req.query["after"].to_i))
       when "/state"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         downloads.feed.reading = req.query["reading"].to_i if req.query.key?("reading")
@@ -196,6 +205,8 @@ module Faqieh
         file(req, res, File.join(PUBLIC, "ui", $1))
       when *ASSETS.map { "/#{it}" }
         file(req, res, File.join(PUBLIC, path))
+      when "/shorts"
+        redirect(res, online? ? "/#{@profile.language}/shorts" : "#{ROOT}/downloads")
       when "/home"
         redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
       when %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
@@ -207,7 +218,11 @@ module Faqieh
 
     def page(req, res, path)
       res["Content-Type"] = "text/html; charset=utf-8"
-      res.body = View.new(library, @profile, online?, issue: @storage.issue).render(path, req.query)
+      params = CGI.parse(req.query_string.to_s).to_h.transform_values { it.join(",") }
+      if path == "/search" && (term = params["q"].to_s.strip[0,160]).size >= 3
+        @recent = [term, *@recent].uniq.first(6)
+      end
+      res.body = View.new(library, @profile, online?, issue: @storage.issue, recent: @recent).render(path, params)
     end
 
     def state
@@ -258,6 +273,8 @@ module Faqieh
         @profile.set("offline", data["value"] ? "1" : "0")
         probe
       when "/retry" then probe
+      when "/forget"
+        @recent.clear
       when "/language"
         @profile.set("language", @profile.language == "ar" ? "en" : "ar")
       else

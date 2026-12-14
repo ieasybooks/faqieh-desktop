@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS passages(
   language TEXT NOT NULL, start REAL NOT NULL, finish REAL NOT NULL, body TEXT NOT NULL, terms TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS timed ON passages(media_id,language,start);
+CREATE VIRTUAL TABLE IF NOT EXISTS media_titles USING fts5(terms);
+CREATE TRIGGER IF NOT EXISTS remove_title AFTER DELETE ON media BEGIN
+  DELETE FROM media_titles WHERE rowid=old.id;
+END;
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(terms,content='passages',content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS insert_passage AFTER INSERT ON passages BEGIN
   INSERT INTO search(rowid,terms) VALUES(new.id,new.terms);

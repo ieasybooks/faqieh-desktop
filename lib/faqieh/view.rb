@@ -8,7 +8,8 @@ module Faqieh
     ICONS = JSON.parse(File.read(File.join(UI, "icons.json"))).freeze
     LABELS = JSON.parse(File.read(File.join(DIRECTORY, "labels.json"))).freeze
 
-    def initialize(library, profile, online, issue: nil)
+    def initialize(library, profile, online, issue: nil, recent: [])
+      @recent = recent
       @issue = issue
       @library, @profile, @online = library, profile, online
       @lang = profile.language
@@ -26,13 +27,22 @@ module Faqieh
         @item = @library.saved(Integer(path.split("/").last)) || raise(WEBrick::HTTPStatus::NotFound)
         @title = @item["title"]
         @id = @item["id"]
+        if @params["list"]
+          @list = Integer(@params["list"])
+          @next = @library.first(<<~SQL, @list, @id)
+            SELECT b.media_id,b.position,m.title FROM members a JOIN members b ON b.playlist_id=a.playlist_id
+              JOIN media m ON m.id=b.media_id WHERE a.playlist_id=? AND a.media_id=? AND b.position>a.position
+              AND m.saved_at IS NOT NULL ORDER BY b.position LIMIT 1
+          SQL
+        end
         @languages = @library.run("SELECT language FROM transcripts WHERE media_id=? ORDER BY language", @id).map { it["language"] }
         @language = @languages.include?(@params["language"]) ? @params["language"] : @languages.first
         @segments = @library.run("SELECT * FROM passages WHERE media_id=? AND language=? ORDER BY start", @id, @language)
       when "search"
         @library.synchronize do
           @progress = @library.rebuild_progress
-          @results = @library.search(@query, offset: @offset)
+          @search = Search.new(@library, @query, @params)
+          @results = @search.results(@offset)
         end
       when "downloads"
         order = params["sort"] == "size" ? "total" : "saved_at"
@@ -70,10 +80,11 @@ module Faqieh
     def time(value) = format("%02d:%02d", value.to_i / 60, value.to_i % 60)
     def bytes(size) = format("%.1f MB", size / 1_000_000.0)
 
-    def media_link(row)
-      suffix = @playlist ? "?list=#{@playlist["id"]}" : ""
+    def media_link(row, **query)
+      query[:list] = @playlist["id"] if @playlist
+      suffix = query.empty? ? "" : "?#{h(URI.encode_www_form(query))}"
       prefix = @online && row["excluded"] != 1 ? "/#{@lang}" : "/_desktop"
-      "#{prefix}/media/#{row["id"]}#{suffix}"
+      "#{prefix}/media/#{row["media_id"] || row["id"]}#{suffix}"
     end
 
     def number(n) = @lang == "ar" ? n.to_s.tr("0-9", "٠-٩") : n
@@ -88,9 +99,9 @@ module Faqieh
       end
     end
 
-    def group_link(row)
+    def group_link(row, kind = @tab)
       id = row.fetch("id")
-      @tab == "playlists" && @online && row["excluded"] != 1 ? "/#{@lang}/playlists/#{id}" : "/_desktop/#{@tab}?id=#{id}"
+      @online && row["excluded"] != 1 ? "/#{@lang}/#{kind}/#{id}" : "/_desktop/#{kind}?id=#{id}"
     end
 
     def group_image(row)
@@ -106,6 +117,16 @@ module Faqieh
         escaped = h(part)
         words.include?(Library.normalize(part)) ? "<mark>#{escaped}</mark>" : escaped
       end.join
+    end
+
+    def full_search
+      params = @params.slice(*Search::RANGES.keys, "sort")
+      params.merge!("q" => @query, "tab" => @search.tab, "from_downloads" => "1")
+      @search.filters.each do |key|
+        ids = @search.selected(key)
+        params[Search::FILTERS.fetch(key)] = ids if ids.any?
+      end
+      h("/#{@lang}/search/page?#{URI.encode_www_form(params)}")
     end
 
     def link(path, **changes)

@@ -30,6 +30,7 @@ module Faqieh
         db.execute_batch(File.read(File.join(__dir__, "schema.sql")))
         db.transaction do
           TABLES.each { |table| db.execute("INSERT OR REPLACE INTO main.#{table} SELECT * FROM recovery.copy_#{table}") }
+          db.execute("DELETE FROM settings WHERE key='titles'")
           db.execute("INSERT INTO rebuild SELECT media_id,language FROM transcripts")
           db.execute("INSERT OR REPLACE INTO settings VALUES ('rebuilding',(SELECT count(*) FROM rebuild))")
         end
