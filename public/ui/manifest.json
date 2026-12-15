@@ -1,11 +1,12 @@
 {
   "version": 2,
   "files": {
-    "ar.html": "68d4bcab1e75102c4161a1539000c214a1b10611e99372da6c3a9909d64866ee",
-    "en.html": "b28b93620a85106b07c39cdbc64f157eb841598383100ce3f52d080468cc696b",
+    "ar.html": "a0b82b04f37278feb7aab93730fe494e695f5296925414682e7ec609911e73a0",
+    "en.html": "ec7bff400fc1a37c351ee11d663b0c74e132437e8dec096b34e4dcad111d2c32",
+    "components.json": "bc16e7ad44ba27f8c36c1d026715a6ae1dd5425aa8a31a2fdded40703cbd3593",
     "icons.json": "8dff0372253a47b809365cc215a6b935a4ac8ec0fa700fdb8b2532a2e3f98abe",
     "faqieh.css": "c3b5bfebc2cc13298e18e43d99cfb4b1180f932a507a2cefb79a6ca8bda95d27",
-    "controls.js": "41b90aebc96c8023eee5e17b2773f81e971136ded00ee05b807d2400928a85c5",
+    "controls.js": "f418afdd10f2f1373256549312023702e3316efc17b674970f9bbbd2e4a90cbf",
     "theme.js": "d8c32ae890f8b9b3117cfc99d1d359a7edefc21efa36563d0518cd1f9a4194f0",
     "faqieh-main-arabic-logo.svg": "736483a362c88ce009338d37847cc8b9bc318202be1767fde004fa13af6161b1",
     "faqieh-white-arabic-logo.svg": "d1c50e250b78053407953e313ce88a14c6352be28a49eebc44c98b79c1af4836",

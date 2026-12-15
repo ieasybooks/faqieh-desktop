@@ -1,8 +1,12 @@
 require "erb"
+require_relative "components"
+require_relative "reader"
 require "cgi/escape"
 
 module Faqieh
   class View
+    include Components
+    include Reader
     DIRECTORY = File.expand_path("../../views", __dir__)
     UI = File.expand_path("../../public/ui", __dir__)
     ICONS = JSON.parse(File.read(File.join(UI, "icons.json"))).freeze
@@ -18,6 +22,10 @@ module Faqieh
     def render(path, params)
       @params = params.transform_values { it.to_s.dup.force_encoding("UTF-8").scrub }
       @query = @params["q"].to_s[0, 160]
+      case path
+      when %r{\A/media/(\d+)/transcript_segments\z} then return transcript_frame($1.to_i)
+      when %r{\A/playlists/(\d+)/items\z} then return playlist_frame($1.to_i)
+      end
       @tab = path.split("/")[1]
       @title = t(@tab)
       @page = params["page"].to_i.clamp(1, 1_000_000)
@@ -27,17 +35,6 @@ module Faqieh
         @item = @library.saved(Integer(path.split("/").last)) || raise(WEBrick::HTTPStatus::NotFound)
         @title = @item["title"]
         @id = @item["id"]
-        if @params["list"]
-          @list = Integer(@params["list"])
-          @next = @library.first(<<~SQL, @list, @id)
-            SELECT b.media_id,b.position,m.title FROM members a JOIN members b ON b.playlist_id=a.playlist_id
-              JOIN media m ON m.id=b.media_id WHERE a.playlist_id=? AND a.media_id=? AND b.position>a.position
-              AND m.saved_at IS NOT NULL ORDER BY b.position LIMIT 1
-          SQL
-        end
-        @languages = @library.run("SELECT language FROM transcripts WHERE media_id=? ORDER BY language", @id).map { it["language"] }
-        @language = @languages.include?(@params["language"]) ? @params["language"] : @languages.first
-        @segments = @library.run("SELECT * FROM passages WHERE media_id=? AND language=? ORDER BY start", @id, @language)
       when "search"
         @library.synchronize do
           @progress = @library.rebuild_progress
@@ -62,7 +59,7 @@ module Faqieh
           end
         end
       end
-      content = partial(%w[speakers channels playlists].include?(@tab) ? "groups" : @tab)
+      content = @tab == "media" ? reader : partial(%w[speakers channels playlists].include?(@tab) ? "groups" : @tab)
       content = partial("storage") + content if @library.read_only? && !(@issue && @tab == "downloads")
       section = %w[media queue].include?(@tab) ? "downloads" : @tab
       values = {"title" => h(@title), "section" => h(section), "content" => content}
@@ -78,7 +75,6 @@ module Faqieh
     def h(value) = CGI.escapeHTML(value.to_s)
     def t(key) = LABELS.fetch(key.to_s).fetch(@lang == "ar" ? 0 : 1)
     def icon(key) = ICONS.fetch(key)
-    def time(value) = format("%02d:%02d", value.to_i / 60, value.to_i % 60)
     def bytes(size) = format("%.1f MB", size / 1_000_000.0)
 
     def media_link(row, **query)
@@ -112,11 +108,11 @@ module Faqieh
       @library.picture("media", media["id"], author["image"])
     end
 
-    def highlight(text)
-      words = Library.normalize(@query).scan(/[[:alnum:]]+/)
+    def highlight(text, words = Library.normalize(@query).scan(/[[:alnum:]]+/))
       text.scan(/[\p{L}\p{M}\p{N}ـ]+|[^\p{L}\p{M}\p{N}ـ]+/).map do |part|
         escaped = h(part)
-        words.include?(Library.normalize(part)) ? "<mark>#{escaped}</mark>" : escaped
+        word = Library.normalize(part)
+        words.any? { word.include?(it) } ? "<mark>#{escaped}</mark>" : escaped
       end.join
     end
 

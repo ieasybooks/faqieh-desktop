@@ -43,7 +43,11 @@ export function installPrivacy({text, toast, refresh}) {
     restore?.abort();
     confirmed = false;
     document.documentElement.setAttribute('data-disconnected','');
-    if (discard(document) || discard(select('[data-private] iframe')?.contentDocument)) toast(lost());
+    let dirty = discard(document);
+    for (const frame of document.querySelectorAll('[data-private] iframe')) dirty = discard(frame.contentDocument) || dirty;
+    if (dirty) toast(lost());
+    for (const item of document.querySelectorAll('[data-transcript-segment-menu-action="note"],[data-transcript-segment-menu-action="bookmark"]')) item.hidden = true;
+    if (!select('[data-study]')) invalidateTranscript();
     for (const selector of panels) {
       const panel = select(selector);
       if (panel) panel.textContent = requires();
@@ -51,13 +55,12 @@ export function installPrivacy({text, toast, refresh}) {
     select('#note-modal[open]')?.close();
     const modal = select('#segment-note-modal');
     if (modal) modal.replaceWith(Object.assign(document.createElement('div'), {id:modal.id}));
-    select('#transcript-segment-actions-dialog[open]')?.close();
+    if (!select('[data-study]')) select('#transcript-segment-actions-dialog[open]')?.close();
     for (const mark of document.querySelectorAll('[data-transcript-segment-bookmark-state]')) mark.remove();
     select('[data-media-watched-action]')?.replaceChildren();
     const player = select('[data-media-player-progress-url-value]');
     if (player) player.dataset.mediaPlayerProgressUrlValue = '';
-    const area = select('[data-private]');
-    if (area) {
+    for (const area of document.querySelectorAll('[data-private]')) {
       area.textContent = requires();
       delete area.dataset.current;
     }
@@ -68,10 +71,10 @@ export function installPrivacy({text, toast, refresh}) {
   }
 
   function localTool(state) {
-    const area = select('[data-private]');
-    if (!area || area.hidden || !confirmed) return;
-    const name = select('[data-panel][aria-current]')?.dataset.panel;
-    if (!name || name === 'transcripts' || name === area.dataset.current) return;
+    const area = select('[data-private]:not([hidden])');
+    if (!area || !confirmed) return;
+    const name = area.dataset.private;
+    if (name === area.dataset.current) return;
     area.dataset.current = name;
     const id = select('[data-study]').dataset.study;
     if (!state.signedIn) {
@@ -83,7 +86,7 @@ export function installPrivacy({text, toast, refresh}) {
       return;
     }
     const frame = document.createElement('iframe');
-    frame.title = select('[data-panel][aria-current]').textContent;
+    frame.title = document.getElementById(area.getAttribute('aria-labelledby')).getAttribute('aria-label');
     frame.src = '/' + state.lang + '/desktop/study/' + id + '/' + name;
     frame.onload = () => {
       if (!frame.isConnected) return;
@@ -93,6 +96,11 @@ export function installPrivacy({text, toast, refresh}) {
       });
     };
     area.replaceChildren(frame);
+  }
+
+  function invalidateTranscript() {
+    const panel = select('[data-controller=transcript]');
+    panel?.dispatchEvent(new CustomEvent('desktop:reset-transcript'));
   }
 
   function restoreTools(source) {
@@ -112,9 +120,13 @@ export function installPrivacy({text, toast, refresh}) {
       if (current) item.replaceWith(current);
       else item.remove();
     }
-    for (const mark of source.querySelectorAll('[data-transcript-segment-bookmark-state]')) {
-      const segment = document.getElementById(mark.closest('[data-transcript-target="segment"]').id);
-      segment?.querySelector('button[data-time]')?.after(mark);
+    // Offline segment IDs belong to this library. Never attach account actions
+    // to them, even when the language and timestamps still match.
+    const transcript = select('[data-transcript-search-form]');
+    if (transcript) {
+      invalidateTranscript();
+      select('#transcript-segments').replaceChildren();
+      transcript.requestSubmit();
     }
     const player = select('[data-media-player-progress-url-value]');
     if (player) player.dataset.mediaPlayerProgressUrlValue = select('[data-media-player-progress-url-value]',source)?.dataset.mediaPlayerProgressUrlValue || '';
@@ -160,7 +172,7 @@ export function installPrivacy({text, toast, refresh}) {
     }
     const content = await response.text();
     if (signal.aborted || body !== document.body) return;
-    if (location.href !== url) throw new Error();
+    if (live && location.href !== url) throw new Error();
     if (live) {
       const template = document.createElement('template');
       template.innerHTML = content;
@@ -173,6 +185,10 @@ export function installPrivacy({text, toast, refresh}) {
     if (!live) localTool({...state, signedIn:JSON.parse(content).signed_in});
     document.documentElement.removeAttribute('data-privacy-lock');
   }
+
+  document.addEventListener('tabs:active-changed', () => {
+    if (select('[data-private]')) refresh();
+  });
 
   document.addEventListener('turbo:before-cache', () => {
     const search = select('#search-page');
@@ -225,7 +241,7 @@ export function installPrivacy({text, toast, refresh}) {
   });
 
   return state => {
-    if (state.manual) restrictNetwork();
+
     const changed = previousBody !== document.body;
     if (version !== undefined && state.accountVersion !== version) {
       window.Turbo?.cache.clear();
@@ -244,6 +260,7 @@ export function installPrivacy({text, toast, refresh}) {
     if (!state.online) {
       if (connection !== false || changed) lock();
       connection = false;
+      if (state.manual) restrictNetwork();
       return;
     }
     const returning = connection === false || document.documentElement.hasAttribute('data-privacy-lock');

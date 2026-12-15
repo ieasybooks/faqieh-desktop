@@ -163,7 +163,7 @@
       $('[data-progress]', index).textContent = countLabel(done) + text(' من ', ' of ') + countLabel(total);
       $('a', index).hidden = done <= Number(index.dataset.indexed);
     }
-    const check = $('[data-check]');
+    const check = $('[data-check-feed]');
     if (check) {
       check.disabled = next.feed === 'checking';
       if (state?.feed === 'checking' && !check.disabled) {
@@ -183,6 +183,7 @@
       const active = all("#side-menu-drawer a").find(a => a.pathname === root + current);
       active?.setAttribute("aria-current", "page");
     }
+    if (local()) $('[data-source-tab=video]')?.setAttribute('aria-disabled', String(!next.online));
     navigation();
     appUpdate(next.update, next.connected);
     document.documentElement.toggleAttribute('data-disconnected', !next.online);
@@ -339,7 +340,7 @@
     } else if (button.matches('[data-global-search-trigger]') && (local() || state?.online === false)) {
       event.stopImmediatePropagation();
       location.href = root + 'search';
-    } else if (button.matches('[data-check]')) {
+    } else if (button.matches('[data-check-feed]')) {
       await send('check');
       state.feed = 'checking';
       button.disabled = true;
@@ -379,15 +380,12 @@
       const owner = transfer?.closest('[data-batch]')?.dataset.batch;
       await send('control', {id, list:!transfer, owner, action:data.control});
       location.reload();
-    } else if (button.matches('[data-panel]')) {
-      all('[data-panel]').forEach(el => el.removeAttribute('aria-current'));
-      button.setAttribute('aria-current','page');
-      $('[data-passages]').hidden = data.panel !== 'transcripts';
-      $('[data-private]').hidden = data.panel === 'transcripts';
-      if (state) privacy?.(state);
-    } else if (button.closest('[data-start]') && local()) {
-      const {playAt} = await playbackModule;
-      await playAt($('audio'), Number(button.closest('[data-start]').dataset.start));
+    } else if (local() && button.matches('[data-source-tab=video]')) {
+      if (!state?.online) return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
+      const url = new URL(location.href);
+      url.pathname = '/' + state.lang + '/media/' + $('[data-study]').dataset.study;
+      url.searchParams.set('t', Math.floor($('audio').currentTime));
+      location.assign(url);
     } else if (button.matches('a')) {
       const link = new URL(button.href, location.href);
       if (link.origin !== location.origin) return;
@@ -525,25 +523,6 @@
     }
   }
 
-  function playback(playAt) {
-    const player = $('[data-study] audio');
-    if (!player || player.dataset.bound) return;
-    player.dataset.bound = 'true';
-    let rows = all('[data-start]');
-    document.addEventListener('transcript-changed', () => { rows = all('[data-start]'); });
-    let current;
-    player.addEventListener('timeupdate', () => {
-      const row = rows.find(e => player.currentTime >= +e.dataset.start && player.currentTime < +e.dataset.end);
-      if (current === row) return;
-      current?.removeAttribute('data-current');
-      current = row;
-      row?.setAttribute('data-current','');
-      if (row) row.scrollIntoView({block:'nearest'});
-    });
-    const query = new URLSearchParams(location.search);
-    if (query.has('t')) playAt(player, Number(query.get('t'))).catch(warn);
-  }
-
   const warn = error => toast(error?.shortfall ? text('المساحة الإضافية المطلوبة ','Additional space needed ') + size(error.shortfall) : text('تعذّر إكمال العملية. أعد المحاولة.','Could not finish. Try again.'));
   document.addEventListener('click', event => click(event).catch(warn), true);
   document.addEventListener('change', async event => {
@@ -581,12 +560,10 @@
   setInterval(refresh, 1500);
   refresh();
   window.addEventListener('theme:changed', () => {
-    const frame = $('[data-private] iframe');
-    if (frame) frame.contentDocument?.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
+    for (const frame of all('[data-private] iframe')) frame.contentDocument?.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
   });
-  playbackModule.then(({installPlayback, playAt}) => {
+  playbackModule.then(({installPlayback}) => {
     monitorPlayer = installPlayback({send,ask,text});
-    playback(playAt);
     if (state) monitorPlayer(state);
   }).catch(warn);
   import('/_desktop/privacy.js').then(({installPrivacy}) => {

@@ -1,0 +1,42 @@
+module Faqieh
+  module Components
+    TEMPLATES = JSON.parse(File.read(File.expand_path("../../public/ui/components.json", __dir__)), freeze: true)
+    SLOTS = /\{\{\{(\w+)\}\}\}|\{\{(\w+)\}\}/
+
+    # Only complete, rendered children go into triple braces. Inserting text once
+    # prevents a title or transcript containing braces from becoming another slot.
+    def component(key, html: {}, **text)
+      TEMPLATES.fetch(@lang).fetch(key.to_s).gsub(SLOTS) do
+        $1 ? html.fetch($1.to_sym) : h(text.fetch($2.to_sym))
+      end
+    end
+
+    def image(id, source, owner: "media", alt: "")
+      digest = @library.picture(owner, id, source)
+      return "" unless digest
+      %(<img class="size-full object-cover" loading="lazy" alt="#{h(alt)}" src="/_desktop/images/#{h(digest)}">)
+    end
+
+    def byline(data, context: nil)
+      kind = case context
+      when "playlists" then return ""
+      when "speakers" then "channels"
+      when "channels" then "speakers"
+      else data["speakers"].empty? ? "channels" : "speakers"
+      end
+      people = data.fetch(kind)
+      return "" if people.empty?
+      person = people.first
+      avatar = image(data.fetch("id"), person["image"])
+      avatar = icon(kind == "speakers" ? "users" : "radio") if avatar.empty?
+      extra = people.size > 1 ? component(:extra, more: "+#{people.size - 1}") : ""
+      component(:byline, key: "#{kind.chop}_#{person.fetch("id")}", name: person["name"], href: group_link(person, kind), html: {avatar:, extra:})
+    end
+
+    def time(value)
+      minutes, seconds = value.to_i.divmod(60)
+      return format("%d:%02d", minutes, seconds) if minutes < 60
+      format("%d:%02d:%02d", minutes / 60, minutes % 60, seconds)
+    end
+  end
+end

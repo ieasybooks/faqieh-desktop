@@ -13,6 +13,7 @@ module Faqieh
     PUBLIC = File.expand_path("../../public", __dir__)
     ROOT = "/_desktop"
     ASSETS = %w[playback.mjs study.js desktop.js account.js privacy.js desktop.css boot.js].freeze
+    FRAME = %r{\A/(?:media/\d+/transcript_segments|playlists/\d+/items)\z}
     STUDY = %r{\A/(ar|en)/desktop/study/\d+/(?:notes|bookmarks|notebook)\z}
     MODES = %w[GET HEAD].freeze
 
@@ -326,7 +327,7 @@ module Faqieh
         redirect(res, online? ? "/#{@profile.language}/shorts" : "#{ROOT}/downloads")
       when "/home"
         redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
-      when %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
+      when FRAME, %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
         page(req, res, path)
       else
         raise WEBrick::HTTPStatus::NotFound
@@ -365,6 +366,8 @@ module Faqieh
     end
 
     def fallback(req, res)
+      frame = req.path.sub(%r{\A/(?:ar|en)/}, "/")
+      return @storage.use { page(req, res, frame) } if req.request_method == "GET" && FRAME.match?(frame)
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
       @storage.use do

@@ -1,6 +1,7 @@
 <!DOCTYPE html><html class="bg-background lg:@container" lang="en" dir="ltr"><head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="turbo-prefetch" content="false">
     <meta name="color-scheme" content="light dark">
     <meta name="theme-color" content="#ffffff">
 
@@ -11,12 +12,12 @@
     <link rel="stylesheet" href="/_desktop/ui/faqieh.css">
     <link rel="stylesheet" href="/_desktop/desktop.css">
 
-    <script defer="" src="/_desktop/ui/controls.js"></script>
+    <script type="module" src="/_desktop/ui/controls.js"></script>
 
     <script defer="" src="/_desktop/desktop.js"></script>
   </head>
 
-  <body class="flex min-h-dvh flex-col bg-background font-body text-foreground antialiased" data-local="{{section}}">
+  <body class="flex min-h-dvh flex-col bg-background font-body text-foreground antialiased" data-local="{{section}}" data-clipboard-copied-message="Copied" data-clipboard-error-message="Could not copy. Please try again." data-controller="share" data-action="media-player:time-update@window-&gt;share#trackTime" data-share-modal-outlet="#share-modal" data-share-copied-message-value="Link copied" data-share-error-message-value="Could not share. You can copy the link instead.">
 
 <div data-controller="side-menu" data-action="
     click@window-&gt;side-menu#closeOnClickOutside
@@ -578,6 +579,186 @@
 <div id="toast-root" role="region" aria-label="Notifications" data-controller="toast" data-action="keydown.esc@window-&gt;toast#dismissLatest" data-toast-close-label-value="Close" data-turbo-permanent="">
   <ol id="toast-container" data-toast-target="container"></ol>
 </div>
+
+
+<div id="share-modal" data-controller="modal">
+
+
+
+<dialog id="share-dialog" class="modal-dialog t-modal sheet-dialog" data-modal-target="dialog" data-action="click-&gt;modal#backdropClick" aria-labelledby="share-dialog-title">  <div class="
+      mx-auto flex w-full max-w-lg flex-col gap-4 rounded-3xl bg-input p-5 shadow-xl dark:shadow-none dark:inset-ring
+      dark:inset-ring-white/5
+    ">
+    <div class="flex items-start justify-between gap-4" data-modal-header="">
+
+      <div class="flex min-w-0 flex-1 flex-col gap-1">
+        <div class="flex min-w-0 items-center gap-2">
+          <h2 id="share-dialog-title" tabindex="-1" data-modal-target="initialFocus" class="font-heading text-xl font-semibold text-balance text-foreground outline-none">Share</h2>
+
+
+        </div>
+
+          <p class="font-body text-sm text-muted-foreground">Anyone with this link can open it.</p>
+      </div>
+
+      <button type="button" data-action="modal#close" class="
+          relative mt-0.5 flex size-6 shrink-0 cursor-pointer items-center justify-center text-disabled transition-colors
+          hover:text-foreground
+        " aria-label="Close">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-6" aria-hidden="true">
+  <path d="M18 6 6 18"></path>
+  <path d="m6 6 12 12"></path>
+</svg>
+      </button>
+    </div>
+
+
+
+
+<div class="flex flex-col gap-4">
+  <button type="button" data-share-target="native" data-action="share#share" hidden="" class="
+      flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 font-body text-sm font-semibold
+      text-white transition-opacity hover:opacity-90 active:ring-3 active:ring-primary-active/25
+    ">
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true">
+  <path d="M12 2v13"></path>
+  <path d="m16 6-4-4-4 4"></path>
+  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+</svg>
+    Share via…
+  </button>
+
+  <div data-share-target="timestampRow" hidden="">
+    <label class="flex cursor-pointer items-center gap-2.5 font-body text-sm text-subtle-foreground">
+      <input type="checkbox" data-share-target="timestampCheckbox" data-action="change-&gt;share#toggleTimestamp" class="size-4 shrink-0 cursor-pointer rounded border-border text-primary focus:ring-2 focus:ring-primary/20">
+
+      Start at the current time
+    </label>
+  </div>
+
+  <div class="flex items-center gap-2">
+    <label class="sr-only" for="share-url">Share link</label>
+
+    <input id="share-url" type="text" readonly="" autocomplete="off" data-share-target="urlField" class="
+        min-w-0 flex-1 truncate rounded-full border border-border bg-input px-4 py-2.5 font-body text-base text-subtle-foreground
+        transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-hidden
+      ">
+
+    <button type="button" data-action="share#copy" class="
+        relative flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary active:ring-3
+        active:ring-primary-active/25
+      " title="Copy link" aria-label="Copy link">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+
+      <span data-share-target="copyIcon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4 text-white" aria-hidden="true">
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect>
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>
+</svg></span>
+
+      <span data-share-target="copiedIcon" hidden=""><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4 text-white" aria-hidden="true">
+  <path d="M20 6 9 17l-5-5"></path>
+</svg></span>
+    </button>
+  </div>
+
+  <ul class="flex items-center justify-center gap-2.5 sm:gap-4">
+      <li>
+
+        <button type="button" data-share-target="link" data-share-key="whatsapp" data-action="share#visit" class="
+            relative flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-muted
+            text-subtle-foreground transition-colors hover:border-primary hover:text-primary
+          " title="WhatsApp" aria-label="WhatsApp">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 720 720" fill="currentColor" class="size-4.5" aria-hidden="true"><path d="M360,0C161.18,0,0,161.18,0,360c0,65.41,17.45,126.75,47.94,179.61L0,720l187.02-44.21c51.34,28.18,110.28,44.21,172.98,44.21,198.82,0,360-161.18,360-360S558.82,0,360,0ZM360,655.52c-60.17,0-116.13-17.98-162.82-48.87l-110.49,28.14,30.99-105.61c-33.53-47.93-53.2-106.26-53.2-169.19,0-163.21,132.31-295.52,295.52-295.52s295.52,132.31,295.52,295.52-132.31,295.52-295.52,295.52Z"></path><path d="M444.35,407.52l87.1,41.06c4,1.88,6.56,5.94,6.2,10.34-.94,11.46-5.54,34.43-26.13,55.02-58.12,58.12-162.49-7.64-166.74-10.18-25.67-13.79-50.06-32.24-73.19-55.36-23.12-23.12-41.58-47.52-55.37-73.19-2.55-4.24-68.31-108.61-10.18-166.74,20.59-20.59,43.56-25.19,55.02-26.13,4.41-.36,8.46,2.2,10.34,6.2l41.07,87.1c1.94,4.12,1.09,9.02-2.13,12.24l-30.61,30.61c-6.62,6.62-8.56,16.93-4,25.11,11.17,20.03,26.19,39.32,43.59,57.07,17.75,17.4,37.04,32.43,57.07,43.59,8.18,4.56,18.48,2.62,25.11-4l30.61-30.61c3.22-3.22,8.12-4.08,12.24-2.13Z"></path></svg>
+        </button>
+      </li>
+      <li>
+
+        <button type="button" data-share-target="link" data-share-key="telegram" data-action="share#visit" class="
+            relative flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-muted
+            text-subtle-foreground transition-colors hover:border-primary hover:text-primary
+          " title="Telegram" aria-label="Telegram">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4.5" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
+        </button>
+      </li>
+      <li>
+
+        <button type="button" data-share-target="link" data-share-key="x" data-action="share#visit" class="
+            relative flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-muted
+            text-subtle-foreground transition-colors hover:border-primary hover:text-primary
+          " title="X" aria-label="X">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 1200 1227" fill="currentColor" class="size-4.5" aria-hidden="true"><path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"></path></svg>
+        </button>
+      </li>
+      <li>
+
+        <button type="button" data-share-target="link" data-share-key="facebook" data-action="share#visit" class="
+            relative flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-muted
+            text-subtle-foreground transition-colors hover:border-primary hover:text-primary
+          " title="Facebook" aria-label="Facebook">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4.5" aria-hidden="true">
+  <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path>
+</svg>
+        </button>
+      </li>
+      <li>
+
+        <button type="button" data-share-target="link" data-share-key="email" data-action="share#visit" class="
+            relative flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-muted
+            text-subtle-foreground transition-colors hover:border-primary hover:text-primary
+          " title="Email" aria-label="Email">
+
+
+
+
+<span class="absolute top-1/2 left-1/2 -translate-1/2 pointer-fine:hidden size-[max(100%,3rem)]" aria-hidden="true"></span>
+
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4.5" aria-hidden="true">
+  <path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"></path>
+  <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+</svg>
+        </button>
+      </li>
+  </ul>
+</div>
+
+
+  </div>
+</dialog></div>
 
 
 

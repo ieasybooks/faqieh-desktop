@@ -33,6 +33,16 @@ class WindowTest < DesktopTest
     Net::HTTP.get_response(URI("#{@origin}/_desktop/#{path}"), headers)
   end
 
+  def test_offline_live_and_local_transcript_frames_read_the_same_saved_passage
+    @app.library.index(268454, "en", [segment(164, "Saved")], "e")
+    headers = {"Cookie" => @cookie, "Accept" => "text/html", "Turbo-Frame" => "transcript-segments"}
+    path = "media/268454/transcript_segments?language=en&q=saved"
+    live = Net::HTTP.get_response(URI("#{@origin}/en/#{path}"), headers)
+    assert_equal "200", live.code
+    assert_includes live.body, "<mark>Saved</mark>"
+    assert_equal get(path, headers).body, live.body
+  end
+
   def test_slow_catalog_requests_do_not_block_status_or_saved_audio
     @profile.set("offline", "0")
     @app.probe
