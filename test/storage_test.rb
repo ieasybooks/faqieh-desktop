@@ -15,6 +15,8 @@ class StorageTest < DesktopTest
     save
     mount
     folder = @profile.library_path
+    # Windows cannot rename a directory while SQLite holds open files inside it.
+    @storage.stop if Gem.win_platform?
     File.rename(folder, "#{folder}.offline")
     @storage.poll
     refute File.exist?(folder)
