@@ -70,8 +70,12 @@ export function installAccount({send, text, toast, warn}) {
   return state => {
     for (const [selector, show] of [['[data-manage]',state.online && state.signedIn],
       ['[data-signout]',state.signedIn], ['[data-signin]',state.online && !state.signedIn]]) {
-      const link = document.querySelector(selector);
-      if (link) link.hidden = !show;
+      for (const link of document.querySelectorAll(selector)) {
+        link.hidden = !show;
+        if (show && link.hasAttribute('data-signin')) {
+          link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(location.pathname + location.search);
+        }
+      }
     }
   };
 }

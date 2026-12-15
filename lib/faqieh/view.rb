@@ -64,7 +64,8 @@ module Faqieh
       end
       content = partial(%w[speakers channels playlists].include?(@tab) ? "groups" : @tab)
       content = partial("storage") + content if @library.read_only? && !(@issue && @tab == "downloads")
-      values = {"title" => h(@title), "query" => h(@query), "content" => content}
+      section = %w[media queue].include?(@tab) ? "downloads" : @tab
+      values = {"title" => h(@title), "section" => h(section), "content" => content}
       File.read(File.join(UI, "#{@lang}.html")).gsub(/\{\{(\w+)\}\}/) { values.fetch($1) }
     end
 

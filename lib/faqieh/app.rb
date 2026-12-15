@@ -265,7 +265,7 @@ module Faqieh
         raise Catalog::Offline
       end
       if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
-        @profile.set("language", lang) unless @profile.language == lang
+        @profile.set("language", utf8(lang)) unless @profile.language == lang
       end
       res["Referrer-Policy"] = "strict-origin-when-cross-origin"
       prepared = @bootstrap.synchronize do
@@ -316,6 +316,8 @@ module Faqieh
         digest = $1
         row = library.first("SELECT mime FROM pictures WHERE digest=?", digest) || raise(WEBrick::HTTPStatus::NotFound)
         file(req, res, library.picture_file(digest), row["mime"])
+      when "/ui/theme.js", "/ui/controls.js"
+        file(req, res, File.join(PUBLIC, path), "text/javascript")
       when %r{\A/ui/([\w.-]+\.(?:svg|css|woff2))\z}
         file(req, res, File.join(PUBLIC, "ui", $1))
       when *ASSETS.map { "/#{it}" }
@@ -453,7 +455,9 @@ module Faqieh
       when "/forget"
         @recent.clear
       when "/language"
-        @profile.set("language", @profile.language == "ar" ? "en" : "ar")
+        language = data.fetch("language")
+        raise ArgumentError unless %w[ar en].include?(language)
+        @profile.set("language", language)
       else
         raise WEBrick::HTTPStatus::NotFound
       end

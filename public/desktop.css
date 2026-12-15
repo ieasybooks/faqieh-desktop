@@ -1,3 +1,4 @@
+[data-desktop-navbar] { min-height: 94px; }
 [data-desktop-download] { line-height: 1; font-size: .7rem; font-variant-numeric: tabular-nums; }
 [data-desktop-download] svg { flex-shrink: 0; }
 [data-desktop-download]:disabled { opacity: .6; cursor: default; }
@@ -16,22 +17,13 @@
 [data-local] {
   --line: 1px solid var(--color-border);
   --ink: var(--color-primary);
-  line-height: 1.65;
   & button, & a { cursor: pointer; }
   & button:disabled { opacity: .55; cursor: default; }
-  & h1 { font-size: 1.65rem; font-weight: 600; margin-block: 12px; }
-  & h2 { font-size: 1.3rem; font-weight: 500; }
-  & h3 { font-weight: 600; }
-  & .desktop-layout { display: grid; grid-template-columns: 86px minmax(0,1fr); gap: 20px; margin-block: 28px; }
-  & aside { position: relative; z-index: 50; }
-  & #side-menu-drawer { position: sticky; top: 28px; width: 86px; max-height: calc(100vh - 56px); overflow-y: auto; scrollbar-width: none; }
-  & #side-menu-drawer[data-expanded] { width: 272px; }
-  @media (max-height: 720px) {
-    & #side-menu-drawer { gap: 4px; }
-    & .side-menu-item { height: 44px; }
-  }
-  & .side-menu-item[aria-current] { background: var(--ink); color: white; }
-  & .side-menu-item[aria-current] * { color: white; }
+  & main h1 { font-size: 1.65rem; font-weight: 600; margin-block: 12px; }
+  & main h2 { font-size: 1.3rem; font-weight: 500; }
+  & main h3 { font-weight: 600; }
+  & .side-menu-item[aria-current] { background: var(--color-primary); }
+  & .side-menu-item[aria-current] :is(span,svg) { color: white; }
   & .heading, & .actions, & .tabs, & .transfer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   & .heading { justify-content: space-between; }
   & .actions { margin-block: 16px; }

@@ -64,4 +64,4 @@ For local development set `FAQIEH_SITE` to your trusted HTTPS Faqieh development
 
 ## Shared interface
 
-The desktop build pins the rendered Arabic and English shell, icons, styles and Noto fonts under `public/ui`. Refresh from an approved export with `ruby packaging/ui.rb /path/to/export` and review the diff. Run `ruby packaging/ui.rb` to verify the file list and SHA-256 checksums. No Rails checkout is needed to build or run Faqieh Desktop.
+The desktop build pins the rendered Arabic and English interface, compiled browser controls, icons, styles, Kitab and Noto fonts under `public/ui`. Refresh from an approved export with `ruby packaging/ui.rb /path/to/export` and review the diff. Run `ruby packaging/ui.rb` to verify the file list and SHA-256 checksums. No Rails checkout is needed to build or run Faqieh Desktop.

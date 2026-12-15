@@ -4,7 +4,8 @@ require "json"
 
 module UI
   DIR = File.expand_path("../public/ui", __dir__)
-  FILES = %w[ar.html en.html icons.json faqieh.css faqieh-main-arabic-logo.svg faqieh-white-arabic-logo.svg NotoNaskhArabicUI.woff2 NotoNaskhArabicUI-Numerals.woff2].freeze
+  FILES = %w[ar.html en.html icons.json faqieh.css controls.js theme.js
+    sacred-landmarks-wide-v3.svg sacred-landmarks-tall-v3.svg Kitab-Regular.woff2 faqieh-main-arabic-logo.svg faqieh-white-arabic-logo.svg NotoNaskhArabicUI.woff2 NotoNaskhArabicUI-Numerals.woff2].freeze
   CONTENTS = (FILES + ["manifest.json"]).sort.freeze
 
   def self.verify(dir = DIR)
@@ -13,7 +14,7 @@ module UI
       raise "Expected a regular file: #{name}" unless File.lstat(File.join(dir, name)).file?
     end
     manifest = JSON.parse(File.read(File.join(dir, "manifest.json")))
-    raise "Unexpected UI version" unless manifest["version"] == 1
+    raise "Unexpected UI version" unless manifest["version"] == 2
     raise "Unexpected UI contents" unless manifest.fetch("files").keys.sort == FILES.sort
     FILES.each do |name|
       file = File.join(dir, name)

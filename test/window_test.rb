@@ -119,6 +119,17 @@ class WindowTest < DesktopTest
     assert_equal "Speaker", JSON.parse(get("choices?key=speakers&q=Speak", headers).body).first.fetch("title")
   end
 
+  def test_local_controls_and_language_survive_repeated_selections
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    %w[theme controls].each do |name|
+      assert_equal "text/javascript", get("ui/#{name}.js", headers).content_type
+    end
+    2.times { Net::HTTP.post(URI("#{@origin}/_desktop/language"), '{"language":"en"}', headers) }
+    assert_includes get("downloads", headers).body, 'lang="en" dir="ltr"'
+    Net::HTTP.post(URI("#{@origin}/_desktop/language"), '{"language":"ar"}', headers)
+    assert_includes get("settings", headers).body, 'lang="ar" dir="rtl"'
+  end
+
   def test_manual_mode_only_serves_local_files_and_keeps_the_current_media
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     page = Net::HTTP.get_response(URI("#{@origin}/ar/media/268454"), headers)

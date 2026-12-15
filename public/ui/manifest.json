@@ -1,13 +1,18 @@
 {
-  "version": 1,
+  "version": 2,
   "files": {
-    "ar.html": "a6f36cd400bc0acfe5dbde1ffeae62c4362e20e20718edfebfb907d81584f588",
-    "en.html": "ca4476c356e2c0538e5e39e110f980394737225de5222cef049c2566ddc225dc",
+    "ar.html": "68d4bcab1e75102c4161a1539000c214a1b10611e99372da6c3a9909d64866ee",
+    "en.html": "b28b93620a85106b07c39cdbc64f157eb841598383100ce3f52d080468cc696b",
     "icons.json": "8dff0372253a47b809365cc215a6b935a4ac8ec0fa700fdb8b2532a2e3f98abe",
-    "faqieh.css": "ffe683adda5f3f2bb800cce2f152529b47ca111b54b74889aa83faee7c81bed7",
+    "faqieh.css": "c3b5bfebc2cc13298e18e43d99cfb4b1180f932a507a2cefb79a6ca8bda95d27",
+    "controls.js": "41b90aebc96c8023eee5e17b2773f81e971136ded00ee05b807d2400928a85c5",
+    "theme.js": "d8c32ae890f8b9b3117cfc99d1d359a7edefc21efa36563d0518cd1f9a4194f0",
     "faqieh-main-arabic-logo.svg": "736483a362c88ce009338d37847cc8b9bc318202be1767fde004fa13af6161b1",
     "faqieh-white-arabic-logo.svg": "d1c50e250b78053407953e313ce88a14c6352be28a49eebc44c98b79c1af4836",
+    "sacred-landmarks-wide-v3.svg": "bd2119e3b40656dea381b8b0a60e713f970385cdf8de0f109b1f6074fab8fb0f",
+    "sacred-landmarks-tall-v3.svg": "26949975aa0ed38b2df8ffe0bb6875ef8c27b858c823c9685384970e1c75f131",
     "NotoNaskhArabicUI.woff2": "7fa7c1859809d20904ecb7f8bdf044cd7255b356f42ccef18cc3b27dfffe0bf5",
-    "NotoNaskhArabicUI-Numerals.woff2": "edbf01cfef0ce641c2d5087747b216043f28f6462de214007f15d81117c84edc"
+    "NotoNaskhArabicUI-Numerals.woff2": "edbf01cfef0ce641c2d5087747b216043f28f6462de214007f15d81117c84edc",
+    "Kitab-Regular.woff2": "1f136c24d6b4ff1c9cc17b3b84cb9232246f82c905f0efab0a98fb3adb0c15cc"
   }
 }

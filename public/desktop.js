@@ -12,6 +12,7 @@
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
 
   function toast(message) {
+    if (window.toast) return window.toast(message);
     let notice = $('#desktop-notice');
     if (!notice) {
       notice = document.createElement('div');
@@ -177,9 +178,8 @@
     metered(next).catch(warn);
     const resume = $('[data-approve-metered]');
     if (resume) resume.hidden = !next.approval;
-    const section = location.pathname.split("/")[2];
     if (local()) {
-      const current = ["media", "queue"].includes(section) ? "downloads" : section;
+      const current = document.body.dataset.local;
       const active = all("#side-menu-drawer a").find(a => a.pathname === root + current);
       active?.setAttribute("aria-current", "page");
     }
@@ -293,15 +293,8 @@
     } finally { checking = false; }
   }
 
-  function toggleMenu(button) {
-    const expanded = $('#side-menu-drawer').toggleAttribute('data-expanded');
-    button.setAttribute('aria-expanded', expanded);
-    button.setAttribute('aria-label', expanded ? button.dataset.collapseLabel : button.dataset.expandLabel);
-  }
-
   async function click(event) {
-    const expanded = $('[data-menu][aria-expanded=true]');
-    if (expanded && !event.target.closest('#side-menu-drawer')) toggleMenu(expanded);
+    if (!event.target.closest('#connection')) $('#connection[open]')?.removeAttribute('open');
     const button = event.target.closest('button,a');
     if (!button) return;
     const data = button.dataset;
@@ -318,14 +311,13 @@
       return refresh();
     }
     if (button.matches('[data-history]')) return history[data.history]();
-    if (button.matches('[data-menu]')) {
-      toggleMenu(button);
-    } else if (button.matches('[data-theme]')) {
-      const dark = document.documentElement.classList.toggle('dark');
-      localStorage.setItem('theme', dark ? 'dark' : 'light');
-    } else if (button.matches('[data-language]')) {
-      await send('language');
-      location.reload();
+    if (button.matches('[data-language]')) {
+      if (data.language !== document.documentElement.lang) {
+        await send('language', {language:data.language});
+        location.reload();
+      } else {
+        button.closest('[data-controller=language-selector]').querySelector('button').click();
+      }
     } else if (button.matches('[data-retry]')) {
       await send('retry');
       await refresh();
@@ -344,7 +336,7 @@
     } else if (button.matches('[data-forget]')) {
       await send('forget');
       location.reload();
-    } else if (button.matches('[data-global-search-trigger]') && state?.online === false) {
+    } else if (button.matches('[data-global-search-trigger]') && (local() || state?.online === false)) {
       event.stopImmediatePropagation();
       location.href = root + 'search';
     } else if (button.matches('[data-check]')) {
@@ -514,7 +506,7 @@
           (params.has('published_to') && params.has('published_from') && params.get('published_from') > params.get('published_to')))
         return toast(text('تحقق من ترتيب القيم','Check the range'));
       location.href = form.action + '?' + params;
-    } else if (local() && form.closest('[data-desktop-navbar]') && location.pathname === root + 'search') {
+    } else if (local() && form.matches('[role=search]') && location.pathname === root + 'search') {
       event.preventDefault();
       const params = new URLSearchParams(location.search);
       params.set('q', form.elements.q.value);
@@ -567,12 +559,9 @@
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') {
-      const expanded = $('[data-menu][aria-expanded=true]');
-      if (expanded) {
-        toggleMenu(expanded);
-        expanded.focus();
-      }
+    if (event.key === 'Escape' && $('#connection[open]')) {
+      $('#connection').open = false;
+      $('#connection summary').focus();
     }
     if ((event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key)) || (event.metaKey && ['[',']'].includes(event.key))) {
       event.preventDefault();
@@ -580,7 +569,7 @@
     }
     if (event.key === '/' && local() && event.target.tagName !== 'INPUT') {
       event.preventDefault();
-      $('input[name=q]').focus();
+      $('[data-global-search-trigger=desktop]').click();
     }
   });
   document.addEventListener('turbo:load', refresh);
@@ -591,7 +580,10 @@
   });
   setInterval(refresh, 1500);
   refresh();
-  if (local()) document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark');
+  window.addEventListener('theme:changed', () => {
+    const frame = $('[data-private] iframe');
+    if (frame) frame.contentDocument?.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
+  });
   playbackModule.then(({installPlayback, playAt}) => {
     monitorPlayer = installPlayback({send,ask,text});
     playback(playAt);
