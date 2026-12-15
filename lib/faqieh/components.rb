@@ -1,4 +1,5 @@
 require "json"
+require "securerandom"
 
 module Faqieh
   module Components
@@ -23,6 +24,10 @@ module Faqieh
       %(<img class="size-full object-cover" loading="lazy" alt="#{h(alt)}" src="/_desktop/images/#{h(digest)}">)
     end
 
+    def portrait(id)
+      component("portrait_#{id % 6}", uid: SecureRandom.hex(6))
+    end
+
     def byline(data, context: nil)
       kind = case context
       when "playlists" then return ""
@@ -33,9 +38,10 @@ module Faqieh
       people = data.fetch(kind)
       return "" if people.empty?
       person = people.first
-      avatar = image(data.fetch("id"), person["image"])
-      avatar = icon(kind == "speakers" ? "users" : "radio") if avatar.empty?
-      extra = people.size > 1 ? component(:extra, more: "+#{people.size - 1}") : ""
+      avatar = image(person["media_id"] || data.fetch("id"), person["image"])
+      avatar = portrait(person["id"]) if avatar.empty?
+      count = person.fetch("count", people.length)
+      extra = count > 1 ? component(:extra, more: "+#{count - 1}") : ""
       component(:byline, key: "#{kind.chop}_#{person.fetch("id")}", name: person["name"], href: group_link(person, kind), html: {avatar:, extra:})
     end
 

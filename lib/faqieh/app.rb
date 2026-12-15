@@ -374,6 +374,9 @@ module Faqieh
         return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
       end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
+      if (list = req.path[%r{\A/(?:ar|en)/playlists/(\d+)\z}, 1])
+        return redirect(res, "#{ROOT}/playlists?id=#{list}")
+      end
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
       @storage.use do
         route = segment && library.saved(segment.to_i) ? "/media/#{segment}" : "/downloads"

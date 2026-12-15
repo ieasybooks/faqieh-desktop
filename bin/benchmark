@@ -15,7 +15,7 @@ end
 if ARGV.first == "launch"
   profile = Faqieh::Profile.new(ARGV[1])
   lib = Faqieh::Library.new(profile.library_path)
-  raise unless Faqieh::View.new(lib, profile, false).render("/downloads", {}).include?("data-open-media")
+  raise unless Faqieh::View.new(lib, profile, false).render("/downloads", {}).include?("data-saved-card")
   lib.close
   profile.close
   exit
@@ -70,8 +70,8 @@ Dir.mktmpdir("faqieh-scale-", ENV["TMPDIR"]) do |dir|
   terms = ["أحمد", "العِلم", "مقدمة", "طلب العلم", "Conclusion"].cycle
   view = Faqieh::View.new(library, profile, false)
   query = measure(100) do
-    page = view.render("/search", {"q"=>terms.next})
-    raise unless page.include?('class="match"') && page.bytesize < 500_000
+    page = view.render("/search/results", {"q"=>terms.next})
+    raise unless page.include?('data-search-result-kind="transcript"') && page.bytesize < 500_000
   end
   puts "p95 cold processes #{launch}s, warm first results #{query}s"
   library.close

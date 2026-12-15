@@ -1,5 +1,5 @@
 <h1><%= t(:downloads) %></h1>
-<%= partial("tabs") %>
+<%= library_tabs %>
 <button class="pill" data-approve-metered hidden><%= t(:resume_metered) %></button>
 <% @items.each do |row| %>
   <% if row["children"] %>

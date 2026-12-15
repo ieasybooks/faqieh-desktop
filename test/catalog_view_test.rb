@@ -1,0 +1,50 @@
+require_relative "test_helper"
+
+class CatalogViewTest < DesktopTest
+  def setup
+    super
+    @view = Faqieh::View.new(@library, @profile, false)
+  end
+
+  def test_lazy_downloads_keep_their_snapshot_during_a_transfer
+    49.times { save(media(it + 1)) }
+    first = @view.render("/downloads", {})
+    url = URI(CGI.unescapeHTML(first[%r{src="(/_desktop/downloads\?[^"]+)"}, 1]))
+    save(media(50))
+    next_page = @view.render("/downloads", URI.decode_www_form(url.query).to_h)
+    cards = (first + next_page).scan(/data-saved-card="(\d+)"/).flatten
+    assert_equal (1..49).to_a.reverse, cards.map(&:to_i)
+    assert_includes next_page, 'id="batch-2"'
+    refute_includes next_page, 'id="batch-3"'
+  end
+
+  def test_scoped_playlist_keeps_all_members_and_their_published_positions
+    items = [2, 5].map do |number|
+      item = media(number).merge("position"=>number, "speakers"=>[{"id"=>number,"name"=>"Speaker #{number}"}])
+      save(item)
+      item
+    end
+    @library.store_playlist({"id"=>6,"title"=>"Study","media"=>items}, confirm:true)
+    assert_equal 2, @library.collection("speakers", 2, tab: "playlists").first["saved"]
+    page = @view.render("/playlists", {"id"=>"6"})
+    assert_includes page, 'data-global-search-scope-id-value="6"'
+    assert_includes page, 'data-global-search-scope-label-value="Study"'
+    assert_includes page, '+1'
+    assert_includes page, '>02</bdi>'
+    assert_includes page, '>05</bdi>'
+    filtered = @view.render("/playlists", {"id"=>"6", "q"=>"5"})
+    assert_includes filtered, 'data-saved-card="5"'
+    refute_includes filtered, 'data-saved-card="2"'
+    empty = @view.render("/playlists", {"id"=>"6", "q"=>"unmatched"})
+    assert_includes empty, @view.t(:none)
+  end
+
+  def test_missing_drive_preserves_the_app_and_recovery_controls
+    view = Faqieh::View.new(@library, @profile, false, issue: "missing")
+    %w[playlists speakers channels].each do |path|
+      page = view.render("/#{path}", {"id"=>"6"})
+      assert_includes page, view.t(:missing)
+      assert_includes page, 'data-existing'
+    end
+  end
+end

@@ -31,9 +31,12 @@ module Faqieh
         @params["through"] = @library.first("SELECT max(id) AS last FROM passages")["last"].to_i
       end
       rows = search.results((@page - 1) * PAGE_SIZE, limit: PAGE_SIZE + 1)
+      page_rows = rows.take(PAGE_SIZE)
+      @series = @library.primary_playlists(page_rows.map { it["media_id"] || it["id"] }) if %w[media transcript].include?(tab)
+      @authors = @library.playlist_authors(page_rows.map { it["id"] }) if tab == "playlists"
       name = "global-search-panel-#{tab}"
       url = @request_url ? h(@request_url) : link("search/results")
-      content = rows.take(PAGE_SIZE).map { search_result(tab, it) }.join
+      content = page_rows.map { search_result(tab, it) }.join
       content += more_results(name, "search/results") if rows.length > PAGE_SIZE
       empty = @page == 1 && rows.empty?
       message = Components::TEMPLATES.fetch(@lang).fetch("search_empty").fetch(tab)
@@ -84,7 +87,7 @@ module Faqieh
         data = JSON.parse(row.fetch("metadata"))
         id = data.fetch("id")
         query = tab == "transcript" ? {t: row["start"], panel: "transcript", language: row["language"]} : {}
-        list = @library.first("SELECT p.* FROM playlists p JOIN members b ON p.id=b.playlist_id WHERE b.media_id=? ORDER BY p.total,p.id LIMIT 1", id)
+        list = @series[id]
         meta = list ? component(:search_series, playlist: list["title"], href: group_link(list, "playlists")) : ""
         meta += author_meta(data)
         component(kind, key:, title:, href: media_link(row, **query), time: time(row["start"] || data["duration"]),
@@ -92,7 +95,7 @@ module Faqieh
       else
         label = "#{number(row["saved"])} #{t(:device)}"
         cover = group_cover(row, tab)
-        meta = tab == "playlists" ? playlist_author(row["id"]) : ""
+        meta = tab == "playlists" && @authors[row["id"]] ? author_meta(@authors[row["id"]]) : ""
         component(kind, key:, name: title, playlist: title, href: group_link(row, tab), count: row["saved"], label:,
           html: {body: highlight(title), stats: h(label), cover:, meta:})
       end
@@ -105,9 +108,5 @@ module Faqieh
       component("search_#{kind.chop}", href: group_link(author, kind), name: author["name"])
     end
 
-    def playlist_author(id)
-      first = @library.first("SELECT m.metadata FROM media m JOIN members b ON m.id=b.media_id WHERE b.playlist_id=? AND m.saved_at IS NOT NULL ORDER BY b.position LIMIT 1", id)
-      first ? author_meta(JSON.parse(first["metadata"])) : ""
-    end
   end
 end

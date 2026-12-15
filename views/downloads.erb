@@ -1,12 +1,13 @@
-<header class="heading">
-  <h1><%= t(:downloads) %></h1>
+<section class="flex flex-col gap-3.5">
+<header data-library-heading>
+  <h1><%= icon("download") %> <%= t(:downloads) %></h1>
   <div class="actions" data-online>
-    <button class="pill" data-check-feed><%= t(:check) %></button>
+    <button class="pill" data-check-feed><%= icon("refresh-cw") %> <%= t(:check) %></button>
     <a class="pill" data-open-home hidden href="/<%= @lang %>"><%= t(:open) %></a>
   </div>
 </header>
 <p class="muted" data-incompatible hidden role="status"><%= t(:incompatible) %></p>
-<%= partial("tabs") %>
+<%= library_tabs %>
 <% @library.additions.each do |list| %>
   <div class="actions" data-online>
     <span><%= h(list["title"]) %> · <%= new_media(list["n"]) %></span>
@@ -28,14 +29,6 @@
     <% unless @issue %><p class="muted" data-manual-hint hidden><%= t(:manual_hint) %></p><% end %>
   </section>
 <% else %>
-  <div class="actions sort">
-    <button class="pill" data-select><%= t(:select) %></button>
-    <button class="pill" data-remove-many hidden><%= t(:remove) %></button>
-    <a href="/_desktop/downloads"><%= t(:newest) %></a>
-    <a href="?sort=size"><%= t(:size) %></a>
-  </div>
-  <div class="cards">
-    <% @items.each do |row| %><%= partial("card", row:) %><% end %>
-  </div>
-  <%= partial("pagination", count: @items.length) %>
+  <%= catalog_grid %>
 <% end %>
+</section>

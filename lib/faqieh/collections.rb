@@ -26,30 +26,96 @@ module Faqieh
       rows.map { it["id"] }
     end
 
-    def collection(kind, id = nil, offset: 0)
-      if id
-        if kind == "playlists"
-          run(<<~SQL, id, offset)
-            SELECT m.*, b.position FROM members b JOIN media m ON m.id=b.media_id
-            WHERE b.playlist_id=? AND m.saved_at IS NOT NULL ORDER BY b.position LIMIT 50 OFFSET ?
+    def collection(kind, id = nil, offset: 0, query: "", tab: nil, limit: 50)
+      target = id ? tab || "media" : kind
+      clauses = ["m.saved_at IS NOT NULL"]
+      args = []
+      if id && kind != "playlists"
+        if target == "playlists"
+          clauses << <<~SQL
+            p.id IN (SELECT b.playlist_id FROM authors a JOIN members b ON b.media_id=a.media_id
+              JOIN media source ON source.id=a.media_id WHERE a.kind=? AND a.author_id=? AND source.saved_at IS NOT NULL)
           SQL
         else
-          run(<<~SQL, kind, id, offset)
-            SELECT m.* FROM authors a JOIN media m ON m.id=a.media_id
-            WHERE a.kind=? AND a.author_id=? AND m.saved_at IS NOT NULL ORDER BY saved_at DESC LIMIT 50 OFFSET ?
-          SQL
+          clauses << "EXISTS (SELECT 1 FROM authors WHERE media_id=m.id AND kind=? AND author_id=?)"
         end
-      elsif kind == "playlists"
-        run(<<~SQL, offset)
-          SELECT p.*,count(*) AS saved FROM playlists p
-          JOIN members b ON b.playlist_id=p.id JOIN media m ON b.media_id=m.id
-          WHERE m.saved_at IS NOT NULL GROUP BY p.id ORDER BY p.queued_at DESC LIMIT 50 OFFSET ?
-        SQL
+        args.push(kind, id)
+      end
+      case target
+      when "media"
+        name, fields, order = "m.title", "m.*", "m.saved_at DESC,m.id"
+        from = "media m"
+        if kind == "playlists"
+          fields += ", b.position"
+          from = "members b JOIN media m ON b.media_id=m.id"
+          clauses << "b.playlist_id=?"
+          args << id
+          order = "b.position,m.id"
+        end
+      when "playlists"
+        from = "playlists p JOIN members b ON b.playlist_id=p.id JOIN media m ON b.media_id=m.id"
+        fields = "p.*,count(*) AS saved"
+        name, group, order = "p.title", "GROUP BY p.id", "p.queued_at DESC,p.id"
+      when "speakers", "channels"
+        from = "authors a JOIN media m ON a.media_id=m.id"
+        fields = "a.author_id AS id,min(a.name) AS title,count(*) AS saved"
+        name, group, order = "a.name", "GROUP BY a.author_id", "title,a.author_id"
+        clauses << "a.kind=?"
+        args << target
       else
-        run(<<~SQL, kind, offset)
-          SELECT a.author_id AS id,a.name AS title,count(*) AS saved FROM authors a JOIN media m ON a.media_id=m.id
-          WHERE a.kind=? AND m.saved_at IS NOT NULL GROUP BY a.author_id ORDER BY a.name LIMIT 50 OFFSET ?
-        SQL
+        raise ArgumentError
+      end
+      terms = Library.normalize(query).scan(/[[:alnum:]]+/)
+      unless terms.empty?
+        clauses << "normalized(#{name}) LIKE ?"
+        args << "%#{terms.join('%')}%"
+      end
+      run(<<~SQL, *args, limit, offset)
+        SELECT #{fields} FROM #{from} WHERE #{clauses.join(" AND ")} #{group}
+        ORDER BY #{order} LIMIT ? OFFSET ?
+      SQL
+    end
+
+    def primary_playlists(ids)
+      run(<<~SQL, JSON.generate(ids)).to_h { |row| [row["media_id"], row] }
+        SELECT * FROM (
+          SELECT b.media_id,p.id,p.title,p.excluded,
+            row_number() OVER (PARTITION BY b.media_id ORDER BY p.total,p.id) preference
+          FROM members b JOIN playlists p ON p.id=b.playlist_id
+          WHERE b.media_id IN (SELECT value FROM json_each(?))
+        ) WHERE preference=1
+      SQL
+    end
+
+    def author_totals(kind, ids)
+      run(<<~SQL, kind, JSON.generate(ids)).to_h { |row| [row["id"], row] }
+        SELECT a.author_id AS id,min(a.name) AS title,count(DISTINCT a.media_id) AS saved,
+          count(DISTINCT b.playlist_id) AS lists
+        FROM authors a JOIN media m ON m.id=a.media_id LEFT JOIN members b ON b.media_id=m.id
+        WHERE a.kind=? AND a.author_id IN (SELECT value FROM json_each(?)) AND m.saved_at IS NOT NULL
+        GROUP BY a.author_id
+      SQL
+    end
+
+    def playlist_authors(ids)
+      rows = run(<<~SQL, JSON.generate(ids))
+        WITH contributors AS (
+          SELECT b.playlist_id,a.kind,a.author_id,m.metadata,min(b.position) AS position
+          FROM members b JOIN media m ON b.media_id=m.id JOIN authors a ON a.media_id=m.id
+          WHERE b.playlist_id IN (SELECT value FROM json_each(?)) AND m.saved_at IS NOT NULL
+          GROUP BY b.playlist_id,a.kind,a.author_id
+        )
+        SELECT * FROM (
+          SELECT *,row_number() OVER series AS ordinal,count(*) OVER (PARTITION BY playlist_id,kind) AS n
+          FROM contributors WINDOW series AS (PARTITION BY playlist_id,kind ORDER BY position,author_id)
+        ) WHERE ordinal=1
+      SQL
+      rows.each_with_object({}) do |row, lists|
+        data = JSON.parse(row["metadata"])
+        kind = row["kind"]
+        person = data.fetch(kind).find { it["id"] == row["author_id"] }
+        list = lists[row["playlist_id"]] ||= {"speakers"=>[], "channels"=>[]}
+        list[kind] = [person.merge("media_id"=>data.fetch("id"), "count"=>row["n"])]
       end
     end
 

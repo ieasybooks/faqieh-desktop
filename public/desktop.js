@@ -220,7 +220,7 @@
         label = card.playlist_owned ? text('إدارة التنزيل','Manage download') : text('إلغاء التنزيل','Cancel download');
         content = Math.floor(100 * card.bytes / card.total) + '%';
       }
-      const tile = button.closest('.media-card');
+      const tile = button.closest('[data-saved-card]');
       if (tile && local()) {
         $('[data-pending-text]', tile).hidden = card?.transcript_failed !== 2;
         $('[data-failed-text]', tile).hidden = card?.transcript_failed !== 1;
@@ -282,7 +282,7 @@
     checking = true;
     try {
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
-      for (const link of all('[data-search-result-kind] a[href*="/media/"],[data-open-media]')) {
+      for (const link of all('[data-search-result-kind] a[href*="/media/"]')) {
         const id = link.pathname.match(/\/media\/(\d+)/)?.[1];
         if (id) ids.push(id);
       }
@@ -299,6 +299,27 @@
       if (current === revision) draw(next);
     } finally { checking = false; }
   }
+
+  function updateSelection() {
+    const remove = $('[data-remove-many]');
+    if (!remove) return;
+    const selecting = !remove.hidden;
+    all('.select-row').forEach(el => {
+      el.hidden = !selecting;
+      if (!selecting) $('input',el).checked = false;
+    });
+    all('[data-saved-card] [data-desktop-download]').forEach(el => el.hidden = selecting);
+    const count = new Set(all('.select-row input:checked').map(input => input.value)).size;
+    remove.disabled = !count;
+    $('bdi',remove).textContent = countLabel(count);
+  }
+  document.addEventListener('change', event => {
+    if (event.target.closest('.select-row')) updateSelection();
+    if (event.target.matches('#download-sort input') && event.target.value !== (new URLSearchParams(location.search).get('sort') || 'newest')) {
+      location.replace(root + 'downloads' + (event.target.value === 'size' ? '?sort=size' : ''));
+    }
+  });
+  document.addEventListener('turbo:frame-load', updateSelection);
 
   async function click(event) {
     if (!event.target.closest('#connection')) $('#connection[open]')?.removeAttribute('open');
@@ -352,8 +373,8 @@
     } else if (button.matches('[data-select]')) {
       const select = $('[data-remove-many]').hidden;
       $('[data-remove-many]').hidden = !select;
-      all('.select-row').forEach(el => el.hidden = !select);
-      all('.media-card [data-desktop-download]').forEach(el => el.hidden = select);
+      button.setAttribute('aria-pressed', String(select));
+      updateSelection();
     } else if (button.matches('[data-remove-many]')) {
       const ids = all('.select-row input:checked').map(input => input.value);
       if (ids.length) await remove({ids});
