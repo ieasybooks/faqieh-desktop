@@ -106,20 +106,18 @@ jobs:
       - name: Compile Spinel
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            printf '%s\n' 'C:\msys64\usr\bin' 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
-            export PATH="$PATH:/c/msys64/ucrt64/bin:/c/msys64/usr/bin"
-          fi
           make -C build/spinel deps
           make -C build/spinel -k -j4 || test -x build/spinel/bin/spinel
           echo "SPINEL=$GITHUB_WORKSPACE/build/spinel/bin/spinel" >> "$GITHUB_ENV"
       - name: Build the Windows clip helper
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          CHERE_INVOKING: "1"
+          MSYS2_PATH_TYPE: minimal
         run: |
-          $env:MSYSTEM = 'UCRT64'
-          $env:CHERE_INVOKING = '1'
-          & 'C:\msys64\usr\bin\bash.exe' -lc 'bash packaging/codecs.sh'
+          # Bash and make must use the same MSYS2 runtime as RubyInstaller.
+          & "$env:RI_DEVKIT\usr\bin\bash.exe" -lc 'make --version && exec bash packaging/codecs.sh'
       - name: Prepare Apple signing and notarization
         if: runner.os == 'macOS' && inputs.publish
         env:
