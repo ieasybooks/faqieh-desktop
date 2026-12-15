@@ -23,7 +23,8 @@ if !Werb.platform.start_with?("linux") && !File.exist?(Gem.win_platform? ? "runt
 end
 if Gem.win_platform?
   compiler = File.join(ENV.fetch("WINDIR"), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
-  system(compiler, "/nologo", "/target:winexe", "/out:runtime/FaqiehUpdate.exe", "packaging/windows-update.cs", exception: true)
+  output = File.expand_path("runtime/FaqiehUpdate.exe").tr("/", "\\")
+  system(compiler, "/nologo", "/target:winexe", "/out:#{output}", "windows-update.cs", chdir: __dir__, exception: true)
 end
 Shell.build
 system(*bundle, "exec", "werb", "dist", exception: true)

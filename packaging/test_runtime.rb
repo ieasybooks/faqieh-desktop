@@ -4,6 +4,11 @@ require "tmpdir"
 # the Ruby running the build. Exercise the installed app's own load path.
 if ARGV.first == "--inside"
   require File.expand_path("lib/faqieh/app")
+  if Gem.win_platform?
+    %w[FaqiehUpdate.exe ffmpeg.exe].each do |helper|
+      raise "Missing bundled #{helper}" unless File.file?(File.join("runtime", helper))
+    end
+  end
   profile = Faqieh::Profile.new(ENV.fetch("WERB_DATA"))
   profile.set("offline", "1")
   raise "Cannot read library space" unless Faqieh::Device.free_bytes(profile.directory).positive?
