@@ -6,7 +6,7 @@
         <div data-transfer-info>
           <h2 dir="auto"><%= h(row["title"]) %></h2>
           <progress value="<%= row["done"] %>" max="<%= row["count"] %>" aria-label="<%= h(row["title"]) %>"></progress>
-          <span data-coverage aria-live="polite"><%= number(row["done"]) %> <%= t(:of) %> <%= number(row["count"]) %></span>
+          <span data-coverage aria-live="polite"><%= coverage(row["done"], row["count"]) %></span>
           <span data-batch-space <%= "hidden" unless row["space"] == 1 %>><%= t(:space) %></span>
         </div>
         <%= partial("controls", row:, paused: row["paused"] == 1) %>

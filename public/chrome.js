@@ -64,8 +64,9 @@ export async function showDialog({title, message, label, danger, items, size, si
     const list = document.createElement('ul');
     for (const item of items) {
       const row = document.createElement('li');
-      row.dir = 'auto';
-      row.textContent = item;
+      const title = document.createElement('bdi');
+      title.textContent = item;
+      row.append(title);
       list.append(row);
     }
     summary.append(list);

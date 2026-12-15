@@ -79,7 +79,7 @@
     return body;
   }
 
-  const countLabel = n => n.toLocaleString(text('ar-EG','en'));
+  const countLabel = n => n.toLocaleString(text('ar-EG','en'), {useGrouping:false});
   const size = bytes => new Intl.NumberFormat(text('ar-EG','en'), {minimumFractionDigits:1, maximumFractionDigits:1, useGrouping:false}).format(
     bytes / (bytes >= 1e9 ? 1e9 : 1e6)) + (bytes >= 1e9 ? ' GB' : ' MB');
 
@@ -242,7 +242,7 @@
     searchScope(next).catch(warn);
     const entry = $('a[href="/_desktop/downloads"]');
     if (entry) {
-      if (next.count) entry.dataset.count = next.count.toLocaleString(text('ar-EG','en'));
+      if (next.count) entry.dataset.count = countLabel(next.count);
       else delete entry.dataset.count;
     }
     for (const button of all('[data-desktop-download=media]')) {
@@ -354,7 +354,7 @@
     all('[data-saved-card] [data-desktop-download]').forEach(el => el.hidden = selecting);
     const count = new Set(all('.select-row input:checked').map(input => input.value)).size;
     remove.disabled = !count;
-    $('bdi',remove).textContent = countLabel(count);
+    $('bdi',remove).textContent = '(' + countLabel(count) + ')';
   }
   document.addEventListener('change', event => {
     if (event.target.closest('.select-row')) updateSelection();

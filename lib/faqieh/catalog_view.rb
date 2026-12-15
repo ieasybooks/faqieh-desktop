@@ -94,7 +94,7 @@ module Faqieh
       id = row.fetch("id")
       person = header ? @library.playlist_authors([id])[id] : @authors[id]
       author = person ? byline(person, context: @tab == "playlists" ? nil : @tab) : ""
-      label = "#{number(row["saved"])} #{t(:of)} #{number(row["total"])} #{t(:device)}"
+      label = "#{coverage(row["saved"], row["total"])} #{t(:device)}"
       summary = if row["excluded"] == 1
         %(<span data-coverage>#{t(:list_excluded)}</span>)
       else

@@ -79,7 +79,7 @@ module Faqieh
     def icon(key) = ICONS.fetch(key)
     def bytes(size)
       unit = size >= 1_000_000_000 ? 1_000_000_000 : 1_000_000
-      amount = format("%.1f", size.fdiv(unit))
+      amount = format("%.1f", Rational(size, unit).round(1))
       amount = amount.tr("0-9.", "٠-٩٫") if @lang == "ar"
       "#{amount} #{unit == 1_000_000 ? "MB" : "GB"}"
     end
@@ -92,6 +92,8 @@ module Faqieh
     end
 
     def number(n) = @lang == "ar" ? n.to_s.tr("0-9", "٠-٩") : n
+
+    def coverage(done, total) = "#{number(done)} #{t(:of)} #{number(total)}"
 
     def new_media(count)
       return "#{count} new media" if @lang == "en"

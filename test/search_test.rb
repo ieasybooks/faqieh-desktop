@@ -62,6 +62,7 @@ class SearchTest < DesktopTest
     first = view.render("/search/results", params)
     assert_includes first, 'data-search-request="test&amp;one"'
     assert_includes first, 'data-indexed="1"'
+    assert_includes first, "١ من ٢"
     assert_equal 10, first.scan('data-search-result-kind="transcript"').size
     href = CGI.unescapeHTML(first[%r{href="(/_desktop/media/1[^"]+)"},1])
     assert_equal "en", URI.decode_www_form(URI(href).query).to_h.fetch("language")
