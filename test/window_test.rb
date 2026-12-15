@@ -54,6 +54,16 @@ class WindowTest < DesktopTest
     assert_equal "/_desktop/downloads", URI(response.fetch("Location")).path
   end
 
+  def test_offline_playlist_preserves_the_public_destination_and_handles_stale_history
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    @app.library.store_playlist({"id"=>7, "title"=>"Series", "media"=>[media.merge("position"=>2)]}, confirm: true)
+    assert_includes get("playlists", headers).body, 'href="/ar/playlists/7"'
+    response = Net::HTTP.get_response(URI("#{@origin}/ar/playlists/7"), headers)
+    assert_equal "/_desktop/playlists?id=7", URI(response.fetch("Location")).request_uri
+    assert_includes get("playlists?id=7", headers).body, ">02</bdi>"
+    assert_equal "/_desktop/downloads", URI(get("playlists?id=123", headers).fetch("Location")).path
+  end
+
   def test_offline_pagination_keeps_live_search_ready_to_continue
     id = "global-search-panel-transcript-page-2"
     headers = {"Cookie" => @cookie, "Accept" => "text/html", "Turbo-Frame" => id}

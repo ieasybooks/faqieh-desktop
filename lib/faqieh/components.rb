@@ -1,9 +1,11 @@
 require "json"
 require "securerandom"
+require "digest"
 
 module Faqieh
   module Components
     TEMPLATES = JSON.parse(File.read(File.expand_path("../../public/ui/components.json", __dir__)), freeze: true)
+    PORTRAITS = JSON.parse(File.read(File.expand_path("../../public/ui/portraits.json", __dir__)), freeze: true)
     SLOTS = /\{\{\{(\w+)\}\}\}|\{\{(\w+)\}\}/
 
     # Only complete, rendered children go into triple braces. Inserting text once
@@ -24,8 +26,13 @@ module Faqieh
       %(<img class="size-full object-cover" loading="lazy" alt="#{h(alt)}" src="/_desktop/images/#{h(digest)}">)
     end
 
-    def portrait(id)
-      component("portrait_#{id % 6}", uid: SecureRandom.hex(6))
+    def portrait(seed, kind = "avatar")
+      art = PORTRAITS.fetch(kind)
+      styles = art.fetch("styles")
+      index = Digest::MD5.digest(seed.to_s).unpack1("N") % styles.size
+      values = styles.fetch(index)
+      uid = SecureRandom.hex(6)
+      art.fetch("svg").gsub(/\{\{(uid|\d+)\}\}/) { $1 == "uid" ? uid : values.fetch($1.to_i) }
     end
 
     def byline(data, context: nil)
@@ -39,7 +46,7 @@ module Faqieh
       return "" if people.empty?
       person = people.first
       avatar = image(person["media_id"] || data.fetch("id"), person["image"])
-      avatar = portrait(person["id"]) if avatar.empty?
+      avatar = portrait(person["name"]) if avatar.empty?
       count = person.fetch("count", people.length)
       extra = count > 1 ? component(:extra, more: "+#{count - 1}") : ""
       component(:byline, key: "#{kind.chop}_#{person.fetch("id")}", name: person["name"], href: group_link(person, kind), html: {avatar:, extra:})

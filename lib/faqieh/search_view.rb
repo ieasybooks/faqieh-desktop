@@ -94,7 +94,7 @@ module Faqieh
           html: {body: highlight(row["body"] || title, tab:), cover: image(id, data["image"]), meta:})
       else
         label = "#{number(row["saved"])} #{t(:device)}"
-        cover = group_cover(row, tab)
+        cover = group_cover(row, tab, compact: true)
         meta = tab == "playlists" && @authors[row["id"]] ? author_meta(@authors[row["id"]]) : ""
         component(kind, key:, name: title, playlist: title, href: group_link(row, tab), count: row["saved"], label:,
           html: {body: highlight(title), stats: h(label), cover:, meta:})

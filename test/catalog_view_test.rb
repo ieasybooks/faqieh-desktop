@@ -6,6 +6,24 @@ class CatalogViewTest < DesktopTest
     @view = Faqieh::View.new(@library, @profile, false)
   end
 
+  def test_speaker_portraits_keep_the_same_design_on_cards_and_byline
+    save(media.merge("speakers"=>[{"id"=>6,"name"=>"Guest"}]))
+    byline = @view.render("/downloads", {})
+    card = @view.render("/speakers", {})
+    layers = ->(html) { html.scan(/<path filter="url\(#marble_filter_[^>]+?transform="([^"]+)"/).flatten }
+    assert_equal ["translate(-6 -6) rotate(-246 40 40) scale(1.4)", "translate(-5 5) rotate(-189 40 40) scale(1.3)"], layers.call(byline)
+    assert_equal layers.call(byline), layers.call(card)
+  end
+
+  def test_channel_result_and_header_use_the_channel_id_for_missing_artwork
+    save(media.merge("channels"=>[{"id"=>72, "name"=>"Guest"}]))
+    page = @view.render("/channels", {"id"=>"72"})
+    result = @view.render("/search/results", {"tab"=>"channels", "q"=>"Guest"})
+    [page, result].each { assert_includes it, "rotate(176 40 40)" }
+    assert_includes page, "M0,48 C180.0,76"
+    assert_includes result, 'class="size-8 overflow-hidden rounded-full"'
+  end
+
   def test_file_sizes_use_the_queue_units_and_locale_on_first_paint
     assert_equal "٥٫٤ MB", @view.bytes(5_400_000)
     assert_equal "٣٫١ GB", @view.bytes(3_100_000_000)

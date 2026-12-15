@@ -108,7 +108,7 @@ module Faqieh
     def entity(row, kind, header: false)
       component("#{kind.chop}_#{header ? "header" : "card"}", id: row["id"], name: row["title"], href: group_link(row, kind),
         media: row["saved"], playlists: row["lists"], media_label: "#{row["saved"]} #{t(:media)}", playlists_label: "#{row["lists"]} #{t(:playlists)}",
-        html: {cover: group_cover(row, kind)})
+        html: {cover: group_cover(row, kind), banner: (portrait(row["id"], "banner") if header && kind == "channels")})
     end
 
     def library_tabs

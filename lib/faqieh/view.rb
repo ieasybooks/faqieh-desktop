@@ -105,14 +105,17 @@ module Faqieh
 
     def group_link(row, kind = @tab)
       id = row.fetch("id")
-      @online && row["excluded"] != 1 ? "/#{@lang}/#{kind}/#{id}" : "/_desktop/#{kind}?id=#{id}"
+      (@online || kind == "playlists") && row["excluded"] != 1 ? "/#{@lang}/#{kind}/#{id}" : "/_desktop/#{kind}?id=#{id}"
     end
 
-    def group_cover(row, kind)
+    def group_cover(row, kind, compact: false)
       digest = group_image(row, kind)
       return %(<img class="size-full object-cover" loading="lazy" src="/_desktop/images/#{h(digest)}" alt="">) if digest
-      return portrait(row["id"]) unless kind == "playlists"
-      %(<span data-cover-placeholder>#{icon("list-end")}</span>)
+      return %(<span data-cover-placeholder>#{icon("list-end")}</span>) if kind == "playlists"
+      return portrait(row["title"]) if kind == "speakers"
+      avatar = portrait(row["id"])
+      return avatar unless compact
+      %(<div class="flex size-full items-center justify-center"><div class="size-8 overflow-hidden rounded-full">#{avatar}</div></div>)
     end
 
     def group_image(row, kind = @tab)
