@@ -6,6 +6,13 @@ class CatalogViewTest < DesktopTest
     @view = Faqieh::View.new(@library, @profile, false)
   end
 
+  def test_file_sizes_use_the_queue_units_and_locale_on_first_paint
+    assert_equal "٥٫٤ MB", @view.bytes(5_400_000)
+    assert_equal "٣٫١ GB", @view.bytes(3_100_000_000)
+    @profile.set("language", "en")
+    assert_equal "3.1 GB", Faqieh::View.new(@library, @profile, false).bytes(3_100_000_000)
+  end
+
   def test_lazy_downloads_keep_their_snapshot_during_a_transfer
     49.times { save(media(it + 1)) }
     first = @view.render("/downloads", {})

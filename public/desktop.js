@@ -80,7 +80,7 @@
   }
 
   const countLabel = n => n.toLocaleString(text('ar-EG','en'));
-  const size = bytes => new Intl.NumberFormat(text('ar-EG','en'), {maximumFractionDigits:1}).format(
+  const size = bytes => new Intl.NumberFormat(text('ar-EG','en'), {minimumFractionDigits:1, maximumFractionDigits:1, useGrouping:false}).format(
     bytes / (bytes >= 1e9 ? 1e9 : 1e6)) + (bytes >= 1e9 ? ' GB' : ' MB');
 
   async function ask(message, label, options = {}) {
@@ -92,8 +92,8 @@
   async function playlist(id) {
     let offer = await send('playlist', {id});
     while (!offer.accepted) {
-      const skipped = offer.skipped ? text('بلا صوتيات فقيه','Without Faqieh audio') + ' · ' + countLabel(offer.skipped) : '';
-      const count = text('مواد متبقية','Remaining media') + ' · ' + countLabel(offer.count) + text(' من ',' of ') + countLabel(offer.total);
+      const skipped = offer.skipped ? text('بلا صوتيات فقيه','Without Faqieh audio') + ' (' + countLabel(offer.skipped) + ')' : '';
+      const count = text('مواد متبقية','Remaining media') + ' (' + countLabel(offer.count) + text(' من ',' of ') + countLabel(offer.total) + ')';
       if (!offer.count && offer.total === offer.skipped) return toast(skipped || count);
       const title = text('تنزيل قائمة التشغيل','Download playlist');
       if (!await ask(skipped, text('تنزيل','Download'), {title, size:size(offer.bytes), sizeLabel:count})) return;
@@ -106,7 +106,7 @@
     let offer = await send('remove', data);
     while (!offer.accepted) {
       const impact = offer.playlists.length ? text('ستفقد هذه القوائم الوصول إلى المادة دون اتصال','Offline access will be lost in these playlists') : '';
-      const title = text('إزالة التنزيل','Remove download') + ' · ' + countLabel(offer.count);
+      const title = text('إزالة التنزيل','Remove download') + ' (' + countLabel(offer.count) + ')';
       const sizeLabel = text('المساحة المستردة','Space freed');
       if (!await ask(impact, text('إزالة التنزيل','Remove download'), {title, sizeLabel, size:size(offer.bytes), danger:true, items:offer.playlists})) return;
       offer = await send('remove', {...data, confirmation:offer.confirmation});

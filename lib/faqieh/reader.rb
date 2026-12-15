@@ -39,7 +39,7 @@ module Faqieh
       SQL
       return "" unless following
       component(:next, href: "/_desktop/media/#{following["media_id"]}?list=#{list}", title: following["title"],
-        label: "#{t(:next_saved)} · #{number(following["position"])}")
+        label: "#{t(:next_saved)} (#{format("%02d", following["position"])})")
     end
 
     def transcript

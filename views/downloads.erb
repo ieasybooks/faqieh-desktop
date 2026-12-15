@@ -10,7 +10,7 @@
 <%= library_tabs %>
 <% @library.additions.each do |list| %>
   <div class="actions" data-online>
-    <span><%= h(list["title"]) %> · <%= new_media(list["n"]) %></span>
+    <span><bdi><%= h(list["title"]) %></bdi> (<%= new_media(list["n"]) %>)</span>
     <button class="pill" data-desktop-download="playlist" data-id="<%= list["id"] %>"><%= t(:remaining) %></button>
   </div>
 <% end %>

@@ -93,7 +93,7 @@ class SearchTest < DesktopTest
     assert_equal ["2","3"], query.filter_map { |key, value| value if key == "speaker_ids[]" }
     assert_includes query, ["sort", "oldest"]
     media = view.render("/media/1", {"list"=>"4"})
-    assert_includes media, "التالي على الجهاز · ٥"
+    assert_includes media, "التالي على الجهاز (05)"
     assert_includes media, "/_desktop/media/2?list=4"
   end
 end

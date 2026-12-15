@@ -77,7 +77,12 @@ module Faqieh
     def h(value) = CGI.escapeHTML(value.to_s)
     def t(key) = LABELS.fetch(key.to_s).fetch(@lang == "ar" ? 0 : 1)
     def icon(key) = ICONS.fetch(key)
-    def bytes(size) = format("%.1f MB", size / 1_000_000.0)
+    def bytes(size)
+      unit = size >= 1_000_000_000 ? 1_000_000_000 : 1_000_000
+      amount = format("%.1f", size.fdiv(unit))
+      amount = amount.tr("0-9.", "٠-٩٫") if @lang == "ar"
+      "#{amount} #{unit == 1_000_000 ? "MB" : "GB"}"
+    end
 
     def media_link(row, **query)
       query[:list] = @playlist["id"] if @playlist
@@ -100,7 +105,7 @@ module Faqieh
 
     def group_link(row, kind = @tab)
       id = row.fetch("id")
-      (@online || kind == "playlists") && row["excluded"] != 1 ? "/#{@lang}/#{kind}/#{id}" : "/_desktop/#{kind}?id=#{id}"
+      @online && row["excluded"] != 1 ? "/#{@lang}/#{kind}/#{id}" : "/_desktop/#{kind}?id=#{id}"
     end
 
     def group_cover(row, kind)

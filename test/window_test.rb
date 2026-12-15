@@ -46,6 +46,14 @@ class WindowTest < DesktopTest
     refute_includes local, "data-saved-transcript"
   end
 
+  def test_offline_playlist_link_without_saved_media_redirects_to_downloads
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    url = URI("#{@origin}/ar/playlists/999999")
+    response = Net::HTTP.get_response(url, headers)
+    assert_equal "302", response.code
+    assert_equal "/_desktop/downloads", URI(response.fetch("Location")).path
+  end
+
   def test_offline_pagination_keeps_live_search_ready_to_continue
     id = "global-search-panel-transcript-page-2"
     headers = {"Cookie" => @cookie, "Accept" => "text/html", "Turbo-Frame" => id}

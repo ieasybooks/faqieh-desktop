@@ -380,7 +380,8 @@ module Faqieh
       end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       if (list = req.path[%r{\A/(?:ar|en)/playlists/(\d+)\z}, 1])
-        return redirect(res, "#{ROOT}/playlists?id=#{list}")
+        saved = @storage.use { library.available("playlists", [list.to_i]).any? }
+        return redirect(res, saved ? "#{ROOT}/playlists?id=#{list}" : "#{ROOT}/downloads")
       end
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
       @storage.use do

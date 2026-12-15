@@ -12,8 +12,8 @@
 .side-menu-item[data-count]::after {
   content: attr(data-count);
   position: absolute;
-  inset-inline-end: 0;
-  top: 0;
+  inset-inline-end: .3125rem;
+  top: .3125rem;
   border-radius: 1rem;
   line-height: 1.125rem;
   min-width: 1.125rem;

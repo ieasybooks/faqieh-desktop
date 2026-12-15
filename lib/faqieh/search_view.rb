@@ -49,7 +49,7 @@ module Faqieh
 
     def search_status(progress, export)
       status = if progress && progress[:done] < progress[:total]
-        %(<div data-indexed="#{progress[:done]}"><span role="status">#{t(:incomplete)} · <bdi data-progress></bdi></span> <button type="button" data-refresh-results data-action="global-search#retry" hidden>#{t(:refresh)}</button></div>)
+        %(<div data-indexed="#{progress[:done]}"><span role="status">#{t(:incomplete)} (<bdi data-progress></bdi>)</span> <button type="button" data-refresh-results data-action="global-search#retry" hidden>#{t(:refresh)}</button></div>)
       end
       button = %(<button type="button" data-search-export aria-disabled="true" title="#{t(:requires)}">#{icon("download")} #{component(:search_export)}</button>) if export
       origin = %(<span data-saved-results>#{t(:downloads)}</span>) if @params["from_live"] == "1" || @request_url&.match?(%r{\A/(ar|en)/search})
