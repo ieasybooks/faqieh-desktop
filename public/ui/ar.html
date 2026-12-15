@@ -284,8 +284,8 @@
 
 <div id="global-search-toolbar" class="relative mb-2 sm:mb-3 lg:mb-4" data-controller="custom-select search-sort" data-search-sort-custom-select-outlet="#global-search-toolbar" data-search-sort-label-value="الترتيب: __ORDER__" data-action="focusout-&gt;search-sort#closeOutside click@window-&gt;search-sort#closeOutside custom-select:selected-&gt;search-sort#choose custom-select:opening-&gt;search-sort#opening resize@window-&gt;search-sort#reposition keydown.esc@window-&gt;search-sort#onEsc:capture">
   <div class="-mx-1 -mt-1 scrollbar-none flex scroll-px-1 items-center gap-2 overflow-x-auto rounded-t-xl p-1 sm:gap-3" data-action="scroll-&gt;search-sort#reposition">
-    <div class="flex shrink-0 items-center gap-2 sm:gap-3 lg:min-w-0 lg:flex-1" role="tablist" aria-label="بحث" data-action="keydown-&gt;global-search#tabKeydown">
-        <button type="button" id="global-search-tab-transcript" role="tab" aria-controls="global-search-panel-transcript" aria-selected="true" tabindex="0" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="transcript">
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3 lg:grow" role="tablist" aria-label="بحث" data-action="keydown-&gt;global-search#tabKeydown">
+        <button type="button" id="global-search-tab-transcript" role="tab" aria-controls="global-search-panel-transcript" aria-selected="true" tabindex="0" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm lg:max-xl:px-2.5" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="transcript">
 
 
 
@@ -301,7 +301,7 @@
 
           <span class="ms-2 sm:ms-2.5">التفريغات</span>
         </button>
-        <button type="button" id="global-search-tab-media" role="tab" aria-controls="global-search-panel-media" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="media">
+        <button type="button" id="global-search-tab-media" role="tab" aria-controls="global-search-panel-media" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm lg:max-xl:px-2.5" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="media">
 
 
 
@@ -315,7 +315,7 @@
 
           <span class="ms-2 sm:ms-2.5">المواد</span>
         </button>
-        <button type="button" id="global-search-tab-playlists" role="tab" aria-controls="global-search-panel-playlists" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="playlists">
+        <button type="button" id="global-search-tab-playlists" role="tab" aria-controls="global-search-panel-playlists" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm lg:max-xl:px-2.5" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="playlists">
 
 
 
@@ -332,7 +332,7 @@
 
           <span class="ms-2 sm:ms-2.5">قوائم التشغيل</span>
         </button>
-        <button type="button" id="global-search-tab-speakers" role="tab" aria-controls="global-search-panel-speakers" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="speakers">
+        <button type="button" id="global-search-tab-speakers" role="tab" aria-controls="global-search-panel-speakers" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm lg:max-xl:px-2.5" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="speakers">
 
 
 
@@ -348,7 +348,7 @@
 
           <span class="ms-2 sm:ms-2.5">المتحدثون</span>
         </button>
-        <button type="button" id="global-search-tab-channels" role="tab" aria-controls="global-search-panel-channels" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="channels">
+        <button type="button" id="global-search-tab-channels" role="tab" aria-controls="global-search-panel-channels" aria-selected="false" tabindex="-1" class="global-search-tab relative flex shrink-0 cursor-pointer items-center rounded-xl border px-3 py-2 font-body text-xs font-medium whitespace-nowrap transition-colors duration-150 sm:px-4 sm:py-2.5 sm:text-sm lg:max-xl:px-2.5" data-action="click-&gt;global-search#selectTab" data-global-search-target="tab" data-tab="channels">
 
 
 
