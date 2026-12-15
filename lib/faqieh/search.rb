@@ -1,7 +1,9 @@
 module Faqieh
   class Search
     TABS = %w[transcript media playlists speakers channels].freeze
-    TRANSCRIPTS = "search JOIN passages p ON p.id=search.rowid JOIN media m ON m.id=p.media_id".freeze
+    # The marker stays internal. Only escaped text from the original passage
+    # is ever inserted into the HTML.
+    MARK = SecureRandom.hex(16).freeze
     ORDER = {
       "newest" => "json_extract(m.metadata,'$.published_at') DESC NULLS LAST",
       "oldest" => "json_extract(m.metadata,'$.published_at') ASC NULLS LAST",
@@ -23,6 +25,18 @@ module Faqieh
       @params = params
       @tab = TABS.include?(params["tab"]) ? params["tab"] : "transcript"
       @words = Library.normalize(query.to_s[0, 160]).scan(/[[:alnum:]]+/).first(12)
+    end
+
+    def in_transcript(id, language)
+      return unless transcript_table == "arabic_search"
+      @library.run(<<~SQL, id, language, expression("arabic_search"))
+        SELECT p.*,#{highlights("arabic_search")} FROM arabic_search JOIN passages p ON p.id=arabic_search.rowid
+        WHERE p.media_id=?1 AND p.language=?2 AND arabic_search MATCH ?3
+          AND arabic_search.rowid BETWEEN
+            (SELECT min(id) FROM passages WHERE media_id=?1 AND language=?2) AND
+            (SELECT max(id) FROM passages WHERE media_id=?1 AND language=?2)
+        ORDER BY p.start,p.id
+      SQL
     end
 
     def selected(key)
@@ -79,6 +93,27 @@ module Faqieh
 
     private
 
+    def transcript_table
+      # Keep English word boundaries and use the tokenizer for Arabic and digit folding.
+      return "search" unless @words.any? { it.match?(/[\p{Arabic}0-9]/) }
+      return "search" if params["_standard"] == "1"
+      @library.arabic_index? ? "arabic_search" : "search"
+    end
+
+    def highlights(table) = "highlight(#{table},0,'#{MARK}','#{MARK}') AS marked"
+
+    def expression(table)
+      words = @words
+      if table == "arabic_search" && words.size > 1
+        # An AND operand with zero tokens suppresses every other term.
+        # Keep the original words so FTS5 stems each exactly once.
+        words = @library.run(<<~SQL, JSON.generate(words)).map { it["value"] }
+          SELECT value FROM json_each(?) WHERE sqlite_tokenizer_ar_analyze_json(value)<>'[]'
+        SQL
+      end
+      words.empty? ? '""' : words.map { |word| %("#{word}") }.join(" AND ")
+    end
+
     def conditions(omit)
       clauses = ["m.saved_at IS NOT NULL"]
       args = []
@@ -111,14 +146,15 @@ module Faqieh
       case tab
       when "transcript"
         return ["SELECT m.id FROM media m WHERE #{clauses.join(' AND ')}", args] if @words.empty?
-        select = "p.*,m.title,m.excluded,m.metadata"
-        from = TRANSCRIPTS
+        table = transcript_table
+        select = "p.*,m.title,m.excluded,m.metadata,#{highlights(table)}"
+        from = "#{table} JOIN passages p ON p.id=#{table}.rowid JOIN media m ON m.id=p.media_id"
         if params["through"]
           clauses << "p.id<=?"
           args << params["through"].to_i
         end
-        clauses << "search MATCH ?"
-        args << @words.map { |word| %("#{word}") }.join(" AND ")
+        clauses << "#{table} MATCH ?"
+        args << expression(table)
         # BM25 changes as the index grows. A partial list needs stable pages until Refresh.
         sort = sort ? "#{sort},m.id,p.start,p.id" : params["through"] ? "p.id" : "rank,p.id"
       when "media"

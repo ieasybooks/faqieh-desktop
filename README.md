@@ -6,7 +6,7 @@ The window opens at 1280 × 800. You can resize it down to a content area of 102
 
 ## Run locally
 
-Install Git, Ruby, Bundler and [Spinel](https://github.com/matz/spinel/tree/a93fdcb7cf574757f514d56adebaddfe9810648e). Set `SPINEL` to its executable. Linux builds need GTK 3 and WebKitGTK 4.1 headers. The versions used for testing are Ruby 4.0.10 and Bundler 4.0.20.
+Install Git, Ruby, Bundler, a C compiler, curl, tar and [Spinel](https://github.com/matz/spinel/tree/a93fdcb7cf574757f514d56adebaddfe9810648e). Set `SPINEL` to its executable. Linux builds need GTK 3 and WebKitGTK 4.1 headers. The versions used for testing are Ruby 4.0.10 and Bundler 4.0.20.
 
 ```sh
 bundle install
@@ -16,7 +16,13 @@ bundle exec ruby bin/dev
 
 Development uses upstream Werb `main`. The lockfile pins the tested revision.
 
-The [offline Arabic search trial](docs/arabic-search.md) compares the current search with a query-only experiment on a read-only library. The experiment runs in the development tools and is excluded from installers.
+## Offline transcript search
+
+Tests, development and packaging compile [sqlite-tokenizer-ar 0.1.16](https://github.com/yshalsager/sqlite-tokenizer-ar/tree/5061544cc29b1cc6aaade15239ca56b123bf433a) from a checksum-verified source download cached under `build/`. The installed app uses the bundled extension offline. The upstream defaults apply to normalized transcript text. For example, «علم» finds «العلم». Common words such as «في» are dropped and different words such as «قرآن» and «قرون» can share a stem. Highlights show the matching words in the original text.
+
+A writable library builds the Arabic index in batches from saved passages. The standard index remains available while that runs and on older builds. Changes made without the extension cause a rebuild on the next writable open with it. A read-only library uses whichever complete index is available. Both indexes are derived from the saved transcripts. Media titles and other catalog tabs keep their existing search.
+
+The [offline comparison tools](docs/arabic-search.md) measure both indexes on the same library and are excluded from installers.
 
 ## Build a package
 

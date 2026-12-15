@@ -1,6 +1,6 @@
 # Offline Arabic search trial
 
-Run from the desktop checkout with Ruby and Bundler. The comparison reads a closed copy of a fully indexed library. Only the folder containing `library.sqlite3` is needed. The command uses no account profile, network service, native tokenizer or secondary index.
+Run from the desktop checkout with Ruby and Bundler. The comparison reads a closed copy of a fully indexed library. Only the folder containing `library.sqlite3` is needed. Let Desktop finish building the Arabic index before making the copy. The tool builds the pinned extension and checks that both indexes are ready.
 
 ## Compare
 
@@ -9,7 +9,7 @@ Prepare a UTF-8 JSON array of evaluation queries. Each query needs a `sensitive`
 ```json
 [
   {"q": "حفظ قرآن", "sensitive": false},
-  {"q": "لا يجوز", "sensitive": true},
+  {"q": "أصول فقه", "sensitive": true},
   {"q": "طلب علم", "sensitive": false, "params": {"duration_min": "120", "speaker_ids[]": "2,3"}}
 ]
 ```
@@ -21,9 +21,9 @@ bundle exec ruby bin/search-trial compare /path/to/Library /path/to/queries.json
 Use a new output directory outside the checkout. Both files contain transcript text. Use only material cleared for the evaluation.
 
 - Keep `run.json` private. It records the runtime, database and source hashes, filters, ordered results, additions and highlights. Match passages across runs using media ID, language, start time and text hash. The opaque review IDs change on each run.
-- Give assessors only `judgments.json`. The shuffled sheet contains the query, passage, opaque ID and a blank relevance field. The pool combines the top 20 from each method with up to 20 additional hits per query. Assessors should judge the passage in context and flag ambiguous cases for adjudication. Resolve disagreements before scoring. Change only `relevant` to JSON `true` or `false`.
+- Give assessors only `judgments.json`. The shuffled sheet contains the query, passage, opaque ID and a blank relevance field. The pool combines the top 20 from each method. An addition means a passage newly visible in the top 20, including one promoted from a lower position. Assessors should judge the passage in context and flag ambiguous cases for adjudication. Resolve disagreements before scoring. Change only `relevant` to JSON `true` or `false`.
 
-**A** uses the desktop's normalized whole-word search. All words must appear in one passage, in any order. **B** tries explicitly listed Arabic forms only when fewer than 20 exact hits survive all filters. It preserves exact matches and favors adjacent exact words. For «لا يجوز» and «لا يصح», only contiguous attached alternatives qualify as new matches. These queries count as sensitive automatically. The trial does not infer a ruling from the words it finds.
+**A** uses the original normalized whole-word index. **B** uses the default Arabic tokenizer. Each requires the indexed words to occur in one timed passage, in any order. The Arabic tokenizer can discard stopwords and match words with the same stem. The results locate text in a transcript. They cannot determine the speaker’s conclusion.
 
 ## Score
 
@@ -31,7 +31,7 @@ Use a new output directory outside the checkout. Both files contain transcript t
 bundle exec ruby bin/search-trial score /path/to/new-run/run.json /path/to/new-run/judgments.json
 ```
 
-The scorer rejects missing, duplicated, changed or unjudged passages. Each query with additions contributes equally to their mean precision. The one-sided 95% lower bound uses the fifth percentile of 10,000 whole-query resamples with seed 13. A perfect sample uses the exact binomial lower bound. Pooled recall at 20 covers sparse queries with a relevant passage. Precision at 10 always divides by ten. First relevant ranks are A/B pairs in input order with `null` for a miss.
+The scorer rejects missing, duplicated, changed or unjudged passages. Each query with additions contributes equally to their mean precision. The one-sided 95% lower bound uses the fifth percentile of 10,000 whole-query resamples with seed 13. A perfect sample uses the exact binomial lower bound. Pooled recall at 20 covers sparse queries with a relevant passage and cannot count relevant passages missed by both methods. Precision at 10 always divides by ten. First relevant ranks are A/B pairs in input order with `null` for a miss.
 
 The numeric checks require 60 or more independent queries with distinct normalized wording, at least 30 with additions, mean added precision of at least 90%, a lower bound of at least 85%, higher pooled recall and zero new sensitive errors. The program can check distinct wording. Assessors must establish independence, sensitivity and relevance. Freeze the rules before judging and reserve fresh media for each new evaluation.
 

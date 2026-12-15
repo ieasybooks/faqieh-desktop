@@ -15,6 +15,7 @@ if ARGV.first == "--inside"
   # Index a timed passage in the disposable profile with the bundled SQLite.
   library = Faqieh::Library.new(profile.library_path)
   begin
+    raise "Arabic FTS5 tokenizer unavailable" unless library.arabic_index?
     library.enqueue({"id"=>1, "title"=>"درس", "duration"=>180, "speakers"=>[], "channels"=>[],
                      "audio"=>{"type"=>"audio/webm", "bytes"=>1}})
     library.complete(1, "sample")
@@ -44,7 +45,7 @@ if ARGV.first == "--inside"
       speakers = state.dig("filters", "selection", "speakers")
       raise "Lost speaker filters" unless speakers.map(&:first) == %w[1 2]
     end
-    query = URI.encode_www_form("q"=>"حفظ القران", "tab"=>"transcript")
+    query = URI.encode_www_form("q"=>"حفظ قرآن", "tab"=>"transcript")
     response = Net::HTTP.get_response(origin + "search/results?#{query}", "Cookie" => cookie)
     result = CGI.unescapeHTML(response.body.force_encoding("UTF-8"))
     raise "Missing FTS5 result" unless response.code == "200" && result.include?("<mark>حِفظ القرآن</mark>")

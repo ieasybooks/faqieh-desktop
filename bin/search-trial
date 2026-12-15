@@ -8,6 +8,8 @@ def read_json(path) = JSON.parse(File.read(path, encoding: "UTF-8"))
 
 case ARGV
 in ["compare", library, input, output]
+  require_relative "../packaging/tokenizer"
+  Tokenizer.build
   queries = read_json(input)
   abort "Expected a nonempty JSON array" unless queries.is_a?(Array) && queries.any?
   report, sheet = SearchTrial::Comparison.run(library, queries)

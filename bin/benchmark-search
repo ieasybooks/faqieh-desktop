@@ -1,10 +1,12 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Exercise Search and the trial on the same disposable SQLite database.
+# Exercise standard and Arabic search on the same disposable SQLite database.
 # This measures query latency only. bin/benchmark covers startup and HTML.
 require "tmpdir"
-require_relative "../test/search_trial/candidate"
+require_relative "../test/search_trial/baseline"
+require_relative "../packaging/tokenizer"
+Tokenizer.build
 
 def elapsed
   start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -61,14 +63,13 @@ def run(library, count, runs)
     "حفظ قرآن (playlist)" => {"playlist_ids[]"=>"1"}
   }
   times = Hash.new { |hash, key| hash[key] = [] }
-  systems = {"A"=>Faqieh::Search, "B"=>SearchTrial::Candidate}
+  systems = {"standard"=>SearchTrial::Baseline, "arabic"=>Faqieh::Search}
   cases.each do |name, params|
     query = name.partition(" (").first
-    search = SearchTrial::Candidate.new(library, query, params)
-    probe = elapsed { search.expanded? }
+    search = Faqieh::Search.new(library, query, params)
     sql, args = search.send(:matching)
     plan = library.run("EXPLAIN QUERY PLAN #{sql} LIMIT 11", *args).map { it["detail"] }
-    puts JSON.generate({name:, expanded: search.expanded?, probe_ms: probe.round(3), plan:})
+    puts JSON.generate({name:, plan:})
     systems.each_value { it.new(library, query, params).results(0, limit: 11) }
   end
 
@@ -104,6 +105,7 @@ Dir.mktmpdir("faqieh-search-") do |dir|
   library.close
   library = Faqieh::Library.new(dir, readonly: true)
   begin
+    raise "Missing Arabic index" unless library.arabic_index?
     rows = library.first("SELECT count(*) AS n FROM passages").fetch("n")
     raise "Missing passages" unless rows == count * 400
     puts JSON.generate({rows:, build_ms: build.round(2), bytes: File.size(File.join(dir, "library.sqlite3"))})

@@ -27,7 +27,14 @@ module Faqieh
     def first(...) = run(...).first
     def get(key) = first("SELECT value FROM settings WHERE key=?", key)&.fetch("value")
     def set(key, value) = run("INSERT OR REPLACE INTO settings VALUES (?, ?)", key, value)
-    def transaction(&block) = @lock.synchronize { @db.transaction(:immediate, &block) }
+    def transaction(&block)
+      @lock.synchronize { @db.transaction(:immediate, &block) }
+    rescue SQLite3::SQLException => error
+      # SQLITE_FULL can roll back the transaction automatically. The gem's
+      # second rollback then hides the error needed by the disk-space pause.
+      raise error.cause if error.cause.is_a?(SQLite3::FullException)
+      raise
+    end
   end
 
   class Profile < Database

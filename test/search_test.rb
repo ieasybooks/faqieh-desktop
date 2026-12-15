@@ -25,11 +25,11 @@ class SearchTest < DesktopTest
     assert_equal "<mark>طلب</mark>، <mark>العلم</mark>", view.highlight("طلب، العلم")
   end
 
-  def test_transcript_highlights_follow_the_exact_index_tokens
+  def test_transcript_highlights_only_terms_kept_by_the_tokenizer
     @library.index(1, "ar", [segment(20, "كيفية البحث في طلب العلم")], "v2")
     view = Faqieh::View.new(@library, @profile, false)
     page = view.render("/search/results", {"q"=>"في العلم", "tab"=>"transcript"})
-    assert_includes page, "كيفية البحث <mark>في</mark> طلب <mark>العلم</mark>"
+    assert_includes page, "كيفية البحث في طلب <mark>العلم</mark>"
   end
 
   def test_filters_sort_tab_and_time

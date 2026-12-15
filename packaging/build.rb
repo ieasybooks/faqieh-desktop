@@ -6,6 +6,7 @@ system(*bundle, "install", exception: true)
 require "bundler/setup"
 require_relative "ui"
 require_relative "shell"
+require_relative "tokenizer"
 UI.verify
 publish = ENV["FAQIEH_PUBLISH"] == "true"
 version = Werb::Config.load.version
@@ -26,6 +27,7 @@ if Gem.win_platform?
   output = File.expand_path("runtime/FaqiehUpdate.exe").tr("/", "\\")
   system(compiler, "/nologo", "/target:winexe", "/out:#{output}", "windows-update.cs", chdir: __dir__, exception: true)
 end
+Tokenizer.build
 Shell.build
 system(*bundle, "exec", "werb", "dist", exception: true)
 system(RbConfig.ruby, "packaging/test_runtime.rb", Werb.platform, exception: true)

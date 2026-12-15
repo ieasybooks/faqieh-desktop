@@ -5,6 +5,7 @@ def elapsed
   Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
 end
 require "tmpdir"
+require_relative "../packaging/tokenizer"
 require_relative "../lib/faqieh/app"
 
 def measure(n)
@@ -21,6 +22,7 @@ if ARGV.first == "launch"
   exit
 end
 
+Tokenizer.build
 count = Integer(ENV.fetch("COUNT", 500_000))
 sample = ARGV.fetch(0)
 raise "Pass a sample WebM file" unless File.size?(sample)

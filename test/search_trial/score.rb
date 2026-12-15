@@ -47,7 +47,6 @@ module SearchTrial
       end
       {
         "verdict"=>verdict, "queries"=>@queries.size, "distinct_queries"=>distinct,
-        "eligible"=>@queries.count { it["eligible"] }, "expanded"=>@queries.count { it["expanded"] },
         "with_additions"=>measured.size, "judged_additions"=>measured.sum { it["added"].size },
         "mean_added_precision"=>mean(precision), "lower_95"=>lower,
         "sensitive_additions"=>sensitive.sum { it["added"].size }, "new_sensitive_errors"=>errors,

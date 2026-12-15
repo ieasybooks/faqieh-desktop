@@ -145,25 +145,25 @@ class FeedTest < DesktopTest
 
   def test_failed_correction_and_reading_during_a_fetch_defer_the_update
     library = @library
-    library.index(1,"ar",[segment(56, "قبل")],"before")
+    library.index(1,"ar",[segment(56, "قديم")],"before")
     failing = true
     opening = true
     define_singleton_method(:segments) do |id, _|
       raise Faqieh::Catalog::Failure if failing
       @feed.reading = id if opening
-      [segment(56, "بعد")]
+      [segment(56, "جديد")]
     end
     @feed.tick(86_401)
-    assert_equal 1, library.search("قبل").size
+    assert_equal 1, library.search("قديم").size
     failing = false
     @feed.request
     @feed.tick(86_402)
-    assert_equal 1, library.search("قبل").size
+    assert_equal 1, library.search("قديم").size
     opening = false
     @feed.reading = nil
     @feed.tick(86_403)
-    assert_empty library.search("قبل")
-    assert_equal 2, library.search("بعد").size
+    assert_empty library.search("قديم")
+    assert_equal 2, library.search("جديد").size
   end
 
   def test_stale_catalog_keeps_other_media_and_marks_explicit_exclusions

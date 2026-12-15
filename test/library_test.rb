@@ -21,9 +21,9 @@ class LibraryTest < DesktopTest
 
   def test_replacing_a_transcript_removes_old_matches_and_keeps_original_spelling
     save
-    @library.index(268454, "ar", [segment(0, "قبل")], "1")
-    @library.index(268454, "ar", [segment(5, "بَعْدَ")], "2")
-    assert_empty @library.search("قبل")
-    assert_equal "بَعْدَ", @library.search("بعد").first["body"]
+    @library.index(268454, "ar", [segment(0, "قديم")], "1")
+    @library.index(268454, "ar", [segment(5, "جَدِيد")], "2")
+    assert_empty @library.search("قديم")
+    assert_equal "جَدِيد", @library.search("جديد").first["body"]
   end
 end

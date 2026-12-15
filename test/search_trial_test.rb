@@ -6,7 +6,7 @@ class SearchTrialTest < DesktopTest
   def setup
     super
     save(media(1))
-    @library.index(1, "ar", [segment(10, "علم"), segment(20, "العلم"), segment(30, "ولا يجوز")], "1")
+    @library.index(1, "ar", [segment(10, "علم"), segment(20, "العلم"), segment(30, "الكتاب")], "1")
   end
 
   def compare(*queries)
@@ -22,7 +22,7 @@ class SearchTrialTest < DesktopTest
     assert_equal before, report["library_sha256"]
     assert_equal before, Digest::SHA256.file(file).hexdigest
     assert report["source_sha256"].key?("lib/faqieh/search.rb")
-    assert report["source_sha256"].key?("test/search_trial/forms.rb")
+    assert report["source_sha256"].key?("lib/faqieh/arabic_index.sql")
     query = report["queries"].first
     assert_equal "60", query.dig("params", "duration_min")
     assert_equal query["a"] + query["added"], query["b"]
@@ -38,19 +38,19 @@ class SearchTrialTest < DesktopTest
     assert_equal 20, query.dig("passages", query["added"].first, "start")
   end
 
-  def test_pool_includes_additions_beyond_top_twenty_but_no_uninspected_tail
+  def test_pool_contains_the_two_top_twenty_lists
     segments = Array.new(15) { segment(it, "علم") } + Array.new(25) { segment(it + 15, "العلم") }
     @library.index(1, "ar", segments, "2")
     report, sheet = compare({"q"=>"علم", "sensitive"=>false})
     query = report["queries"].first
-    assert_equal [15, 20, 20, 35], [query["a"].size, query["b"].size, query["added"].size, sheet.size]
+    assert_equal [15, 20, 5, 20], [query["a"].size, query["b"].size, query["added"].size, sheet.size]
     sheet.each { it["relevant"] = true }
     result = score(report, sheet)
     assert_equal "inconclusive", result["verdict"]
     assert_equal 1.0, result["mean_added_precision"]
     assert_in_delta 0.05, result["lower_95"]
-    assert_in_delta 15.0 / 35, result["sparse_recall_at_20"]["a"]
-    assert_in_delta 20.0 / 35, result["sparse_recall_at_20"]["b"]
+    assert_in_delta 15.0 / 20, result["sparse_recall_at_20"]["a"]
+    assert_in_delta 1.0, result["sparse_recall_at_20"]["b"]
   end
 
   def test_invalid_queries_and_partial_snapshots_are_rejected
@@ -74,7 +74,7 @@ class SearchTrialTest < DesktopTest
   end
 
   def test_sensitive_errors_fail_even_when_aggregate_would_be_inconclusive
-    report, sheet = compare({"q"=>"لا يجوز", "sensitive"=>false}, {"q"=>"القرية", "sensitive"=>false})
+    report, sheet = compare({"q"=>"كتاب", "sensitive"=>true}, {"q"=>"القرية", "sensitive"=>false})
     assert report["queries"].first["sensitive"]
     sheet.each { it["relevant"] = false }
     result = score(report, sheet)

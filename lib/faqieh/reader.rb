@@ -52,13 +52,21 @@ module Faqieh
     end
 
     def segments(id, language, query)
-      rows = @library.run("SELECT * FROM passages WHERE media_id=? AND language=? ORDER BY start", id, language)
-      terms = Library.normalize(query).scan(/[[:alnum:]]+/)
+      hits = Search.new(@library, query, {}).in_transcript(id, language) unless query.empty?
+      rows = hits || @library.run("SELECT * FROM passages WHERE media_id=? AND language=? ORDER BY start", id, language)
+      terms = hits ? [] : Library.normalize(query).scan(/[[:alnum:]]+/)
       parts = rows.filter_map do |row|
         body = row.fetch("body")
         next unless terms.all? { row.fetch("terms").include?(it) }
+        text = if hits
+          highlight_passage(row)
+        elsif terms.empty?
+          h(body)
+        else
+          highlight(body, terms)
+        end
         component(:segment, segment: row["id"], start: row["start"], finish: row["finish"], time: time(row["start"]),
-          html: {body: terms.empty? ? h(body) : highlight(body, terms)})
+          html: {body: text})
       end
       return component(:empty_collection, message: t(:none)) if parts.empty?
       %(<div class="flex flex-col">#{parts.join}</div>)

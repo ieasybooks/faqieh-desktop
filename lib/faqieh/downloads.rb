@@ -37,7 +37,7 @@ module Faqieh
             @guard.synchronize { @space.persist if held? && !@stopping }
             next
           end
-          next if library.rebuild_batch
+          next if library.rebuild_batch || library.backfill_arabic_index
           if ready? && !@covers.empty?
             library.artwork("playlist", @covers.pop, @catalog)
             next

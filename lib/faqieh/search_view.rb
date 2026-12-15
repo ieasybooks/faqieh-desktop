@@ -30,6 +30,9 @@ module Faqieh
       if progress && progress[:done] < progress[:total]
         @params["through"] = @library.first("SELECT max(id) AS last FROM passages")["last"].to_i
       end
+      # A background upgrade can finish before the next lazy page is fetched.
+      # Keep that list on the index that produced page one until the next search.
+      @params["_standard"] = "1" if tab == "transcript" && @page == 1 && !@library.arabic_index?
       rows = search.results((@page - 1) * PAGE_SIZE, limit: PAGE_SIZE + 1)
       page_rows = rows.take(PAGE_SIZE)
       @series = @library.primary_playlists(page_rows.map { it["media_id"] || it["id"] }) if %w[media transcript].include?(tab)
@@ -90,8 +93,9 @@ module Faqieh
         list = @series[id]
         meta = list ? component(:search_series, playlist: list["title"], href: group_link(list, "playlists")) : ""
         meta += author_meta(data)
+        body = tab == "transcript" ? highlight_passage(row) : highlight(title, tab:)
         component(kind, key:, title:, href: media_link(row, **query), time: time(row["start"] || data["duration"]),
-          html: {body: highlight(row["body"] || title, tab:), cover: image(id, data["image"]), meta:})
+          html: {body:, cover: image(id, data["image"]), meta:})
       else
         label = "#{number(row["saved"])} #{t(:device)}"
         cover = group_cover(row, tab, compact: true)

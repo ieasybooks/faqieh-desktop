@@ -2,11 +2,13 @@ require_relative "database"
 require_relative "collections"
 require_relative "recovery"
 require_relative "search"
+require_relative "arabic_index"
 
 module Faqieh
   class Library < Database
     include Collections
     include Recovery
+    include ArabicIndex
     TYPES = { "audio/webm" => "webm", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
               "audio/ogg" => "ogg", "audio/wav" => "wav", "audio/x-wav" => "wav", "audio/flac" => "flac" }.freeze
 
@@ -22,6 +24,7 @@ module Faqieh
           set("titles", "1")
         end
       end
+      prepare_arabic_index
       @file = File.join(directory, "library.sqlite3") if directory
       @identity = File.stat(@file) if @file
       protect_catalog if directory && !readonly

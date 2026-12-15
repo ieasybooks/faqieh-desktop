@@ -127,12 +127,39 @@ module Faqieh
       @library.picture("media", media["id"], author["image"])
     end
 
+    # FTS5 reports spans in normalized terms. Map them to the original
+    # graphemes so the reader sees the recorded spelling and diacritics.
+    def highlight_passage(row)
+      body = row.fetch("body")
+      pieces = row.fetch("marked").split(Search::MARK, -1)
+      return h(body) unless pieces.join == row.fetch("terms")
+      pieces = original_spans(body, pieces) if body != row["terms"]
+      pieces.map.with_index { |text, i| i.odd? ? "<mark>#{h(text)}</mark>" : h(text) }.join.gsub(%r{</mark>([[:space:]]+)<mark>}, '\1')
+    end
+
+    # A single ligature can expand to several normalized words. Highlight
+    # the whole grapheme if any of those characters matched.
+    def original_spans(body, pieces)
+      mask = pieces.map.with_index { |text, i| (i.odd? ? "1" : "0") * text.length }.join
+      offset = 0
+      spans = [+""]
+      body.each_grapheme_cluster do |cluster|
+        width = Library.normalize(cluster).length
+        if width.positive?
+          matched = mask.byteslice(offset, width).include?("1")
+          spans << +"" if matched != spans.size.even?
+          offset += width
+        end
+        spans.last << cluster
+      end
+      spans
+    end
+
     def highlight(text, words = Library.normalize(@query).scan(/[[:alnum:]]+/), tab: nil)
       text.scan(/[\p{L}\p{M}\p{N}ـ]+|[^\p{L}\p{M}\p{N}ـ]+/).map do |part|
         escaped = h(part)
         word = Library.normalize(part)
         matched = case tab
-        when "transcript" then words.include?(word)
         when "media" then word.start_with?(*words)
         else words.any? { word.include?(it) }
         end

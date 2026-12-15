@@ -1,6 +1,9 @@
 require "minitest/autorun"
 require "tmpdir"
+require_relative "../packaging/tokenizer"
 require_relative "../lib/faqieh/app"
+
+Tokenizer.build
 
 class DesktopTest < Minitest::Test
   def setup
