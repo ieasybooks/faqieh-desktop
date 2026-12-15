@@ -43,6 +43,16 @@ class WindowTest < DesktopTest
     assert_equal get(path, headers).body, live.body
   end
 
+  def test_offline_pagination_keeps_live_search_ready_to_continue
+    id = "global-search-panel-transcript-page-2"
+    headers = {"Cookie" => @cookie, "Accept" => "text/html", "Turbo-Frame" => id}
+    response = Net::HTTP.get_response(URI("#{@origin}/en/search?q=Saved&page=2"), headers)
+    assert_equal "200", response.code
+    assert_includes response.body, %(<turbo-frame id="#{id}">)
+    assert_includes response.body, "data-deferred-page"
+    refute_includes response.body, "data-search-result-kind"
+  end
+
   def test_only_explicit_recent_queries_from_the_current_account_are_remembered
     headers = {"Cookie" => @cookie, "Origin" => @origin}
     recent = -> { CGI.unescapeHTML(get("downloads", headers).body[/data-recent-searches="([^"]*)"/, 1]) }
@@ -54,8 +64,10 @@ class WindowTest < DesktopTest
     post.call(0, "one")
     post.call(99, "stale")
     assert_equal '["one"]', recent.call
+    assert_equal ["one"], JSON.parse(get("state", headers).body).fetch("recent")
     Net::HTTP.post(URI("#{@origin}/_desktop/signout"), "{}", headers)
     assert_equal "[]", recent.call
+    assert_empty JSON.parse(get("state", headers).body).fetch("recent")
   end
 
   def test_slow_catalog_requests_do_not_block_status_or_saved_audio

@@ -117,11 +117,16 @@ module Faqieh
       @library.picture("media", media["id"], author["image"])
     end
 
-    def highlight(text, words = Library.normalize(@query).scan(/[[:alnum:]]+/))
+    def highlight(text, words = Library.normalize(@query).scan(/[[:alnum:]]+/), tab: nil)
       text.scan(/[\p{L}\p{M}\p{N}ـ]+|[^\p{L}\p{M}\p{N}ـ]+/).map do |part|
         escaped = h(part)
         word = Library.normalize(part)
-        words.any? { word.include?(it) } ? "<mark>#{escaped}</mark>" : escaped
+        matched = case tab
+        when "transcript" then words.include?(word)
+        when "media" then word.start_with?(*words)
+        else words.any? { word.include?(it) }
+        end
+        matched ? "<mark>#{escaped}</mark>" : escaped
       end.join.gsub(%r{</mark>([[:space:]]+)<mark>}, '\1')
     end
 

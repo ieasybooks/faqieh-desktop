@@ -1,6 +1,5 @@
 (() => {
   if (window.faqiehDesktop || window.top !== window) return;
-  window.faqiehDesktop = true;
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
@@ -12,6 +11,50 @@
   const local = () => document.body.hasAttribute('data-local');
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
+
+  // A live page can switch to the library without a navigation. Keep that
+  // scope through reconnect until the reader explicitly opens full search.
+  let recent = document.body.dataset.recentSearches || '[]';
+  let savingRecent = 0;
+  const searchStorage = {
+    getItem: () => recent,
+    setItem(_, value) {
+      recent = value;
+      const accountVersion = state?.accountVersion ?? document.body.dataset.accountVersion;
+      savingRecent++;
+      revision++;
+      send('recent', {queries: JSON.parse(value), accountVersion}).catch(warn).finally(() => savingRecent--);
+    },
+    removeItem() { this.setItem(null, '[]'); }
+  };
+  const savedSearch = () => $('[data-global-search-url-value^="/_desktop/"]');
+  window.faqiehDesktop = {
+    get searchStorage() {
+      if (local() || state?.online === false || savedSearch()) return searchStorage;
+    }
+  };
+
+  function searchDownloads(workspace) {
+    if (!workspace || local() || workspace.dataset.globalSearchUrlValue.startsWith(root)) return;
+    workspace.dataset.globalSearchUrlValue = root + 'search/results?from_live=1';
+    for (const section of workspace.querySelectorAll('[data-filter-section-url-value]')) {
+      section.dataset.filterSectionUrlValue = root + 'search/filters/' + section.dataset.filter;
+      section.dispatchEvent(new CustomEvent('search-filters:stale'));
+    }
+    const expand = $('.global-search-expand', workspace);
+    if (expand) {
+      expand.href = root + 'search';
+      expand.dataset.turbo = 'false';
+      expand.dataset.action = 'global-search#prepareLink';
+    }
+  }
+
+  document.addEventListener('input', event => {
+    if (state?.online === false) searchDownloads(event.target.closest('[data-global-search-url-value]'));
+  }, true);
+  document.addEventListener('turbo:frame-load', event => {
+    if ($('[data-saved-results]', event.target)) searchDownloads(event.target.closest('[data-global-search-url-value]'));
+  });
 
   function toast(message) {
     if (window.toast) return window.toast(message);
@@ -29,7 +72,7 @@
 
   async function send(action, data = {}, headers = {}) {
     const response = await fetch(root + action, {
-      method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
+      method: 'POST', keepalive: action === 'recent', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
     const body = await response.json();
     if (!response.ok) throw Object.assign(new Error(body.error), body);
@@ -115,6 +158,12 @@
   }
 
   function draw(next) {
+    const switchedAccount = state && state.accountVersion !== next.accountVersion;
+    if (!local() && savedSearch() && switchedAccount) {
+      window.Turbo?.cache.clear();
+      location.replace(root + 'search');
+      return;
+    }
     if (local() && document.body.dataset.accountVersion !== String(next.accountVersion)) {
       delete document.body.dataset.accountVersion;
       history.replaceState(null, '');
@@ -152,7 +201,14 @@
         else location.reload();
       }
     }
+    const historyChanged = state && (next.online !== state.online || switchedAccount);
+    if (!savingRecent || next.accountVersion !== state?.accountVersion) recent = JSON.stringify(next.recent);
     state = next;
+    if (historyChanged) {
+      for (const workspace of all('[data-global-search-url-value]')) {
+        workspace.dispatchEvent(new CustomEvent('recent-searches:cleared'));
+      }
+    }
     monitorPlayer?.(next);
     account?.(next);
     privacy?.(next);
@@ -335,6 +391,9 @@
     const button = event.target.closest('button,a');
     if (!button) return;
     const data = button.dataset;
+    if (state?.online === false && button.matches('.global-search-tab, .global-search-expand')) {
+      searchDownloads(button.closest('[data-global-search-url-value]'));
+    }
     if (button.matches('[data-update-check],[data-install-update]')) {
       button.disabled = true;
       try {
@@ -457,6 +516,13 @@
 
   async function searchScope(next) {
     if (local()) return;
+    if (next.online && !savedSearch()) {
+      for (const marker of all('[data-deferred-page]')) {
+        const frame = marker.closest('turbo-frame');
+        marker.remove();
+        frame.reload();
+      }
+    }
     const panels = all('[data-search-response-url]').filter(panel => panel.getClientRects().length);
     let offer = $('[data-search-saved]');
     const saved = panels[0]?.parentElement.querySelector('[data-saved-results]');
@@ -476,6 +542,7 @@
     const params = new URL(panels[0].dataset.searchResponseUrl, location.href).searchParams;
     params.delete('_search_request');
     params.delete('page');
+    params.delete('from_live');
     if (saved) {
       params.set('from_downloads','1');
       offer.textContent = text('البحث في فقيه','Search all of Faqieh');

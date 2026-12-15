@@ -250,7 +250,7 @@ module Faqieh
       @site.clear
       @login.cancel
       @bootstrap.synchronize { @prepared = nil }
-      @recent.clear
+      @site.with_account { @recent.clear }
     end
 
     def live(req, res)
@@ -368,7 +368,12 @@ module Faqieh
       if req.request_method == "GET"
         if frame == "/search" && req["Turbo-Frame"]
           # Never append saved matches to the middle of a full catalog list.
-          return res.status = 204 if req.query["page"]
+          if req.query["page"]
+            res["Content-Type"] = "text/html; charset=utf-8"
+            id = CGI.escapeHTML(utf8(req["Turbo-Frame"]))
+            res.body = %(<turbo-frame id="#{id}"><span data-deferred-page hidden></span></turbo-frame>)
+            return
+          end
           frame = "/search/results"
         end
         return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
@@ -394,8 +399,9 @@ module Faqieh
     end
 
     def state
+      recent, version = @site.with_account { [@recent.dup, it] }
       {online: @profile.offline? || unavailable? ? false : @online, incompatible: @home == :incompatible,
-       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.account_version, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
+       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: version, recent:, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
        issue: @storage.issue, generation: @storage.generation, readonly: @storage.read_only?, moving: @storage.moving, indexing: library.rebuild_progress,
        update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
        spaceHeld: downloads.held?, approval: online? && @cost.approval, prompt: @cost.prompt?}

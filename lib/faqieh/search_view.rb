@@ -49,10 +49,10 @@ module Faqieh
 
     def search_status(progress, export)
       status = if progress && progress[:done] < progress[:total]
-        %(<div data-indexed="#{progress[:done]}"><span role="status">#{t(:incomplete)} · <bdi data-progress></bdi></span> <button type="button" data-refresh-results data-action="global-search#refreshResults" hidden>#{t(:refresh)}</button></div>)
+        %(<div data-indexed="#{progress[:done]}"><span role="status">#{t(:incomplete)} · <bdi data-progress></bdi></span> <button type="button" data-refresh-results data-action="global-search#retry" hidden>#{t(:refresh)}</button></div>)
       end
       button = %(<button type="button" data-search-export aria-disabled="true" title="#{t(:requires)}">#{icon("download")} #{component(:search_export)}</button>) if export
-      origin = %(<span data-saved-results>#{t(:downloads)}</span>) if @request_url&.match?(%r{\A/(ar|en)/search})
+      origin = %(<span data-saved-results>#{t(:downloads)}</span>) if @params["from_live"] == "1" || @request_url&.match?(%r{\A/(ar|en)/search})
       %(<div data-search-tools>#{origin}#{status}#{button}</div>) if origin || status || button
     end
 
@@ -91,7 +91,7 @@ module Faqieh
         meta = list ? component(:search_series, playlist: list["title"], href: group_link(list, "playlists")) : ""
         meta += author_meta(data)
         component(kind, key:, title:, href: media_link(row, **query), time: time(row["start"] || data["duration"]),
-          html: {body: highlight(row["body"] || title), cover: image(id, data["image"]), meta:})
+          html: {body: highlight(row["body"] || title, tab:), cover: image(id, data["image"]), meta:})
       else
         label = "#{number(row["saved"])} #{t(:device)}"
         cover = group_cover(row, tab)
