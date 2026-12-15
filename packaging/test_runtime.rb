@@ -49,7 +49,8 @@ end
 abort "Could not locate the Werb app" unless config
 root = File.dirname(config)
 settings = File.readlines(config, chomp: true).map { it.split("=", 2) }.to_h
-Dir.mktmpdir do |data|
+Dir.mktmpdir do |tmp|
+  data = File.join(tmp, "مكتبة فقيه")
   variables = {"root" => root, "app" => "#{root}/app", "data" => data, "secret" => "disposable"}
   env = settings.fetch("unset").split("|").to_h { [it, nil] }
   env["WERB_DATA"] = data

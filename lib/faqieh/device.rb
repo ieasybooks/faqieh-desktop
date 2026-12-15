@@ -5,19 +5,19 @@ module Faqieh
     SpaceUnavailable = Class.new(StandardError)
 
     if Gem.win_platform?
-      require "fiddle/import"
+      require "ffi"
 
       module Windows
-        extend Fiddle::Importer
-        dlload "kernel32.dll"
-        extern "int GetDiskFreeSpaceExW(void*, void*, void*, void*)"
+        extend FFI::Library
+        ffi_lib "kernel32.dll"
+        attach_function :GetDiskFreeSpaceExW, [:buffer_in, :pointer, :pointer, :pointer], :int
 
         def self.free_bytes(directory)
           # UNC shares require a trailing backslash.
           path = (File.join(directory, "").tr("/", "\\") + "\0").encode("UTF-16LE")
-          available = "\0".b * 8
+          available = FFI::MemoryPointer.new(:uint64)
           raise SpaceUnavailable if GetDiskFreeSpaceExW(path, available, nil, nil).zero?
-          available.unpack1("Q<")
+          available.read_uint64
         end
       end
     end

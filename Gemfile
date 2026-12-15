@@ -2,7 +2,7 @@ source "https://rubygems.org"
 
 gem "base64"
 gem "erb"
-gem "fiddle", platforms: :windows
+gem "ffi", "~> 1.17", platforms: :windows
 gem "http-cookie", "~> 1.0"
 gem "json"
 gem "net-http"
