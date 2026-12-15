@@ -64,6 +64,21 @@ class WindowTest < DesktopTest
     calls&.each(&:join)
   end
 
+  def test_failed_space_check_leaves_the_window_online
+    @profile.set("offline", "0")
+    @app.probe
+    row = media(45)
+    @catalog.define_singleton_method(:manifest) { |*| row }
+    missing = File.join(@dir, "missing")
+    @app.downloads.define_singleton_method(:check_space) { |_| Faqieh::Device.free_bytes(missing) }
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    response = Net::HTTP.post(URI("#{@origin}/_desktop/download"), '{"id":45}', headers)
+    assert_equal "409", response.code
+    assert_equal "library", JSON.parse(response.body)["error"]
+    assert JSON.parse(get("state", headers).body)["online"]
+    refute @app.library.item(45)
+  end
+
   def test_streaming_media_with_no_hosted_audio_is_unavailable
     @catalog.define_singleton_method(:manifest) { |*| {"audio" => nil} }
     @profile.set("offline", "0")

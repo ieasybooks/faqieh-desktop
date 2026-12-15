@@ -6,6 +6,7 @@ if ARGV.first == "--inside"
   require File.expand_path("lib/faqieh/app")
   profile = Faqieh::Profile.new(ENV.fetch("WERB_DATA"))
   profile.set("offline", "1")
+  raise "Cannot read library space" unless Faqieh::Device.free_bytes(profile.directory).positive?
   server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [])
   catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { profile.offline? })
   app = Faqieh::App.new(server, profile, catalog:)

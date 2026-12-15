@@ -167,7 +167,7 @@ module Faqieh
     rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
       @storage.damaged
       json(res, {error: "damaged"}, 409)
-    rescue SQLite3::Exception, Errno::ENOENT, Errno::EACCES, Errno::EROFS => e
+    rescue Device::SpaceUnavailable, SQLite3::Exception, Errno::ENOENT, Errno::EACCES, Errno::EROFS => e
       warn "Storage: #{e.class}"
       json(res, {error: "library"}, 409)
     rescue Downloads::NoSpace => e

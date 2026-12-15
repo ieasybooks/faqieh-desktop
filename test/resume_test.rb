@@ -95,6 +95,47 @@ class ResumeTest < DesktopTest
     assert_equal 2, queue.next_job["id"]
   end
 
+  def test_unavailable_volume_does_not_discard_the_partial_or_kill_the_transfer_worker
+    @source.reply = Response.new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "defgh")
+    device = Object.new
+    device.define_singleton_method(:free_bytes) { |_| raise Faqieh::Device::SpaceUnavailable }
+    queue = Faqieh::Downloads.new(@library, @source, active: -> { true }, device:)
+    queue.transfer(queue.next_job)
+    assert_equal "abc", File.read(@library.partial(1))
+    assert_nil queue.next_job
+    assert_equal 1, queue.next_job(Time.now.to_f + 5)["id"]
+  end
+
+  def test_indexing_can_resume_after_a_failed_pause_with_no_downloads_to_control
+    @queue.control("cancel", 1)
+    assert_empty @library.queue
+    full = true
+    blocked, indexed = Queue.new, Queue.new
+    @library.define_singleton_method(:rebuild_batch) do
+      raise Errno::ENOSPC if full
+      indexed << true
+      false
+    end
+    @library.define_singleton_method(:transaction) do |&block|
+      if full
+        blocked << true
+        raise SQLite3::FullException
+      end
+      super(&block)
+    end
+    @queue.start
+    Timeout.timeout(5) do
+      blocked.pop
+      assert @queue.held?
+      full = false
+      @queue.wake
+      indexed.pop
+    end
+    refute @queue.held?
+  ensure
+    @queue.stop
+  end
+
   def test_no_automatic_restart_when_sqlite_could_not_record_the_space_pause
     @source.reply = Class.new(Response) { def read_body = raise(Errno::ENOSPC) }
       .new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "")

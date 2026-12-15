@@ -32,8 +32,9 @@ module Faqieh
       @thread = Catalog.worker do
         loop do
           break if @stopping
-          if @space.held?
+          if held?
             wait_for_work
+            @guard.synchronize { @space.persist if held? && !@stopping }
             next
           end
           next if library.rebuild_batch
@@ -185,7 +186,7 @@ module Faqieh
       # A queued row is resumable after process exit, drive loss or an outage.
     rescue *DownloadSpace::FULL
       @guard.synchronize { @space.pause(id) }
-    rescue *Catalog::TRANSPORT, Catalog::Failure, KeyError, ArgumentError, JSON::ParserError => error
+    rescue Device::SpaceUnavailable, *Catalog::TRANSPORT, Catalog::Failure, KeyError, ArgumentError, JSON::ParserError => error
       warn "Download #{id}: #{error.class}"
       return unless ready?
       attempts = row.fetch("attempts") + 1

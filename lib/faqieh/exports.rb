@@ -27,6 +27,7 @@ module Faqieh
         raise ArgumentError unless start >= 0 && finish-start >= 0.1 && finish.round-start.round <= 1800
         name = filename(basename, "-#{stamp(start)}-#{stamp(finish)}.mp3")
         write(name) do |file|
+          file.close
           audio(row, meta) { |source| clip(source, file.path, start, finish) }
         end
       else

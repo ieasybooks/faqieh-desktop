@@ -12,6 +12,7 @@ GEM
     domain_name (0.7.20261117)
     drb (2.3.0)
     erb (6.1.0)
+    fiddle (1.1.9)
     http-cookie (1.1.6)
       domain_name (~> 0.5)
     json (3.3.0)
@@ -49,6 +50,7 @@ PLATFORMS
 DEPENDENCIES
   base64
   erb
+  fiddle
   http-cookie (~> 1.0)
   json
   minitest
@@ -62,6 +64,7 @@ CHECKSUMS
   domain_name (0.7.20261117) sha256=13f6a6cc6190892a75041b606d90bfb358ecbd869c1099fdd57b83b11d79269e
   drb (2.3.0) sha256=f9565086a6f73af41499c3ccc051dc5211a8e085816eaae61802105cb42e6118
   erb (6.1.0) sha256=23b3069b7da84f36519eb4a18f40bb8e79b98efa9afacdaaf19e39eff350037b
+  fiddle (1.1.9) sha256=1caf25cf1d98005b30de44dc6a5f9db7b3bc599e880a30596b9ecdc1376904e2
   http-cookie (1.1.6) sha256=ba4b82be64de61dc281243dac70e3c382c45142f20268ed9276a3670c93feaa9
   json (3.3.0) sha256=94cf56d788d6c3f7728e8e8d8d1a33f6423f8497a65239c0710dd6a3320f4a0a
   minitest (6.1.0) sha256=ff373595aa8888631e8a5463986a76b3845346ae6d7fa46e139c1633d418076e

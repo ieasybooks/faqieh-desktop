@@ -40,8 +40,6 @@ module Faqieh
     end
 
     def consume(bytes, remaining)
-      # Account for our own writes between OS queries, including on Windows
-      # where querying the drive starts a separate process.
       available if Process.clock_gettime(Process::CLOCK_MONOTONIC) - @checked >= 5
       raise Errno::ENOSPC if @free < remaining + HEADROOM
       @free -= bytes
@@ -51,7 +49,11 @@ module Faqieh
       @held = true
       @partial = id
       FileUtils.rm_f(@reserve)
-      File.open(@marker, File::WRONLY | File::CREAT | File::EXCL, 0o600, &:fsync) unless File.exist?(@marker)
+      begin
+        File.open(@marker, File::WRONLY | File::CREAT | File::EXCL, 0o600, &:fsync) unless File.exist?(@marker)
+      rescue *FULL
+        # Indexing may fill the disk before the first transfer creates a reserve.
+      end
       persist
     end
 

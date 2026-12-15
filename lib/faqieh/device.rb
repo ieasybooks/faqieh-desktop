@@ -2,18 +2,37 @@ require "open3"
 
 module Faqieh
   module Device
+    SpaceUnavailable = Class.new(StandardError)
+
+    if Gem.win_platform?
+      require "fiddle/import"
+
+      module Windows
+        extend Fiddle::Importer
+        dlload "kernel32.dll"
+        extern "int GetDiskFreeSpaceExW(void*, void*, void*, void*)"
+
+        def self.free_bytes(directory)
+          # UNC shares require a trailing backslash.
+          path = (File.join(directory, "").tr("/", "\\") + "\0").encode("UTF-16LE")
+          available = "\0".b * 8
+          raise SpaceUnavailable if GetDiskFreeSpaceExW(path, available, nil, nil).zero?
+          available.unpack1("Q<")
+        end
+      end
+    end
+
     module_function
 
     def free_bytes(directory)
-      if Gem.win_platform?
-        output, status = Open3.capture2({"FAQIEH_DIR" => directory}, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-          "(Get-Item -LiteralPath $env:FAQIEH_DIR).PSDrive.Free")
-        return Integer(output) if status.success?
-      else
-        output, status = Open3.capture2({"LC_ALL" => "C"}, "df", "-Pk", directory)
-        return Integer(output.lines.last.split[3]) * 1024 if status.success?
-      end
-      raise IOError, "Could not determine free space"
+      return Windows.free_bytes(directory) if Gem.win_platform?
+
+      output, status = Open3.capture2({"LC_ALL" => "C"}, "df", "-Pk", directory, err: File::NULL)
+      blocks = Integer(output.lines.last.to_s.split[3], exception: false) if status.success?
+      raise SpaceUnavailable unless blocks
+      blocks * 1024
+    rescue SystemCallError, IOError
+      raise SpaceUnavailable
     end
 
     def metered?
