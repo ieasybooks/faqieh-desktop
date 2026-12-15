@@ -12,7 +12,7 @@ module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
     ROOT = "/_desktop"
-    ASSETS = %w[playback.mjs study.js desktop.js account.js privacy.js desktop.css boot.js].freeze
+    ASSETS = %w[playback.mjs study.js desktop.js chrome.js account.js privacy.js desktop.css boot.js].freeze
     FRAME = %r{\A/(?:media/\d+/transcript_segments|playlists/\d+/items)\z}
     SEARCH_FRAME = %r{\A/search/(?:results|filters/(?:speakers|channels|playlists))\z}
     STUDY = %r{\A/(ar|en)/desktop/study/\d+/(?:notes|bookmarks|notebook)\z}
@@ -325,7 +325,7 @@ module Faqieh
         redirect(res, online? ? "/#{@profile.language}/shorts" : "#{ROOT}/downloads")
       when "/home"
         redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
-      when FRAME, SEARCH_FRAME, %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
+      when "/chrome", FRAME, SEARCH_FRAME, %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
         page(req, res, path)
       else
         raise WEBrick::HTTPStatus::NotFound
@@ -395,7 +395,7 @@ module Faqieh
 
     def state
       {online: @profile.offline? || unavailable? ? false : @online, incompatible: @home == :incompatible,
-       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.account_version, manual: @profile.offline?, saved: library.any?, lang: @profile.language,
+       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: @site.account_version, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
        issue: @storage.issue, generation: @storage.generation, readonly: @storage.read_only?, moving: @storage.moving, indexing: library.rebuild_progress,
        update: @updates.state, count: library.queue_count, feed: downloads.feed.status, metered: @cost.metered,
        spaceHeld: downloads.held?, approval: online? && @cost.approval, prompt: @cost.prompt?}
@@ -465,6 +465,10 @@ module Faqieh
       when "/recent"
         queries = Array(data.fetch("queries")).first(6).map { it.to_s.strip[0,160] }.reject(&:empty?).uniq
         @site.with_account { @recent.replace(queries) if data.fetch("accountVersion").to_s == it.to_s }
+      when "/theme"
+        theme = data.fetch("theme")
+        raise ArgumentError unless %w[system dark light].include?(theme)
+        @profile.set("theme", theme)
       when "/language"
         language = data.fetch("language")
         raise ArgumentError unless %w[ar en].include?(language)

@@ -6,6 +6,8 @@
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let state, monitorPlayer, account, privacy, checking = false, switching = false, revision = 0;
   let changingLibrary = false;
+  const chrome = import('/_desktop/chrome.js');
+  const showDialog = async options => (await chrome).showDialog(options);
   const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
   const root = '/_desktop/';
@@ -38,26 +40,10 @@
   const size = bytes => new Intl.NumberFormat(text('ar-EG','en'), {maximumFractionDigits:1}).format(
     bytes / (bytes >= 1e9 ? 1e9 : 1e6)) + (bytes >= 1e9 ? ' GB' : ' MB');
 
-  function ask(message, label) {
-    return new Promise(resolve => {
-      const dialog = document.createElement('dialog');
-      dialog.className = 'desktop-dialog';
-      const description = document.createElement('p');
-      description.textContent = message;
-      dialog.append(description);
-      const form = document.createElement('form');
-      form.method = 'dialog';
-      for (const [key, value] of [['accept',label],['cancel',text('إلغاء','Cancel')]]) {
-        const button = document.createElement('button');
-        button.textContent = value;
-        button.value = key;
-        form.append(button);
-      }
-      dialog.append(form);
-      document.body.append(dialog);
-      dialog.onclose = () => { resolve(dialog.returnValue === 'accept'); dialog.remove(); };
-      dialog.showModal();
-    });
+  async function ask(message, label, options = {}) {
+    const title = text('اتصال محدود','Metered connection');
+    const dialog = await showDialog({title, message, label, ...options});
+    return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'accept'), {once:true}));
   }
 
   async function playlist(id) {
@@ -65,9 +51,9 @@
     while (!offer.accepted) {
       const skipped = offer.skipped ? text('بلا صوتيات فقيه','Without Faqieh audio') + ' · ' + countLabel(offer.skipped) : '';
       const count = text('مواد متبقية','Remaining media') + ' · ' + countLabel(offer.count) + text(' من ',' of ') + countLabel(offer.total);
-      const description = [count, size(offer.bytes), skipped].filter(Boolean).join('\n');
-      if (!offer.count && offer.total === offer.skipped) return toast(description);
-      if (!await ask(description, text('تنزيل قائمة التشغيل','Download playlist'))) return;
+      if (!offer.count && offer.total === offer.skipped) return toast(skipped || count);
+      const title = text('تنزيل قائمة التشغيل','Download playlist');
+      if (!await ask(skipped, text('تنزيل','Download'), {title, size:size(offer.bytes), sizeLabel:count})) return;
       offer = await send('playlist', {id, confirmation:offer.confirmation});
     }
     await refresh();
@@ -77,8 +63,9 @@
     let offer = await send('remove', data);
     while (!offer.accepted) {
       const impact = offer.playlists.length ? text('ستفقد هذه القوائم الوصول إلى المادة دون اتصال','Offline access will be lost in these playlists') : '';
-      const message = [text('إزالة التنزيل','Remove download') + ' · ' + countLabel(offer.count), size(offer.bytes), impact, ...offer.playlists].filter(Boolean).join('\n');
-      if (!await ask(message, text('إزالة التنزيل','Remove download'))) return;
+      const title = text('إزالة التنزيل','Remove download') + ' · ' + countLabel(offer.count);
+      const sizeLabel = text('المساحة المستردة','Space freed');
+      if (!await ask(impact, text('إزالة التنزيل','Remove download'), {title, sizeLabel, size:size(offer.bytes), danger:true, items:offer.playlists})) return;
       offer = await send('remove', {...data, confirmation:offer.confirmation});
     }
     if (local()) location.replace(root + 'downloads');
@@ -94,18 +81,6 @@
     await send('metered', {approval:next.approval, approved});
   }
 
-
-  function navigation() {
-    const header = $('[data-desktop-navigation]');
-    if (!header || $('#connection')) return;
-    const menu = document.createElement('details');
-    menu.id = 'connection';
-    menu.innerHTML = '<summary>' + text('دون اتصال','Offline') + '</summary><div>' +
-      '<p data-outage>' + text('تعذّر الاتصال بفقيه','Can’t connect to Faqieh') + '</p>' +
-      '<label><input type="checkbox" data-manual> ' + text('العمل دون اتصال','Work offline') + '</label>' +
-      '<button data-retry>' + text('إعادة المحاولة','Retry') + '</button></div>';
-    header.append(menu);
-  }
 
   function appUpdate(update, online) {
     const output = $('[data-update-status]');
@@ -190,12 +165,11 @@
       active?.setAttribute("aria-current", "page");
     }
     if (local()) $('[data-source-tab=video]')?.setAttribute('aria-disabled', String(!next.online));
-    navigation();
+    chrome.then(ui => ui.navigation(next)).catch(warn);
     appUpdate(next.update, next.connected);
     document.documentElement.toggleAttribute('data-disconnected', !next.online);
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
-    all('[data-outage]').forEach(el => el.hidden = next.manual);
     const open = $('[data-open-home]');
     if (open) open.hidden = !next.online || next.loadingHome;
     const incompatible = $('[data-incompatible]');
@@ -225,7 +199,8 @@
         $('[data-pending-text]', tile).hidden = card?.transcript_failed !== 2;
         $('[data-failed-text]', tile).hidden = card?.transcript_failed !== 1;
       }
-      button.title = label;
+      button.toggleAttribute('data-downloaded', !!card?.saved_at);
+      button.title = card?.saved_at ? '' : label;
       button.setAttribute('aria-label', label);
       if (button.innerHTML !== content) button.innerHTML = content;
       button.disabled = next.readonly || (!card && !next.online);
@@ -237,7 +212,11 @@
       const card = next.cards[row.dataset.transfer];
       if (card?.saved_at) row.remove();
       else if (card) {
-        $('progress', row).value = card.bytes;
+        const progress = $('progress', row);
+        progress.value = card.bytes;
+        const amount = $('[data-byte-progress]', row);
+        const bytes = size(card.bytes) + ' / ' + size(progress.max);
+        if (amount.textContent !== bytes) amount.textContent = bytes;
         if (card.state === 'failed' || card.state === 'space') {
           const status = $('[data-failure]', row);
           status.hidden = card.state === 'space' && !!row.closest('[data-batch]');
@@ -258,14 +237,15 @@
       }
       if (remaining.some(row => next.cards[row.dataset.transfer]?.state === 'space')) {
         $('[data-batch-space]', list).hidden = false;
-        const resume = $('.actions [data-control]', list);
+        const resume = $('[data-controls] [data-control]', list);
         resume.dataset.control = 'resume';
         resume.textContent = text('استئناف','Resume');
       }
       const failed = remaining.every(row => next.cards[row.dataset.transfer]?.state === 'failed');
       const summary = failed
         ? text('اكتمل تنزيل ' + done + ' من ' + countLabel(total), 'Downloaded ' + done + ' of ' + countLabel(total))
-        : done + ' / ' + countLabel(total);
+        : done + text(' من ', ' of ') + countLabel(total);
+      $('progress', list).value = total - remaining.length;
       const coverage = $('[data-coverage]', list);
       if (coverage.textContent !== summary) coverage.textContent = summary;
     }
@@ -321,6 +301,35 @@
   });
   document.addEventListener('turbo:frame-load', updateSelection);
 
+  async function changeQueue(button) {
+    const queue = $('[data-queue]');
+    if (queue.hasAttribute('aria-busy')) return;
+    const transfer = button.closest('[data-transfer]');
+    const batch = button.closest('[data-batch]')?.dataset.batch;
+    const id = transfer?.dataset.transfer || batch;
+    queue.setAttribute('aria-busy', 'true');
+    try {
+      await send('control', {id, list:!transfer, owner:transfer ? batch : undefined, action:button.dataset.control});
+      const res = await fetch(root + 'queue?rows=1');
+      if (!res.ok) throw new Error();
+      const rows = await res.text();
+      const expanded = all('[data-batch] details[open]').map(el => el.closest('[data-batch]').dataset.batch);
+      revision++;
+      queue.innerHTML = rows;
+      for (const key of expanded) {
+        const group = $('[data-batch="' + key + '"] details', queue);
+        if (group) group.open = true;
+      }
+      const parent = batch ? $('[data-batch="' + batch + '"]', queue) : queue;
+      const row = transfer ? parent?.querySelector(':scope > ' + (batch ? 'details > ' : '') + '[data-transfer="' + id + '"]') : parent;
+      const target = row?.querySelector('[data-control]') || parent?.querySelector('summary') || $('[data-control]',queue) || $('[data-idle]');
+      await refresh();
+      target?.focus({preventScroll:true});
+    } finally {
+      queue.removeAttribute('aria-busy');
+    }
+  }
+
   async function click(event) {
     if (!event.target.closest('#connection')) $('#connection[open]')?.removeAttribute('open');
     const button = event.target.closest('button,a');
@@ -344,7 +353,7 @@
         await send('language', {language:data.language});
         location.reload();
       } else {
-        button.closest('[data-controller=language-selector]').querySelector('button').click();
+        button.closest('[data-controller=language-selector]')?.querySelector('button').click();
       }
     } else if (button.matches('[data-retry]')) {
       await send('retry');
@@ -386,7 +395,7 @@
     } else if (button.matches('[data-desktop-download=playlist]')) {
       event.preventDefault();
       button.disabled = true;
-      try { await playlist(data.id); } finally { button.disabled = false; }
+      try { await playlist(data.id); } finally { button.disabled = false; button.focus({preventScroll:true}); }
     } else if (button.matches('[data-desktop-download=media]')) {
       event.preventDefault();
       const id = data.id, card = state?.cards[id];
@@ -399,13 +408,12 @@
         } else if (card) await send('control', {action:'cancel', id});
         else await send('download', {id});
         await refresh();
-      } finally { button.disabled = false; }
+      } finally {
+        button.disabled = false;
+        if (card?.saved_at) button.focus({preventScroll:true});
+      }
     } else if (button.matches('[data-control]')) {
-      const transfer = button.closest('[data-transfer]');
-      const id = transfer?.dataset.transfer || button.closest('[data-batch]').dataset.batch;
-      const owner = transfer?.closest('[data-batch]')?.dataset.batch;
-      await send('control', {id, list:!transfer, owner, action:data.control});
-      location.reload();
+      await changeQueue(button);
     } else if (local() && button.matches('[data-source-tab=video]')) {
       if (!state?.online) return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
       const url = new URL(location.href);
@@ -508,7 +516,7 @@
     }
   }
 
-  const warn = error => toast(error?.shortfall ? text('المساحة الإضافية المطلوبة ','Additional space needed ') + size(error.shortfall) : text('تعذّر إكمال العملية. أعد المحاولة.','Could not finish. Try again.'));
+  const warn = error => toast(error?.shortfall ? text('المساحة الإضافية المطلوبة ','Additional space needed ') + '\u2066' + size(error.shortfall) + '\u2069' : text('تعذّر إكمال العملية. أعد المحاولة.','Could not finish. Try again.'));
   document.addEventListener('click', event => click(event).catch(warn), true);
   document.addEventListener('change', async event => {
     if (event.target.matches('[data-manual]')) {
@@ -546,6 +554,9 @@
   setInterval(refresh, 1500);
   refresh();
   window.addEventListener('theme:changed', () => {
+    try {
+      send('theme', {theme:localStorage.getItem('theme') || 'system'}).catch(warn);
+    } catch { warn(); }
     for (const frame of all('[data-private] iframe')) frame.contentDocument?.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
   });
   playbackModule.then(({installPlayback}) => {
@@ -557,7 +568,7 @@
     if (state) privacy(state);
   }).catch(warn);
   import('/_desktop/account.js').then(({installAccount}) => {
-    account = installAccount({send, text, toast, warn});
+    account = installAccount({send, text, toast, warn, showDialog});
     if (state) account(state);
   }).catch(warn);
   import('/_desktop/study.js').then(({install}) => install({send, text, toast, warn, state:()=>state})).catch(warn);

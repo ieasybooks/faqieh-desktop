@@ -24,14 +24,18 @@ if ARGV.first == "--inside"
     form = File.read(File.join(profile.directory, "tmp", "launch-#{port}.html"))
     launch = Net::HTTP.post_form(origin + "launch", "launch" => form[/name="launch" value="(\w+)"/, 1])
     cookie = launch.fetch("Set-Cookie").split(";").first
-    ["downloads", "settings", "search?q=paper%26ink&speaker_ids%5B%5D=1&speaker_ids%5B%5D=2"].each do |page|
+    ["downloads", "settings", "queue", "search?q=paper%26ink&speaker_ids%5B%5D=1&speaker_ids%5B%5D=2"].each do |page|
       response = Net::HTTP.get_response(origin + page, "Cookie" => cookie)
       raise "Failed to open #{page}: HTTP #{response.code}" unless response.code == "200" && response.body.include?("data-local")
       next unless page.start_with?("search")
-      raise "Query missing" unless response.body.include?("paper&amp;ink")
-      %w[1 2].each do |id|
-        raise "Lost filter #{id}" unless response.body.include?(%Q(value="#{id}" selected))
-      end
+      state = JSON.parse(CGI.unescapeHTML(response.body[/data-search-page-state="([^"]+)"/, 1]))
+      raise "Query missing" unless state.fetch("query") == "paper&ink"
+      speakers = state.dig("filters", "selection", "speakers")
+      raise "Lost speaker filters" unless speakers.map(&:first) == %w[1 2]
+    end
+    %w[chrome chrome.js ui/controls.js ui/theme.js].each do |asset|
+      response = Net::HTTP.get_response(origin + asset, "Cookie" => cookie)
+      raise "Missing desktop control #{asset}" unless response.code == "200" && !response.body.empty?
     end
     puts "Bundled offline pages passed on #{RUBY_PLATFORM}"
   ensure

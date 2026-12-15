@@ -15,15 +15,16 @@
   </div>
 <% end %>
 <% if @items.empty? %>
-  <section class="empty">
-    <%= icon("hard-drive") %>
+  <section data-library-empty>
+    <%= icon(@issue ? "triangle-alert" : "hard-drive") %>
     <h2><%= t(@issue || :empty) %></h2>
+    <% unless @issue %><p class="muted" data-empty-hint><%= t(:empty_hint) %></p><% end %>
     <div class="actions">
-      <button class="pill" data-existing><%= t(:existing) %></button>
+      <button class="pill" data-existing><%= icon("folder-open") %><%= t(:existing) %></button>
       <% if @issue == "damaged" %>
-        <button class="pill" data-restore><%= t(:restore) %></button>
+        <button class="pill" data-restore><%= icon("rotate-ccw") %><%= t(:restore) %></button>
       <% elsif !@issue %>
-        <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= t(:retry) %></button>
+        <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= icon("refresh-cw") %><%= t(:retry) %></button>
       <% end %>
     </div>
     <% unless @issue %><p class="muted" data-manual-hint hidden><%= t(:manual_hint) %></p><% end %>

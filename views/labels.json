@@ -322,5 +322,25 @@
   "incompatible": [
     "إصدار فقيه على الويب غير متوافق مع هذا الإصدار. يمكنك استخدام التنزيلات والتحقق من تحديثات التطبيق في الإعدادات.",
     "The website is incompatible with this version of Faqieh. You can use Downloads and check for an app update in Settings."
+  ],
+  "connection": [
+    "الاتصال",
+    "Connection"
+  ],
+  "access": [
+    "الحساب",
+    "Account"
+  ],
+  "offline_effect": [
+    "يتوقف البث والتنزيل والتحقق من التحديثات.",
+    "Pauses streaming, downloads and update checks."
+  ],
+  "paused": [
+    "متوقف مؤقتًا",
+    "Paused"
+  ],
+  "empty_hint": [
+    "نزّل المواد من فقيه للاستماع إليها والبحث في تفريغاتها دون اتصال.",
+    "Download media from Faqieh to listen and search transcripts offline."
   ]
 }

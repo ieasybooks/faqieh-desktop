@@ -1,15 +1,33 @@
-<h1><%= t(:settings) %></h1>
-<section class="preferences">
-  <label><input type="checkbox" data-manual <%= "checked" if @profile.offline? %>> <%= t(:manual) %></label>
-  <a href="/<%= @lang %>/users/edit" class="pill" data-manage hidden><%= t(:account) %></a>
-  <button class="pill" data-signout hidden><%= t(:signout) %></button>
-  <a class="pill" data-signin hidden href="/<%= @lang %>/users/sign_in?return_to=/_desktop/settings"><%= t(:signin) %></a>
-  <h2><%= t(:library) %></h2>
-  <bdi dir="ltr"><%= h(@profile.library_path) %></bdi>
-  <% unless @library.read_only? %><button class="pill" data-move><%= t(:move) %></button><% end %>
-  <p role="status" data-move-status hidden></p>
-  <button class="pill" data-existing><%= t(:existing) %></button>
-  <h2><%= t(:updates) %></h2>
-  <p data-update-status role="status"></p>
-  <button hidden class="pill" data-update-check><%= t(:check_app) %></button>
+<section data-preference aria-labelledby="connection-heading">
+  <h2 id="connection-heading"><%= t(:connection) %></h2>
+  <div>
+    <%= partial("switch") %>
+    <p><%= t(:offline_effect) %></p>
+  </div>
+</section>
+<section data-preference aria-labelledby="library-heading">
+  <h2 id="library-heading"><%= t(:library) %></h2>
+  <div>
+    <bdi dir="ltr"><%= h(@profile.library_path) %></bdi>
+    <button data-existing><%= icon("folder-open") %><%= t(:existing) %></button>
+    <% unless @library.read_only? %>
+      <button data-move><%= icon("folder-input") %><%= t(:move) %></button>
+    <% end %>
+    <p role="status" data-move-status hidden></p>
+  </div>
+</section>
+<section data-preference aria-labelledby="updates-heading">
+  <h2 id="updates-heading"><%= t(:updates) %></h2>
+  <div>
+    <p data-update-status role="status"></p>
+    <button hidden data-update-check><%= icon("refresh-cw") %><%= t(:check_app) %></button>
+  </div>
+</section>
+<section data-preference data-account-actions aria-labelledby="account-heading">
+  <h2 id="account-heading"><%= t(:access) %></h2>
+  <div>
+    <a href="/<%= @lang %>/users/edit" data-manage hidden><%= icon("external-link") %><%= t(:account) %></a>
+    <a data-signin hidden href="/<%= @lang %>/users/sign_in?return_to=/_desktop/settings"><%= t(:signin) %></a>
+    <button data-signout hidden><%= icon("log-out") %><%= t(:signout) %></button>
+  </div>
 </section>

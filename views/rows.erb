@@ -1,0 +1,22 @@
+<% @items.each do |row| %>
+  <% if row["children"] %>
+    <section data-batch="<%= row["id"] %>" data-total="<%= row["count"] %>">
+      <div data-queue-row>
+        <%= icon("list-end") %>
+        <div data-transfer-info>
+          <h2 dir="auto"><%= h(row["title"]) %></h2>
+          <progress value="<%= row["done"] %>" max="<%= row["count"] %>" aria-label="<%= h(row["title"]) %>"></progress>
+          <span data-coverage aria-live="polite"><%= number(row["done"]) %> <%= t(:of) %> <%= number(row["count"]) %></span>
+          <span data-batch-space <%= "hidden" unless row["space"] == 1 %>><%= t(:space) %></span>
+        </div>
+        <%= partial("controls", row:, paused: row["paused"] == 1) %>
+      </div>
+      <details>
+        <summary><%= t(:media) %><%= icon("chevron-down") %></summary>
+        <% row["children"].each do |child| %><%= partial("transfer", row: child) %><% end %>
+      </details>
+    </section>
+  <% else %>
+    <%= partial("transfer", row:) %>
+  <% end %>
+<% end %>

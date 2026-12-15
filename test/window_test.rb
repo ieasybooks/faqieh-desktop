@@ -144,6 +144,16 @@ class WindowTest < DesktopTest
     assert_includes get("search/filters/speakers?term=Speak", headers).body, 'data-label="Speaker"'
   end
 
+  def test_appearance_survives_an_origin_change_and_can_follow_the_system_again
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    assert_equal "system", JSON.parse(get("state", headers).body)["theme"]
+    %w[dark light system].each do |theme|
+      Net::HTTP.post(URI("#{@origin}/_desktop/theme"), JSON.generate(theme:), headers)
+      assert_equal theme, JSON.parse(get("state", headers).body)["theme"]
+    end
+    assert_equal "422", Net::HTTP.post(URI("#{@origin}/_desktop/theme"), '{"theme":"unknown"}', headers).code
+  end
+
   def test_local_controls_and_language_survive_repeated_selections
     headers = {"Cookie" => @cookie, "Origin" => @origin}
     %w[theme controls].each do |name|

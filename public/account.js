@@ -1,4 +1,4 @@
-export function installAccount({send, text, toast, warn}) {
+export function installAccount({send, text, toast, warn, showDialog}) {
   const signout = /\/users\/sign_out$/;
   const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
 
@@ -26,13 +26,10 @@ export function installAccount({send, text, toast, warn}) {
     const csrf = document.querySelector('meta[name="csrf-token"]')?.content;
     if (!csrf) throw new Error('Missing form token');
     const {attempt} = await send('oauth/start', {provider:name === 'apple' ? name : 'google'});
-    const dialog = document.createElement('dialog');
-    dialog.className = 'desktop-dialog';
-    dialog.innerHTML = '<p></p><form method="dialog"><button></button></form>';
-    dialog.querySelector('p').textContent = text('أكمل تسجيل الدخول في المتصفح ثم عُد إلى فقيه.','Sign in using your browser, then return to Faqieh.');
-    dialog.querySelector('button').textContent = text('إلغاء','Cancel');
-    document.body.append(dialog);
-    dialog.showModal();
+    const dialog = await showDialog({
+      title: text('تسجيل الدخول','Sign in'),
+      message: text('أكمل تسجيل الدخول في المتصفح ثم عُد إلى فقيه.','Sign in using your browser, then return to Faqieh.')
+    });
     const cancel = () => send('oauth/cancel', {attempt}).catch(warn);
     dialog.addEventListener('close', cancel, {once:true});
     try {
@@ -42,7 +39,8 @@ export function installAccount({send, text, toast, warn}) {
         const {status} = await send('oauth/status', {attempt});
         if (status === 'waiting') continue;
         if (!dialog.open || !dialog.isConnected) return;
-        dialog.remove();
+        dialog.removeEventListener('close', cancel);
+        dialog.close();
         const result = status === 'ready' ? await send('oauth/exchange', {attempt}, {'X-CSRF-Token':csrf}) : {failed:true};
         if (result.failed) return toast(text('تعذّر تسجيل الدخول. أعد المحاولة.','Sign-in failed. Try again.'));
         const page = new URL(result.location, location.origin);
@@ -51,7 +49,7 @@ export function installAccount({send, text, toast, warn}) {
         return;
       }
     } finally {
-      dialog.remove();
+      dialog.close();
     }
   }
 

@@ -1,8 +1,12 @@
-<article class="transfer" data-transfer="<%= row["id"] %>">
-  <h3 dir="auto"><%= h(row["title"]) %></h3>
-  <progress value="<%= row["bytes"] %>" max="<%= row["total"] %>"></progress>
-  <span data-failure><%= t(row["state"]) if %w[space failed].include?(row["state"]) %></span>
-  <% action = row["state"] == "queued" && row["owner_paused"] != 1 ? "pause" : "resume" %>
-  <button class="pill" data-control="<%= action %>"><%= t(row["state"] == "failed" ? "retry" : action) %></button>
-  <button class="pill" data-control="cancel"><%= t(:cancel) %></button>
+<% paused = row["state"] != "queued" || row["owner_paused"] == 1 %>
+<article data-queue-row data-transfer="<%= row["id"] %>">
+  <%= icon("arrow-down-to-line") %>
+  <div data-transfer-info>
+    <h3 dir="auto"><%= h(row["title"]) %></h3>
+    <progress value="<%= row["bytes"] %>" max="<%= row["total"] %>" aria-label="<%= h(row["title"]) %>"></progress>
+    <bdi dir="ltr" data-byte-progress><%= bytes(row["bytes"]) %> / <%= bytes(row["total"]) %></bdi>
+    <span data-failure><%= t(row["state"]) if %w[space failed].include?(row["state"]) %></span>
+    <% if paused && !%w[space failed].include?(row["state"]) %><span><%= t(:paused) %></span><% end %>
+  </div>
+  <%= partial("controls", row:, paused:) %>
 </article>

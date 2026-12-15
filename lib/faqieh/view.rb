@@ -30,6 +30,7 @@ module Faqieh
       @playlist = nil
       @page = @params["page"].to_i.clamp(1, 1_000_000)
       case path
+      when "/chrome" then return partial("chrome")
       when "/search/results" then return search_results
       when %r{\A/search/filters/(playlists|speakers|channels)\z} then return search_options($1)
       when %r{\A/media/(\d+)/transcript_segments\z} then return transcript_frame($1.to_i)
@@ -38,7 +39,7 @@ module Faqieh
       return render("/downloads", {}) if @issue && path.match?(%r{\A/(?:media/|speakers|channels|playlists)})
       @tab = path.split("/")[1]
       @title = t(@tab)
-      @group = @more = nil
+      @group = @more = @series = nil
       @offset = (@page - 1) * CATALOG_SIZE
       case @tab
       when "media"
@@ -47,11 +48,13 @@ module Faqieh
         @id = @item["id"]
       when "queue"
         @items = @library.queue
+        return partial("rows") if @params["rows"] == "1"
       when "downloads", "speakers", "channels", "playlists"
         load_catalog
         return catalog_chunk if @params["batch"] && @page > 1
       end
       content = case @tab
+      when "settings" then component(:settings, html: {preferences: partial("settings")})
       when "media" then reader
       when "search" then search_workspace
       when "speakers", "channels", "playlists" then catalog_page
