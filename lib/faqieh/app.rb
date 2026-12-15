@@ -394,12 +394,12 @@ module Faqieh
       res["Content-Type"] = "text/html; charset=utf-8"
       pairs = URI.decode_www_form(req.query_string.to_s)
       params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }
-      if path == "/playlists" && params["id"] && library.available("playlists", [params["id"].to_i]).empty?
-        return redirect(res, "#{ROOT}/downloads")
-      end
       recent, version = @site.with_account { [@recent.dup, it] }
       view = View.new(library, @profile, online?, issue: @storage.issue, recent:, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
+    rescue WEBrick::HTTPStatus::NotFound
+      # Back and Forward can point into a previous library or a removed download.
+      redirect(res, "#{ROOT}/downloads")
     end
 
     def state

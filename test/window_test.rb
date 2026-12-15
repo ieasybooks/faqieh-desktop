@@ -54,14 +54,25 @@ class WindowTest < DesktopTest
     assert_equal "/_desktop/downloads", URI(response.fetch("Location")).path
   end
 
-  def test_offline_playlist_preserves_the_public_destination_and_handles_stale_history
+  def test_offline_playlist_preserves_the_public_destination
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     @app.library.store_playlist({"id"=>7, "title"=>"Series", "media"=>[media.merge("position"=>2)]}, confirm: true)
     assert_includes get("playlists", headers).body, 'href="/ar/playlists/7"'
     response = Net::HTTP.get_response(URI("#{@origin}/ar/playlists/7"), headers)
     assert_equal "/_desktop/playlists?id=7", URI(response.fetch("Location")).request_uri
     assert_includes get("playlists?id=7", headers).body, ">02</bdi>"
-    assert_equal "/_desktop/downloads", URI(get("playlists?id=123", headers).fetch("Location")).path
+  end
+
+  def test_history_for_unavailable_library_pages_returns_to_downloads
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    @app.library.store_playlist({"id"=>7, "title"=>"Unfinished", "media"=>[media(15).merge("position"=>1)]}, confirm: true)
+    %w[playlists?id=7 playlists?id=123 speakers?id=123 channels?id=123 media/123?t=34].each do |path|
+      response = get(path, headers)
+      assert_equal "302", response.code, path
+      assert_equal "/_desktop/downloads", URI(response.fetch("Location")).path, path
+    end
+    assert_equal "200", get("media/268454", headers).code
+    assert_equal "404", get("audio/123", headers).code
   end
 
   def test_offline_pagination_keeps_live_search_ready_to_continue

@@ -15,6 +15,7 @@ module Faqieh
         if @group && @tab == "playlists"
           @playlist = @library.playlist(@group) || raise(WEBrick::HTTPStatus::NotFound)
           @playlist["saved"] = @library.first("SELECT count(*) n FROM media m JOIN members b ON m.id=b.media_id WHERE b.playlist_id=? AND m.saved_at IS NOT NULL", @group)["n"]
+          raise WEBrick::HTTPStatus::NotFound if @playlist["saved"].zero?
           @title = @playlist["title"]
           @kind = "media"
         elsif @group
