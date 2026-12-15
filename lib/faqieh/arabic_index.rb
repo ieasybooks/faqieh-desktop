@@ -1,6 +1,7 @@
 module Faqieh
   module ArabicIndex
-    VERSION = "0.1.16"
+    # The exact tokenizer revision also identifies its on-disk index format.
+    REVISION = "5061544cc29b1cc6aaade15239ca56b123bf433a" # 0.1.16
     SUFFIX = case RUBY_PLATFORM
     when /mingw|mswin/ then "dll"
     when /darwin/ then "dylib"
@@ -56,7 +57,7 @@ module Faqieh
     def index_state = first("SELECT * FROM arabic_index")
 
     def current_index?(state = index_state)
-      state && state["version"] == VERSION && state["missed"].zero?
+      state && state["version"] == REVISION && state["missed"].zero?
     end
 
     def prepare_arabic_index
@@ -72,7 +73,7 @@ module Faqieh
         unless resume
           run("INSERT INTO arabic_search(arabic_search) VALUES('delete-all')")
           run("DELETE FROM arabic_index")
-          run("INSERT INTO arabic_index(version,missed,through) VALUES(?,0,0)", VERSION)
+          run("INSERT INTO arabic_index(version,missed,through) VALUES(?,0,0)", REVISION)
         end
         @backfill = !index_state["through"].nil?
       end

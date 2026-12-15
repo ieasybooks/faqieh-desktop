@@ -53,7 +53,21 @@
     if (state?.online === false) searchDownloads(event.target.closest('[data-global-search-url-value]'));
   }, true);
   document.addEventListener('turbo:frame-load', event => {
-    if ($('[data-saved-results]', event.target)) searchDownloads(event.target.closest('[data-global-search-url-value]'));
+    const workspace = event.target.closest('[data-global-search-url-value]');
+    if ($('[data-saved-results]', event.target)) searchDownloads(workspace);
+    if (!workspace || event.target.dataset.panel !== 'transcript') return;
+    // A list opened during indexing keeps its filter options on the same index.
+    const standard = !!$('[data-standard-search]', event.target);
+    for (const section of workspace.querySelectorAll('[data-filter-section-url-value]')) {
+      const path = section.dataset.filterSectionUrlValue;
+      if (!path.startsWith(root + 'search/filters/')) continue;
+      const url = new URL(path, location.origin);
+      if (url.searchParams.has('_standard') === standard) continue;
+      if (standard) url.searchParams.set('_standard', '1');
+      else url.searchParams.delete('_standard');
+      section.dataset.filterSectionUrlValue = url.pathname + url.search;
+      section.dispatchEvent(new CustomEvent('search-filters:stale'));
+    }
   });
 
   function toast(message) {

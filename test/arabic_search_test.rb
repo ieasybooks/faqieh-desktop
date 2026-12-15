@@ -67,6 +67,32 @@ class ArabicSearchTest < DesktopTest
     assert_empty bodies(" " * 160 + "علم")
   end
 
+  def test_query_and_passage_use_the_same_numeric_and_word_boundaries
+    index("الآية 2:255", "الساعة 10:30 صباحا", "الوقت ١١:٢٠", "طلب، العلم")
+    index("ratio 3.5", "1,000 people", "don't worry 2 times", "a 2 and a 255", language: "en")
+    {"2:255"=>"الآية 2:255", "١١:٢٠"=>"الوقت ١١:٢٠", "10:30"=>"الساعة 10:30 صباحا",
+     "3.5"=>"ratio 3.5", "٣.٥"=>"ratio 3.5", "1,000"=>"1,000 people", "don't 2"=>"don't worry 2 times",
+     "طلب،العلم"=>"طلب، العلم", 'في "2:255" * ()'=>"الآية 2:255"}.each do |query, body|
+      assert_equal [body], bodies(query), query
+    end
+    assert_equal "الساعة <mark>10:30</mark> صباحا", @view.highlight_passage(@library.search("10:30").first)
+    assert_equal "<mark>don&#39;t</mark> worry <mark>2</mark> times", @view.highlight_passage(@library.search("don't 2").first)
+    assert_equal ["الآية 2:255"], bodies("الآية\x002:255")
+    assert_empty bodies('2:255" OR "3.5')
+  end
+
+  def test_find_keeps_partial_words_and_stopwords_with_and_without_the_arabic_index
+    index("فضل العلم", "العلماء", "في المسجد")
+    [Faqieh::Library, StandardLibrary].each do |klass|
+      reopen(klass)
+      view = Faqieh::View.new(@library, @profile, false)
+      partial = view.render("/media/1/transcript_segments", {"q"=>"الع"})
+      assert_includes partial, "<mark>العلم</mark>"
+      assert_includes partial, "<mark>العلماء</mark>"
+      assert_includes view.render("/media/1/transcript_segments", {"q"=>"في"}), "<mark>في</mark>"
+    end
+  end
+
   def test_finds_only_the_selected_transcript_and_leaves_catalog_search_alone
     index("فضل العلم <b> & {{name}}", "الدرس")
     index("العلم", language: "en")
@@ -105,6 +131,7 @@ class ArabicSearchTest < DesktopTest
     scoped = search("علم", "speaker_ids[]" => "3")
     assert_equal [2, 3], scoped.choices("speakers").map { it["id"] }
     assert_equal [3], scoped.choices("channels").map { it["id"] }
+    assert_equal [2], search("علم", "_standard"=>"1").choices("speakers").map { it["id"] }
     assert_equal [8], scoped.choices("playlists").map { it["id"] }
     assert_empty bodies("علم", "speaker_ids[]" => "3", "duration_max" => "179")
   end
@@ -135,12 +162,14 @@ class ArabicSearchTest < DesktopTest
     reopen
     view = Faqieh::View.new(@library, @profile, false)
     page = view.render("/search/results", {"q"=>"علم"})
+    assert_includes page, "data-standard-search"
     lazy = URI(CGI.unescapeHTML(page[%r{src="(/_desktop/search/results[^"]+)"},1]))
     assert @library.backfill_arabic_index
     assert @library.arabic_index?
     second = view.render("/search/results", URI.decode_www_form(lazy.query).to_h)
     assert_equal 5, second.scan('data-search-result-kind="transcript"').size
     assert_equal 50, bodies("علم").size
+    refute_includes view.render("/search/results", {"q"=>"علم"}), "data-standard-search"
   end
 
   def test_resume_a_partial_migration_with_deletions_and_reused_ids
@@ -173,6 +202,7 @@ class ArabicSearchTest < DesktopTest
     refute @library.arabic_index?
     reopen
     assert_equal ["العلم"], bodies("علم")
+    assert_equal Tokenizer::REVISION, @library.first("SELECT version FROM arabic_index")["version"]
     assert_raises(RuntimeError) do
       @library.transaction { @library.run("DELETE FROM media WHERE id=1"); raise "interrupted" }
     end

@@ -24,19 +24,8 @@ module Faqieh
       @library = library
       @params = params
       @tab = TABS.include?(params["tab"]) ? params["tab"] : "transcript"
-      @words = Library.normalize(query.to_s[0, 160]).scan(/[[:alnum:]]+/).first(12)
-    end
-
-    def in_transcript(id, language)
-      return unless transcript_table == "arabic_search"
-      @library.run(<<~SQL, id, language, expression("arabic_search"))
-        SELECT p.*,#{highlights("arabic_search")} FROM arabic_search JOIN passages p ON p.id=arabic_search.rowid
-        WHERE p.media_id=?1 AND p.language=?2 AND arabic_search MATCH ?3
-          AND arabic_search.rowid BETWEEN
-            (SELECT min(id) FROM passages WHERE media_id=?1 AND language=?2) AND
-            (SELECT max(id) FROM passages WHERE media_id=?1 AND language=?2)
-        ORDER BY p.start,p.id
-      SQL
+      @query = Library.normalize(query.to_s[0, 160])
+      @words = @query.scan(/[[:alnum:]]+/).first(12)
     end
 
     def selected(key)
@@ -104,14 +93,15 @@ module Faqieh
 
     def expression(table)
       words = @words
-      if table == "arabic_search" && words.size > 1
-        # An AND operand with zero tokens suppresses every other term.
-        # Keep the original words so FTS5 stems each exactly once.
-        words = @library.run(<<~SQL, JSON.generate(words)).map { it["value"] }
+      if table == "arabic_search"
+        # Let the tokenizer see punctuation inside words and numbers (2:255).
+        # Omit chunks it drops entirely, without passing stems back through it.
+        chunks = @query.scan(/[^[:space:]\x00]+/).first(12)
+        words = @library.run(<<~SQL, JSON.generate(chunks)).map { it["value"] }
           SELECT value FROM json_each(?) WHERE sqlite_tokenizer_ar_analyze_json(value)<>'[]'
         SQL
       end
-      words.empty? ? '""' : words.map { |word| %("#{word}") }.join(" AND ")
+      words.empty? ? '""' : words.map { |word| %("#{word.gsub('"', '""')}") }.join(" AND ")
     end
 
     def conditions(omit)

@@ -27,7 +27,7 @@ if Gem.win_platform?
   output = File.expand_path("runtime/FaqiehUpdate.exe").tr("/", "\\")
   system(compiler, "/nologo", "/target:winexe", "/out:#{output}", "windows-update.cs", chdir: __dir__, exception: true)
 end
-Tokenizer.build
+Tokenizer.build(force: true)
 Shell.build
 system(*bundle, "exec", "werb", "dist", exception: true)
 system(RbConfig.ruby, "packaging/test_runtime.rb", Werb.platform, exception: true)

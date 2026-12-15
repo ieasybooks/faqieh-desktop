@@ -20,7 +20,7 @@ module SearchTrial
       comparison = new(library)
       records = queries.map { comparison.compare(it) }
       report = {
-        "runtime" => [RUBY_DESCRIPTION, SQLite3::VERSION, SQLite3::SQLITE_VERSION, Faqieh::ArabicIndex::VERSION],
+        "runtime" => [RUBY_DESCRIPTION, SQLite3::VERSION, SQLite3::SQLITE_VERSION, Faqieh::ArabicIndex::REVISION],
         "library_sha256" => Digest::SHA256.file(path).hexdigest,
         "source_sha256" => sources,
         "queries" => records

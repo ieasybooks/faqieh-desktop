@@ -18,9 +18,9 @@ Development uses upstream Werb `main`. The lockfile pins the tested revision.
 
 ## Offline transcript search
 
-Tests, development and packaging compile [sqlite-tokenizer-ar 0.1.16](https://github.com/yshalsager/sqlite-tokenizer-ar/tree/5061544cc29b1cc6aaade15239ca56b123bf433a) from a checksum-verified source download cached under `build/`. The installed app uses the bundled extension offline. The upstream defaults apply to normalized transcript text. For example, «علم» finds «العلم». Common words such as «في» are dropped and different words such as «قرآن» and «قرون» can share a stem. Highlights show the matching words in the original text.
+Tests, development and packaging compile [sqlite-tokenizer-ar 0.1.16](https://github.com/yshalsager/sqlite-tokenizer-ar/tree/5061544cc29b1cc6aaade15239ca56b123bf433a) from a checksum-verified source download cached under `build/`. The installed app uses the bundled extension offline. Downloads search applies the upstream defaults to normalized transcript text. For example, «علم» finds «العلم». Common words such as «في» are dropped and different words such as «قرآن» and «قرون» can share a stem. Highlights show the matching words in the original text.
 
-A writable library builds the Arabic index in batches from saved passages. The standard index remains available while that runs and on older builds. Changes made without the extension cause a rebuild on the next writable open with it. A read-only library uses whichever complete index is available. Both indexes are derived from the saved transcripts. Media titles and other catalog tabs keep their existing search.
+A writable library builds the Arabic index in batches from saved passages. The standard index remains available while that runs and on older builds. Changes made without the extension cause a rebuild on the next writable open with it. A read-only library uses whichever complete index is available. Both indexes are derived from the saved transcripts. Media titles and other catalog tabs keep their existing search. Find inside a single transcript continues to match parts of words as you type, including while indexing.
 
 The [offline comparison tools](docs/arabic-search.md) measure both indexes on the same library and are excluded from installers.
 

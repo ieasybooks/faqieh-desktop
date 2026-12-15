@@ -44,9 +44,10 @@ module Faqieh
       empty = @page == 1 && rows.empty?
       message = Components::TEMPLATES.fetch(@lang).fetch("search_empty").fetch(tab)
       content = %(<p role="status" class="rounded-2xl border border-dashed border-border bg-input px-6 py-10 text-center font-body text-sm text-subtle-foreground">#{h(message)}</p>) if empty
+      standard = " data-standard-search" if @params["_standard"] == "1"
       frame(name, <<~HTML)
         #{search_status(progress, !empty) if @page == 1}
-        <div data-search-response-url="#{url}" class="global-search-results-list #{"global-search-results-list--empty" if empty}">#{content}</div>
+        <div data-search-response-url="#{url}"#{standard} class="global-search-results-list #{"global-search-results-list--empty" if empty}">#{content}</div>
       HTML
     end
 
@@ -61,6 +62,7 @@ module Faqieh
 
     def search_options(filter)
       search = Search.new(@library, @query, @params)
+      @params["_standard"] = "1" if search.tab == "transcript" && @page == 1 && !@library.arabic_index?
       items = search.choices(filter, offset: (@page - 1) * FILTER_SIZE, limit: FILTER_SIZE + 1)
       body = items.take(FILTER_SIZE).map { component(:search_option, id: it["id"], name: it["title"]) }.join
       name = "search-filter-#{filter}"
