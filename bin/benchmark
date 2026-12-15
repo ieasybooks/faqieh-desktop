@@ -73,7 +73,11 @@ Dir.mktmpdir("faqieh-scale-", ENV["TMPDIR"]) do |dir|
     page = view.render("/search/results", {"q"=>terms.next})
     raise unless page.include?('data-search-result-kind="transcript"') && page.bytesize < 500_000
   end
-  puts "p95 cold processes #{launch}s, warm first results #{query}s"
+  facets = measure(20) do
+    options = view.render("/search/filters/speakers", {"tab"=>"media", "q"=>"مادة"})
+    raise unless options.include?("Speaker ") && options.include?('loading="lazy"')
+  end
+  puts "p95 cold processes #{launch}s, warm first results #{query}s, speaker options across #{count} media #{facets}s"
   library.close
   profile.close
 end
