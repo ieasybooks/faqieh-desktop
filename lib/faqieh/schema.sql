@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS changes(
   kind TEXT, resource_id INTEGER, revision TEXT NOT NULL, pending INTEGER DEFAULT 1,
   retry_at INTEGER DEFAULT 0, PRIMARY KEY(kind,resource_id)
 );
-CREATE INDEX IF NOT EXISTS waiting_changes ON changes(retry_at) WHERE pending=1;
+CREATE INDEX IF NOT EXISTS prioritized_changes ON changes((revision='excluded') DESC, retry_at) WHERE pending=1;
 INSERT OR IGNORE INTO settings VALUES('format','1');
 CREATE TABLE IF NOT EXISTS media (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, metadata TEXT NOT NULL,

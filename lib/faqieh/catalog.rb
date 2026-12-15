@@ -93,9 +93,10 @@ module Faqieh
       JSON.parse(response.body)
     end
 
-    def manifest(kind, id)
+    def manifest(kind, id, refresh: false)
       collection = { "media" => "media", "playlist" => "playlists" }.fetch(kind)
-      result = json("/desktop/v1/#{collection}/#{Integer(id)}")
+      path = "/desktop/v1/#{collection}/#{Integer(id)}"
+      result = json(refresh ? "#{path}?refresh=1" : path)
       raise Failure unless result.fetch("id") == Integer(id)
       result
     end

@@ -11,6 +11,7 @@ module Faqieh
     def initialize(library, catalog, active:, &apply)
       @library, @catalog, @active, @apply = library, catalog, active, apply
       @retry_at = 0
+      @refresh_after = @library.get("refresh_after").to_f
       @status = "idle"
     end
 
@@ -20,7 +21,7 @@ module Faqieh
       @retry_at = 0
     end
 
-    def tick(now = Time.now.to_i)
+    def tick(now = Time.now.to_f)
       return unless @active.call && now >= @retry_at
       checkpoint = @library.get("checkpoint")
       return unless checkpoint || @requested
@@ -95,18 +96,22 @@ module Faqieh
     def drain(now)
       @library.run(<<~SQL, now, reading.to_i).each do |change|
         SELECT * FROM changes WHERE pending=1 AND retry_at<=?
-          AND NOT(kind='media' AND resource_id=?) ORDER BY retry_at LIMIT 10
+          AND NOT(kind='media' AND resource_id=?) ORDER BY (revision='excluded') DESC, retry_at LIMIT 10
       SQL
         break unless @active.call
         kind, id, revision = change.values_at("kind", "resource_id", "revision")
         next if kind == "media" && reading == id
-        if kind == "media" && revision != "excluded" && now < @library.transcripts_after
-          postpone(kind, id, @library.transcripts_after)
-          next
+        record = nil
+        unless revision == "excluded"
+          next if now < @refresh_after
+          if kind == "media" && now < @library.transcripts_after
+            postpone(kind, id, @library.transcripts_after)
+            next
+          end
+          record = refresh(kind, id, now)
+          next if kind == "media" && reading == id
         end
-        record = @catalog.manifest(kind, id) unless revision == "excluded"
-        next if kind == "media" && reading == id
-        @apply.call(kind, id, revision == "excluded" ? nil : record)
+        @apply.call(kind, id, record)
         @library.run("UPDATE changes SET pending=0 WHERE kind=? AND resource_id=?", kind, id)
       rescue Deferred
         next
@@ -118,6 +123,15 @@ module Faqieh
         warn "Catalog #{kind} #{id}: #{error.class}"
         postpone(kind, id, now + 300)
       end
+    end
+
+    def refresh(kind, id, now)
+      @refresh_after = now + 1
+      @catalog.manifest(kind, id, refresh: true)
+    rescue Catalog::Throttled => error
+      @refresh_after = error.retry_at
+      @library.set("refresh_after", @refresh_after)
+      raise Deferred
     end
 
     def postpone(kind, id, until_time)

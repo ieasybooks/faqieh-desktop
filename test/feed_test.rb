@@ -18,10 +18,11 @@ class FeedTest < DesktopTest
     @pages.fetch(path.delete_prefix("/desktop/v1/"))
   end
 
-  def manifest(kind, id)
+  def manifest(kind, id, refresh:)
     @requests << [kind, id]
+    raise @throttled if @throttled
     raise Faqieh::Catalog::Failure unless @record
-    @record
+    @record.merge("id" => id)
   end
 
   def segments(_, lang) = [segment(56, lang == "ar" ? "أَحْمَد" : "Knowledge")]
@@ -76,6 +77,58 @@ class FeedTest < DesktopTest
     @pages["changes/snapshot?checkpoint=2&after=0"] = {"checkpoint"=>2, "changes"=>[["media",2,"saved"]]}
     @feed.tick(86_401)
     assert_equal %w[/desktop/v1/changes /desktop/v1/changes/snapshot?checkpoint=2&after=0], @requests
+  end
+
+  def test_only_background_lookups_request_the_refresh_quota
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    paths = []
+    record = @record
+    catalog.define_singleton_method(:json) do |path|
+      paths << path
+      record
+    end
+    @library.run("INSERT INTO changes(kind,resource_id,revision) VALUES ('media',1,'r1')")
+    Faqieh::Feed.new(@library, catalog, active: -> { true }) { }.tick(10)
+    catalog.stream_source(1)
+    catalog.manifest("playlist", 1)
+    assert_equal %w[/desktop/v1/media/1?refresh=1 /desktop/v1/media/1 /desktop/v1/playlists/1], paths
+  end
+
+  def test_repeated_wakes_and_manual_checks_share_the_refresh_limit
+    save(media(2))
+    (3..11).each { save(media(it)) }
+    (2..10).each { @pages["changes/2"]["changes"] << ["media", it, "revision"] }
+    @pages["changes/2"]["changes"] << ["media", 11, "excluded"]
+    @feed.tick(86_401)
+    assert_equal 1, @requests.grep(Array).size
+    assert_equal 1, @library.saved(11)["excluded"]
+    @feed.request
+    @feed.tick(86_401.9)
+    assert_equal 1, @requests.grep(Array).size
+    @feed.tick(86_402)
+    assert_equal 2, @requests.grep(Array).size
+    assert_equal "pending", @feed.status
+  end
+
+  def test_throttled_manifest_pauses_all_refreshes_across_restart_and_manual_retry
+    save(media(2))
+    @pages["changes/2"]["changes"] << ["media", 2, "revision"]
+    @throttled = Faqieh::Catalog::Throttled.new("90")
+    resume_at = @throttled.retry_at.ceil
+    @feed.tick(Time.now.to_i)
+    assert_equal 1, @requests.grep(Array).size
+    @throttled = nil
+    @library.close
+    @library = Faqieh::Library.new(@profile.library_path)
+    feed = Faqieh::Downloads.new(@library, self, active: -> { true }).feed
+    feed.request
+    feed.tick(resume_at - 1)
+    assert_equal 1, @requests.grep(Array).size
+    feed.tick(resume_at)
+    feed.tick(resume_at + 1)
+    assert_equal "idle", feed.status
+    assert_equal "Changed", @library.saved(1)["title"]
+    assert_equal "Changed", @library.saved(2)["title"]
   end
 
   def test_throttled_correction_waits_for_the_shared_transcript_quota
