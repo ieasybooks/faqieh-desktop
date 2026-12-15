@@ -9,9 +9,20 @@ if ARGV.first == "--inside"
       raise "Missing bundled #{helper}" unless File.file?(File.join("runtime", helper))
     end
   end
-  profile = Faqieh::Profile.new(ENV.fetch("WERB_DATA"))
+  profile = Faqieh::Profile.new(File.join(ENV.fetch("WERB_DATA"), "smoke-#{SecureRandom.hex(6)}"))
   profile.set("offline", "1")
   raise "Cannot read library space" unless Faqieh::Device.free_bytes(profile.directory).positive?
+  # Index a timed passage in the disposable profile with the bundled SQLite.
+  library = Faqieh::Library.new(profile.library_path)
+  begin
+    library.enqueue({"id"=>1, "title"=>"درس", "duration"=>180, "speakers"=>[], "channels"=>[],
+                     "audio"=>{"type"=>"audio/webm", "bytes"=>1}})
+    library.complete(1, "sample")
+    FileUtils.mkdir_p(library.folder(1))
+    library.index(1, "ar", [{"start_time"=>164.134, "end_time"=>170, "content"=>"حِفظ القرآن"}], "1")
+  ensure
+    library.close
+  end
   server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [])
   catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { profile.offline? })
   app = Faqieh::App.new(server, profile, catalog:)
@@ -33,6 +44,11 @@ if ARGV.first == "--inside"
       speakers = state.dig("filters", "selection", "speakers")
       raise "Lost speaker filters" unless speakers.map(&:first) == %w[1 2]
     end
+    query = URI.encode_www_form("q"=>"حفظ القران", "tab"=>"transcript")
+    response = Net::HTTP.get_response(origin + "search/results?#{query}", "Cookie" => cookie)
+    result = CGI.unescapeHTML(response.body.force_encoding("UTF-8"))
+    raise "Missing FTS5 result" unless response.code == "200" && result.include?("<mark>حِفظ القرآن</mark>")
+    raise "Lost timed passage" unless result.include?("/_desktop/media/1?t=164.134&panel=transcript&language=ar")
     %w[chrome chrome.js ui/controls.js ui/theme.js].each do |asset|
       response = Net::HTTP.get_response(origin + asset, "Cookie" => cookie)
       raise "Missing desktop control #{asset}" unless response.code == "200" && !response.body.empty?
