@@ -211,3 +211,22 @@ test('late outage detection does not move the start of the thirty second window'
   assert.equal(audio.plays,0);
   listening.disconnect();
 });
+
+test('a saved search match starts loading before WebKit has provided metadata', async () => {
+  const audio = new Player();
+  audio.preload = 'metadata';
+  audio.delay = true;
+  audio.src = '/_desktop/audio/5';
+  audio.closest = selector => selector === '[data-study]' ? {} : null;
+  let loads = 0;
+  audio.load = () => loads++;
+  const first = playAt(audio, 162);
+  const last = playAt(audio, 164);
+  assert.equal(audio.preload, 'auto');
+  assert.equal(loads, 1);
+  assert.equal(audio.plays, 0);
+  audio.metadata();
+  await Promise.all([first, last]);
+  assert.equal(audio.currentTime, 164);
+  assert.equal(audio.plays, 1);
+});

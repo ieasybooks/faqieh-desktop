@@ -26,6 +26,12 @@ function metadata(audio) {
 export async function playAt(audio, position) {
   if (!Number.isFinite(position) || position < 0) return;
   cancelSeek(audio);
+  // WebKitGTK can defer metadata until Play. A local seek needs that metadata
+  // before it can start playback at the selected passage.
+  if (!audio.readyState && audio.preload === 'metadata' && audio.closest('[data-study]')) {
+    audio.preload = 'auto';
+    audio.load();
+  }
   if (audio.readyState < 1 && !await metadata(audio)) return;
   if (audio.isConnected === false) return;
   audio.currentTime = position;

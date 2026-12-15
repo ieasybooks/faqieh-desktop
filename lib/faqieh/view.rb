@@ -122,7 +122,7 @@ module Faqieh
         escaped = h(part)
         word = Library.normalize(part)
         words.any? { word.include?(it) } ? "<mark>#{escaped}</mark>" : escaped
-      end.join
+      end.join.gsub(%r{</mark>([[:space:]]+)<mark>}, '\1')
     end
 
     def full_search

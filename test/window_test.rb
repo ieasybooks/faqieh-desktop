@@ -144,7 +144,7 @@ class WindowTest < DesktopTest
     assert_includes get("search/filters/speakers?term=Speak", headers).body, 'data-label="Speaker"'
   end
 
-  def test_appearance_survives_an_origin_change_and_can_follow_the_system_again
+  def test_only_recognized_appearance_choices_are_persisted
     headers = {"Cookie" => @cookie, "Origin" => @origin}
     assert_equal "system", JSON.parse(get("state", headers).body)["theme"]
     %w[dark light system].each do |theme|

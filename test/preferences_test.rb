@@ -10,7 +10,7 @@ class PreferencesTest < DesktopTest
       settings = view.render("/settings", {})
       assert_includes settings, "Music/One &amp; &lt;Two&gt;"
       assert_includes settings, 'role="switch" data-manual checked'
-      assert_includes settings, 'data-move'
+      assert_match(/<button[^>]*data-move\b/, settings)
       assert_includes view.render("/chrome", {}), 'role="switch" data-manual checked'
       @profile.set("offline", "0")
       refute_includes view.render("/chrome", {}), 'data-manual checked'

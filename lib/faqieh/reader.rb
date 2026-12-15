@@ -60,7 +60,7 @@ module Faqieh
         component(:segment, segment: row["id"], start: row["start"], finish: row["finish"], time: time(row["start"]),
           html: {body: terms.empty? ? h(body) : highlight(body, terms)})
       end
-      return %(<p role="status" class="empty">#{t(:none)}</p>) if parts.empty?
+      return component(:empty_collection, message: t(:none)) if parts.empty?
       %(<div class="flex flex-col">#{parts.join}</div>)
     end
 

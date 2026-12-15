@@ -118,7 +118,7 @@
 [data-download-scope] { display: flex; }
 [data-disconnected] [data-download-scope] { display: none; }
 [data-full-search] { display: inline-flex; align-items: center; gap: .5rem; padding: .3rem .85rem; margin-block-start:.75rem; border:1px solid var(--color-border); border-radius:2rem; background:var(--color-muted); font-size:.875rem; }
-[data-search-tools] { display:flex; justify-content:flex-end; align-items:center; gap:12px; padding:.25rem .25rem 0; font-size:.875rem; color:var(--color-subtle-foreground); }
+[data-search-tools] { display:flex; justify-content:flex-end; align-items:center; gap:12px; padding:.25rem .25rem 0; font-size:.875rem; line-height:1.25rem; color:var(--color-subtle-foreground); }
 [data-search-export] { display:inline-flex; gap:.375rem; align-items:center; }
 [data-search-export] svg { width:.875rem; height:.875rem; }
 [data-indexed], [data-saved-results] { margin-inline-end:auto; }

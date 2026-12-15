@@ -18,6 +18,13 @@ class SearchTest < DesktopTest
     Faqieh::Search.new(@library, term, opts.merge("tab"=>tab)).results(0)
   end
 
+  def test_adjacent_words_are_highlighted_as_one_phrase
+    view = Faqieh::View.new(@library, @profile, false)
+    page = view.render("/search/results", {"q"=>"طلب العِلم", "tab"=>"transcript"})
+    assert_includes page, "<mark>طلب العلم</mark>"
+    assert_equal "<mark>طلب</mark>، <mark>العلم</mark>", view.highlight("طلب، العلم")
+  end
+
   def test_filters_sort_tab_and_time
     found = results("transcript", "طلب العِلم", "sort"=>"longest", "channel_ids[]"=>"5", "speaker_ids[]"=>"1,2,3",
                     "published_to"=>"2022-12-02","playlist_ids[]"=>"4")
