@@ -69,6 +69,7 @@ module Faqieh
       revision = @params["transcript_revision"].to_i
       <<~HTML
         <turbo-frame id="transcript-segments" data-transcript-query="#{h(@query)}" data-transcript-language="#{h(language)}" data-transcript-revision="#{revision}">
+          #{'<template data-saved-transcript></template>' if @request_url&.match?(%r{\A/(ar|en)/media/})}
           #{segments(id, language, @query)}
         </turbo-frame>
       HTML

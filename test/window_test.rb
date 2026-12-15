@@ -40,7 +40,10 @@ class WindowTest < DesktopTest
     live = Net::HTTP.get_response(URI("#{@origin}/en/#{path}"), headers)
     assert_equal "200", live.code
     assert_includes live.body, "<mark>Saved</mark>"
-    assert_equal get(path, headers).body, live.body
+    assert_includes live.body, "data-saved-transcript"
+    local = get(path, headers).body
+    assert_includes local, "<mark>Saved</mark>"
+    refute_includes local, "data-saved-transcript"
   end
 
   def test_offline_pagination_keeps_live_search_ready_to_continue

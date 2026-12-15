@@ -39,6 +39,16 @@ export function installPrivacy({text, toast, refresh}) {
   const requires = () => text('هذه الميزة تتطلب اتصالًا بالإنترنت','An internet connection is required');
   const lost = () => text('انقطع الاتصال. لم يُحفظ النص.','Connection lost. Your text was not saved.');
 
+  function hideAccountActions(hidden) {
+    for (const item of document.querySelectorAll('[data-transcript-segment-menu-action="note"],[data-transcript-segment-menu-action="bookmark"]')) item.hidden = hidden;
+  }
+
+  document.addEventListener('turbo:frame-load', event => {
+    if (event.target.id === 'transcript-segments' && confirmed && !select('[data-study]')) {
+      hideAccountActions(!!select('[data-saved-transcript]', event.target));
+    }
+  });
+
   function lock() {
     restore?.abort();
     confirmed = false;
@@ -46,7 +56,7 @@ export function installPrivacy({text, toast, refresh}) {
     let dirty = discard(document);
     for (const frame of document.querySelectorAll('[data-private] iframe')) dirty = discard(frame.contentDocument) || dirty;
     if (dirty) toast(lost());
-    for (const item of document.querySelectorAll('[data-transcript-segment-menu-action="note"],[data-transcript-segment-menu-action="bookmark"]')) item.hidden = true;
+    hideAccountActions(true);
     if (!select('[data-study]')) invalidateTranscript();
     for (const selector of panels) {
       const panel = select(selector);
@@ -98,9 +108,9 @@ export function installPrivacy({text, toast, refresh}) {
     area.replaceChildren(frame);
   }
 
-  function invalidateTranscript() {
+  function invalidateTranscript(reload = false) {
     const panel = select('[data-controller=transcript]');
-    panel?.dispatchEvent(new CustomEvent('desktop:reset-transcript'));
+    panel?.dispatchEvent(new CustomEvent('desktop:reset-transcript', {detail:{reload}}));
   }
 
   function restoreTools(source) {
@@ -120,13 +130,21 @@ export function installPrivacy({text, toast, refresh}) {
       if (current) item.replaceWith(current);
       else item.remove();
     }
-    // Offline segment IDs belong to this library. Never attach account actions
-    // to them, even when the language and timestamps still match.
     const transcript = select('[data-transcript-search-form]');
-    if (transcript) {
-      invalidateTranscript();
-      select('#transcript-segments').replaceChildren();
-      transcript.requestSubmit();
+    const frame = select('#transcript-segments');
+    if (transcript && frame) {
+      // The refreshed page already contains this account's bookmark markers.
+      // Only request another frame for library IDs or a different language.
+      let reload = !!select('[data-saved-transcript]', frame);
+      if (!reload && select('[data-transcript-segment-bookmark-state]', source)) {
+        for (const trigger of frame.querySelectorAll('[data-segment-id]')) {
+          const mark = source.getElementById('bookmark-segment-' + trigger.dataset.segmentId);
+          if (!mark) { reload = true; break; }
+          trigger.before(mark);
+        }
+      }
+      hideAccountActions(reload);
+      invalidateTranscript(reload);
     }
     const player = select('[data-media-player-progress-url-value]');
     if (player) player.dataset.mediaPlayerProgressUrlValue = select('[data-media-player-progress-url-value]',source)?.dataset.mediaPlayerProgressUrlValue || '';
