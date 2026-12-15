@@ -1,6 +1,6 @@
 <% data = JSON.parse(row["metadata"]) %>
 <article class="media-card">
-  <a href="<%= media_link(row) %>" data-open-media="<%= row["id"] %>">
+  <a href="<%= h(media_link(row)) %>" data-open-media="<%= row["id"] %>">
     <div class="cover">
       <% if (digest = @library.picture("media", row["id"], data["image"])) %>
         <img src="/_desktop/images/<%= digest %>" alt="" loading="lazy">

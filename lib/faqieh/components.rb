@@ -1,3 +1,5 @@
+require "json"
+
 module Faqieh
   module Components
     TEMPLATES = JSON.parse(File.read(File.expand_path("../../public/ui/components.json", __dir__)), freeze: true)
@@ -6,7 +8,11 @@ module Faqieh
     # Only complete, rendered children go into triple braces. Inserting text once
     # prevents a title or transcript containing braces from becoming another slot.
     def component(key, html: {}, **text)
-      TEMPLATES.fetch(@lang).fetch(key.to_s).gsub(SLOTS) do
+      fill(TEMPLATES.fetch(@lang).fetch(key.to_s), text, html)
+    end
+
+    def fill(template, text, html)
+      template.gsub(SLOTS) do
         $1 ? html.fetch($1.to_sym) : h(text.fetch($2.to_sym))
       end
     end

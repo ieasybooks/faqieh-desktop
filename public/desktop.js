@@ -140,6 +140,12 @@
   }
 
   function draw(next) {
+    if (local() && document.body.dataset.accountVersion !== String(next.accountVersion)) {
+      delete document.body.dataset.accountVersion;
+      history.replaceState(null, '');
+      location.replace(document.body.dataset.local === 'search' ? root + 'search' : location.href);
+      return;
+    }
     if (!changingLibrary && state && next.generation !== state.generation && local() && !$('[data-study]')) {
       location.reload();
       return;
@@ -156,12 +162,12 @@
       };
       moving.textContent = phases[next.moving] || '';
     }
-    const index = $('[data-indexed]');
-    if (index && next.indexing) {
+    for (const index of all('[data-indexed]')) {
+      if (!next.indexing) continue;
       const {done, total} = next.indexing;
       $('span', index).hidden = done === total;
       $('[data-progress]', index).textContent = countLabel(done) + text(' من ', ' of ') + countLabel(total);
-      $('a', index).hidden = done <= Number(index.dataset.indexed);
+      $('[data-refresh-results]', index).hidden = done <= Number(index.dataset.indexed);
     }
     const check = $('[data-check-feed]');
     if (check) {
@@ -334,10 +340,9 @@
         changingLibrary = false;
         await refresh();
       }
-    } else if (button.matches('[data-forget]')) {
-      await send('forget');
-      location.reload();
-    } else if (button.matches('[data-global-search-trigger]') && (local() || state?.online === false)) {
+    } else if (button.matches('[data-search-export]')) {
+      toast(text('تحميل النتائج متاح في بحث فقيه عبر الإنترنت','Export results from the online Faqieh search'));
+    } else if (button.matches('[data-global-search-trigger]') && !local() && state?.online === false) {
       event.stopImmediatePropagation();
       location.href = root + 'search';
     } else if (button.matches('[data-check-feed]')) {
@@ -425,11 +430,13 @@
     if (local()) return;
     const panels = all('[data-search-response-url]').filter(panel => panel.getClientRects().length);
     let offer = $('[data-search-saved]');
-    if (!panels.length || next.online) {
+    const saved = panels[0]?.parentElement.querySelector('[data-saved-results]');
+    if (!panels.length || (next.online && !saved)) {
       offer?.remove();
       all('[data-unavailable]').forEach(row => row.removeAttribute('data-unavailable'));
       return;
     }
+    if (saved && !next.online) { offer?.remove(); return; }
     if (!offer) {
       offer = document.createElement('a');
       offer.dataset.searchSaved = '';
@@ -440,6 +447,12 @@
     const params = new URL(panels[0].dataset.searchResponseUrl, location.href).searchParams;
     params.delete('_search_request');
     params.delete('page');
+    if (saved) {
+      params.set('from_downloads','1');
+      offer.textContent = text('البحث في فقيه','Search all of Faqieh');
+      offer.href = '/' + next.lang + '/search/page?' + params;
+      return;
+    }
     offer.href = root + 'search?' + params;
     for (const kind of ['speakers','channels','playlists']) {
       const names = new Map();
@@ -463,55 +476,6 @@
       if (id) row.toggleAttribute('data-unavailable', !next.cards[id]?.saved_at);
     }
   }
-
-  async function loadOptions(section, append = false) {
-    const params = new URLSearchParams({key:section.dataset.choices, q:$('input',section).value});
-    if (append) params.set('after', section.dataset.after);
-    const request = section.request = fetch(root + 'choices?' + params);
-    const rows = await (await request).json();
-    if (request !== section.request) return;
-    const select = $('select',section);
-    if (!append) Array.from(select.options).filter(o => !o.selected).forEach(o => o.remove());
-    const pinned = new Set(Array.from(select.options).map(o => o.value));
-    for (const row of rows) {
-      if (!pinned.has(String(row.id))) select.add(new Option(row.title, row.id));
-    }
-    section.dataset.after = rows.at(-1)?.id || 0;
-    $('[data-more]',section).hidden = rows.length < 100;
-  }
-
-  for (const section of all('[data-choices]')) {
-    section.closest('details').addEventListener('toggle', e => {
-      if (e.target.open) loadOptions(section).catch(warn);
-    });
-    $('input', section).addEventListener('input', () => {
-      clearTimeout(section.timer);
-      section.timer = setTimeout(() => loadOptions(section).catch(warn), 200);
-    });
-    $('[data-more]', section).onclick = () => loadOptions(section, true).catch(warn);
-  }
-
-  document.addEventListener('submit', event => {
-    const form = event.target;
-    if (form.matches('[data-filter-form]')) {
-      event.preventDefault();
-      const params = new URLSearchParams(new FormData(form));
-      for (const key of ['duration_min','duration_max']) {
-        if (params.get(key)) params.set(key, 60 * Number(params.get(key)));
-      }
-      for (const [name,value] of [...params]) if (!value) params.delete(name);
-      if ((params.has('duration_max') && Number(params.get('duration_min')) > Number(params.get('duration_max'))) ||
-          (params.has('published_to') && params.has('published_from') && params.get('published_from') > params.get('published_to')))
-        return toast(text('تحقق من ترتيب القيم','Check the range'));
-      location.href = form.action + '?' + params;
-    } else if (local() && form.matches('[role=search]') && location.pathname === root + 'search') {
-      event.preventDefault();
-      const params = new URLSearchParams(location.search);
-      params.set('q', form.elements.q.value);
-      params.delete('page');
-      location.href = form.action + '?' + params;
-    }
-  });
 
   const queued = location.hash.match(/^#media-(\d+)$/);
   if (queued) {
@@ -546,11 +510,12 @@
       event.preventDefault();
       history.go(['ArrowLeft','['].includes(event.key) ? -1 : 1);
     }
-    if (event.key === '/' && local() && event.target.tagName !== 'INPUT') {
-      event.preventDefault();
-      $('[data-global-search-trigger=desktop]').click();
-    }
   });
+  window.addEventListener('global-search:open', event => {
+    if (local() || state?.online !== false || $('#search-page')) return;
+    event.stopImmediatePropagation();
+    location.href = root + 'search';
+  }, true);
   document.addEventListener('turbo:load', refresh);
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', refresh);

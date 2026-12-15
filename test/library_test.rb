@@ -13,7 +13,7 @@ class LibraryTest < DesktopTest
       assert_equal [time], @library.search(term).map { it["start"] }
     end
     view = Faqieh::View.new(@library, @profile, false)
-    assert_includes view.render("/search", {"q" => "احمد".b}), "<mark>أَحْمَد</mark>"
+    assert_includes view.render("/search/results", {"q" => "احمد".b}), "<mark>أَحْمَد</mark>"
     page = view.render("/media/268454", {"language" => "ar".b})
     assert_includes page, "أَحْمَد"
     assert_includes page, "Reading &lt;268454&gt;"

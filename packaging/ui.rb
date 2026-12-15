@@ -4,7 +4,7 @@ require "json"
 
 module UI
   DIR = File.expand_path("../public/ui", __dir__)
-  FILES = %w[ar.html en.html components.json icons.json faqieh.css controls.js theme.js
+  FILES = %w[ar.html en.html ar-search.html en-search.html components.json icons.json faqieh.css controls.js theme.js
     sacred-landmarks-wide-v3.svg sacred-landmarks-tall-v3.svg Kitab-Regular.woff2 faqieh-main-arabic-logo.svg faqieh-white-arabic-logo.svg NotoNaskhArabicUI.woff2 NotoNaskhArabicUI-Numerals.woff2].freeze
   CONTENTS = (FILES + ["manifest.json"]).sort.freeze
 

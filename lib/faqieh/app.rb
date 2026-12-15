@@ -14,6 +14,7 @@ module Faqieh
     ROOT = "/_desktop"
     ASSETS = %w[playback.mjs study.js desktop.js account.js privacy.js desktop.css boot.js].freeze
     FRAME = %r{\A/(?:media/\d+/transcript_segments|playlists/\d+/items)\z}
+    SEARCH_FRAME = %r{\A/search/(?:results|filters/(?:speakers|channels|playlists))\z}
     STUDY = %r{\A/(ar|en)/desktop/study/\d+/(?:notes|bookmarks|notebook)\z}
     MODES = %w[GET HEAD].freeze
 
@@ -301,9 +302,6 @@ module Faqieh
         raise ArgumentError unless %w[speakers channels playlists].include?(kind)
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         json(res, library.available(kind, ids))
-      when "/choices"
-        query = Search.new(library, utf8(req.query["q"]), {})
-        json(res, query.choices(utf8(req.query["key"]), after: req.query["after"].to_i))
       when "/state"
         @storage.poll if @storage.issue == "missing"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
@@ -327,7 +325,7 @@ module Faqieh
         redirect(res, online? ? "/#{@profile.language}/shorts" : "#{ROOT}/downloads")
       when "/home"
         redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
-      when FRAME, %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
+      when FRAME, SEARCH_FRAME, %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
         page(req, res, path)
       else
         raise WEBrick::HTTPStatus::NotFound
@@ -367,7 +365,14 @@ module Faqieh
 
     def fallback(req, res)
       frame = req.path.sub(%r{\A/(?:ar|en)/}, "/")
-      return @storage.use { page(req, res, frame) } if req.request_method == "GET" && FRAME.match?(frame)
+      if req.request_method == "GET"
+        if frame == "/search" && req["Turbo-Frame"]
+          # Never append saved matches to the middle of a full catalog list.
+          return res.status = 204 if req.query["page"]
+          frame = "/search/results"
+        end
+        return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
+      end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
       @storage.use do
@@ -380,10 +385,9 @@ module Faqieh
       res["Content-Type"] = "text/html; charset=utf-8"
       pairs = URI.decode_www_form(req.query_string.to_s)
       params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }
-      if path == "/search" && (term = params["q"].to_s.strip[0,160]).size >= 3
-        @recent = [term, *@recent].uniq.first(6)
-      end
-      res.body = View.new(library, @profile, online?, issue: @storage.issue, recent: @recent).render(path, params)
+      recent, version = @site.with_account { [@recent.dup, it] }
+      view = View.new(library, @profile, online?, issue: @storage.issue, recent:, version:, request_url: req.unparsed_uri)
+      res.body = view.render(path, params)
     end
 
     def state
@@ -455,8 +459,9 @@ module Faqieh
       when "/control"
         downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
         @cost.reconcile
-      when "/forget"
-        @recent.clear
+      when "/recent"
+        queries = Array(data.fetch("queries")).first(6).map { it.to_s.strip[0,160] }.reject(&:empty?).uniq
+        @site.with_account { @recent.replace(queries) if data.fetch("accountVersion").to_s == it.to_s }
       when "/language"
         language = data.fetch("language")
         raise ArgumentError unless %w[ar en].include?(language)

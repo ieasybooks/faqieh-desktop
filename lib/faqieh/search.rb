@@ -33,41 +33,56 @@ module Faqieh
       tab == "playlists" ? %w[speakers channels] : FILTERS.keys
     end
 
-    def choices(key, after: 0, pinned: false)
+    def pinned(key)
       ids = selected(key)
-      return [] if pinned && ids.empty?
-      args = []
-      if key == "playlists"
-        from, id, name = "playlists", "id", "title"
-        where = ["excluded=0", Collections::SAVED_PLAYLIST]
+      return [] if ids.empty?
+      rows = if key == "playlists"
+        @library.run("SELECT id,title FROM playlists WHERE id IN (SELECT value FROM json_each(?)) AND #{Collections::SAVED_PLAYLIST}", JSON.generate(ids))
       else
-        raise ArgumentError unless %w[speakers channels].include?(key)
-        from, id, name = "authors", "author_id", "name"
-        where = ["kind=?", Collections::SAVED_AUTHOR]
-        args << key
+        @library.run("SELECT author_id id,min(name) title FROM authors WHERE author_id IN (SELECT value FROM json_each(?)) AND kind=? AND #{Collections::SAVED_AUTHOR} GROUP BY author_id", JSON.generate(ids), key)
       end
-      if pinned
-        where << "#{id} IN (SELECT value FROM json_each(?))"
-        args << JSON.generate(ids)
-      else
-        where << "#{id}>?"
-        args << after
-        unless @words.empty?
-          where << "normalized(#{name}) LIKE ?"
-          args << "%#{@words.join('%')}%"
-        end
-      end
-      rows = @library.run("SELECT #{id} AS id,#{name} AS title FROM #{from} WHERE #{where.join(' AND ')} GROUP BY #{id} ORDER BY #{id} LIMIT 100", *args)
-      return rows unless pinned
-      missing = ids - rows.map { it["id"] }
-      rows + missing.map { {"id"=>it, "title"=>"##{it}"} }
+      labels = rows.to_h { |row| [row["id"], row["title"]] }
+      ids.map { |id| [id.to_s, labels[id] || "##{id}"] }
     end
 
-    def results(offset)
+    def results(offset, limit: 50)
       return [] if @words.empty? && !%w[media playlists].include?(tab)
+      return [] if @words.empty? && filters.none? { selected(it).any? } && RANGES.keys.none? { params[it] }
+      sql, args = matching
+      @library.run("#{sql} LIMIT ? OFFSET ?", *args, limit, offset)
+    end
+
+    # Match the active tab and the other filters, leaving this section open
+    # to additional choices even after one option is selected.
+    def choices(key, offset: 0, limit: 51)
+      raise ArgumentError unless FILTERS.key?(key)
+      source, args = matching(omit: key)
+      if key == "playlists"
+        fields = "l.id AS id,l.title AS title"
+        join = "JOIN members b ON b.media_id=hits.id JOIN playlists l ON l.id=b.playlist_id"
+        name = "l.title"
+      else
+        fields = "a.author_id AS id,a.name AS title"
+        join = "JOIN authors a ON a.media_id=hits.id AND a.kind=?"
+        name = "a.name"
+        args << key
+      end
+      term = Library.normalize(params["term"].to_s[0,160]).scan(/[[:alnum:]]+/)
+      condition = "WHERE normalized(#{name}) LIKE ?" if term.any?
+      args << "%#{term.join('%')}%" if term.any?
+      @library.run(<<~SQL, *args, limit, offset)
+        WITH hits AS (#{source}), options AS (SELECT #{fields} FROM hits #{join} #{condition})
+        SELECT id,min(title) title FROM options GROUP BY id ORDER BY title,id LIMIT ? OFFSET ?
+      SQL
+    end
+
+    private
+
+    def matching(omit: nil)
       clauses = ["m.saved_at IS NOT NULL"]
       args = []
       filters.each do |key|
+        next if key == omit
         ids = selected(key)
         next if ids.empty?
         if key == "playlists"
@@ -85,16 +100,21 @@ module Faqieh
           clauses << sql
         end
       end
-      return [] if @words.empty? && clauses.one?
       sort = ORDER[params["sort"]]
       group = ""
       case tab
       when "transcript"
-        select = "p.*,m.title,m.excluded"
+        return ["SELECT m.id FROM media m WHERE #{clauses.join(' AND ')}", args] if @words.empty?
+        select = "p.*,m.title,m.excluded,m.metadata"
         from = "search JOIN passages p ON p.id=search.rowid JOIN media m ON m.id=p.media_id"
+        if params["through"]
+          clauses << "p.id<=?"
+          args << params["through"].to_i
+        end
         clauses << "search MATCH ?"
         args << @words.map { |word| %("#{word}") }.join(" AND ")
-        sort = sort ? "#{sort},m.id,p.start" : "rank,p.id"
+        # BM25 changes as the index grows. A partial list needs stable pages until Refresh.
+        sort = sort ? "#{sort},m.id,p.start,p.id" : params["through"] ? "p.id" : "rank,p.id"
       when "media"
         select, from = "m.*", "media m"
         sort = "#{sort || 'm.saved_at DESC'},m.id"
@@ -105,24 +125,24 @@ module Faqieh
           sort = "rank,m.id" unless ORDER.key?(params["sort"])
         end
       when "playlists"
-        select, title = "l.id,l.title,l.excluded,count(*) AS saved", "l.title"
+        select, title = "l.id,l.title,l.excluded,l.image,count(*) AS saved", "l.title"
         from = "playlists l JOIN members b ON b.playlist_id=l.id JOIN media m ON b.media_id=m.id"
-        group, sort = "GROUP BY l.id", "l.title"
+        group, sort = "GROUP BY l.id", "l.title,l.id"
       else
-        select, title = "a.author_id AS id,a.name AS title,count(*) AS saved", "a.name"
+        select, title = "a.author_id AS id,min(a.name) AS title,count(*) AS saved", "a.name"
         from = "authors a JOIN media m ON a.media_id=m.id"
         clauses << "a.kind=?"
         args << tab
-        group, sort = "GROUP BY a.author_id", "a.name"
+        group, sort = "GROUP BY a.author_id", "title,a.author_id"
       end
       if title && !@words.empty?
         clauses << "normalized(#{title}) LIKE ?"
         args << "%#{@words.join('%')}%"
       end
-      @library.run(<<~SQL, *args, offset)
-        SELECT #{select} FROM #{from} WHERE #{clauses.join(" AND ")} #{group}
-        ORDER BY #{sort} LIMIT 50 OFFSET ?
-      SQL
+      fields = omit ? "DISTINCT m.id" : select
+      sql = "SELECT #{fields} FROM #{from} WHERE #{clauses.join(" AND ")}"
+      sql += " #{group} ORDER BY #{sort}" unless omit
+      [sql, args]
     end
   end
 end

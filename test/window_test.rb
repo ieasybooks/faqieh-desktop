@@ -43,6 +43,21 @@ class WindowTest < DesktopTest
     assert_equal get(path, headers).body, live.body
   end
 
+  def test_only_explicit_recent_queries_from_the_current_account_are_remembered
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    recent = -> { CGI.unescapeHTML(get("downloads", headers).body[/data-recent-searches="([^"]*)"/, 1]) }
+    get("search/results?tab=media&q=partial", headers)
+    assert_equal "[]", recent.call
+    post = ->(version, term) {
+      Net::HTTP.post(URI("#{@origin}/_desktop/recent"), JSON.generate(accountVersion: version, queries: [term]), headers)
+    }
+    post.call(0, "one")
+    post.call(99, "stale")
+    assert_equal '["one"]', recent.call
+    Net::HTTP.post(URI("#{@origin}/_desktop/signout"), "{}", headers)
+    assert_equal "[]", recent.call
+  end
+
   def test_slow_catalog_requests_do_not_block_status_or_saved_audio
     @profile.set("offline", "0")
     @app.probe
@@ -126,7 +141,7 @@ class WindowTest < DesktopTest
     assert_includes speakers, "Speaker"
     assert_includes speakers, "/_desktop/#{src}"
     assert_equal [18], JSON.parse(get("available?kind=speakers&ids=18,19", headers).body)
-    assert_equal "Speaker", JSON.parse(get("choices?key=speakers&q=Speak", headers).body).first.fetch("title")
+    assert_includes get("search/filters/speakers?term=Speak", headers).body, 'data-label="Speaker"'
   end
 
   def test_local_controls_and_language_survive_repeated_selections

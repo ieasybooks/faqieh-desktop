@@ -31,12 +31,44 @@ class SearchTest < DesktopTest
 
   def test_inactive_filters_keep_selected_ids_without_rendering_entire_lists
     search = Faqieh::Search.new(@library, "", {"speaker_ids[]"=>"3,64"})
-    assert_equal [3,64], search.choices("speakers", pinned: true).map { it["id"] }
-    assert_equal [2,3], search.choices("speakers", after: 1).map { it["id"] }
+    assert_equal [["3","أَحْمَد 3"],["64","#64"]], search.pinned("speakers")
+    assert_equal [2,3], search.choices("speakers", offset: 1).map { it["id"] }
     view = Faqieh::View.new(@library, @profile, false)
     page = view.render("/search", {"q"=>"علم", "speaker_ids[]"=>"64"})
-    assert_includes page, "value=\"64\" selected"
+    assert_includes CGI.unescapeHTML(page), '["64","#64"]'
     refute_includes page, "أَحْمَد 3"
+  end
+
+  def test_partial_index_pages_keep_filters_language_and_order_until_refresh
+    @library.index(1, "en", Array.new(16) { segment(it, "Sample excerpt") }, "e")
+    @library.set("rebuilding", 2)
+    @library.run("INSERT INTO rebuild VALUES(2,'en')")
+    view = Faqieh::View.new(@library, @profile, false)
+    params = {"q"=>"Sample", "speaker_ids[]"=>"1,2", "_search_request"=>"test&one"}
+    first = view.render("/search/results", params)
+    assert_includes first, 'data-search-request="test&amp;one"'
+    assert_includes first, 'data-indexed="1"'
+    assert_equal 10, first.scan('data-search-result-kind="transcript"').size
+    href = CGI.unescapeHTML(first[%r{href="(/_desktop/media/1[^"]+)"},1])
+    assert_equal "en", URI.decode_www_form(URI(href).query).to_h.fetch("language")
+    lazy = URI(CGI.unescapeHTML(first[%r{src="(/_desktop/search/results[^"]+)"},1]))
+    args = URI.decode_www_form(lazy.query).group_by(&:first).transform_values { |rows| rows.map(&:last).join(",") }
+    assert_equal "1,2", args.fetch("speaker_ids[]")
+    @library.index(2, "en", Array.new(30) { segment(it, "Sample") }, "new")
+    second = view.render(lazy.path.delete_prefix("/_desktop"), args)
+    assert_equal 6, second.scan('data-search-result-kind="transcript"').size
+    refute_includes second, "/_desktop/media/2?"
+    fresh = view.render("/search/results", params.merge("sort" => "longest"))
+    assert_includes fresh, "/_desktop/media/2?"
+    refute_includes fresh, "data-indexed"
+  end
+
+  def test_facets_follow_the_media_behind_matches_and_ignore_their_own_selection
+    search = Faqieh::Search.new(@library, "العلم", {"speaker_ids[]"=>"1", "playlist_ids[]"=>"4"})
+    assert_equal [1,2], search.choices("speakers").map { it["id"] }
+    assert_equal [4], search.choices("playlists").map { it["id"] }
+    by_list = Faqieh::Search.new(@library, "رحلة", {"tab"=>"playlists", "term"=>"2"})
+    assert_equal [2], by_list.choices("speakers").map { it["id"] }
   end
 
   def test_online_scope_and_gap_navigation

@@ -25,6 +25,10 @@ module Faqieh
 
     attr_reader :account_version
 
+    def with_account
+      @lock.synchronize { yield @account_version }
+    end
+
     def signed_in? = @account != "guest"
 
     def clear

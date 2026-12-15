@@ -1,12 +1,14 @@
 {
   "version": 2,
   "files": {
-    "ar.html": "a0b82b04f37278feb7aab93730fe494e695f5296925414682e7ec609911e73a0",
-    "en.html": "ec7bff400fc1a37c351ee11d663b0c74e132437e8dec096b34e4dcad111d2c32",
-    "components.json": "bc16e7ad44ba27f8c36c1d026715a6ae1dd5425aa8a31a2fdded40703cbd3593",
+    "ar.html": "b0b8cbd0fc228f0942977837d2f2a40ed8b65df99074071c0e423643e00d408c",
+    "en.html": "b060f41e29c3f1663470da6fbdc199a99372170c838e4d717904a4f37792c153",
+    "ar-search.html": "1a1fc5bda7f721aad2ddebb860f9d46ac73adf94d937cef64405e496b8e3224c",
+    "en-search.html": "74d7e6f92510e9aaeac6436620419c82b41583ae348001b151dd3d9564067395",
+    "components.json": "ec4b4934f2cf2760ebed5ec71d1b2ffe299a0dc3b8400a8896f480686b99b3fd",
     "icons.json": "8dff0372253a47b809365cc215a6b935a4ac8ec0fa700fdb8b2532a2e3f98abe",
     "faqieh.css": "c3b5bfebc2cc13298e18e43d99cfb4b1180f932a507a2cefb79a6ca8bda95d27",
-    "controls.js": "f418afdd10f2f1373256549312023702e3316efc17b674970f9bbbd2e4a90cbf",
+    "controls.js": "811c847f6723b103cfc4522b04299dbeb1c894b23c801fb2a79fbd8d5ffffe8e",
     "theme.js": "d8c32ae890f8b9b3117cfc99d1d359a7edefc21efa36563d0518cd1f9a4194f0",
     "faqieh-main-arabic-logo.svg": "736483a362c88ce009338d37847cc8b9bc318202be1767fde004fa13af6161b1",
     "faqieh-white-arabic-logo.svg": "d1c50e250b78053407953e313ce88a14c6352be28a49eebc44c98b79c1af4836",
