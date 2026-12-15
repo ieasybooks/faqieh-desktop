@@ -1,6 +1,7 @@
 module Faqieh
   class Search
     TABS = %w[transcript media playlists speakers channels].freeze
+    TRANSCRIPTS = "search JOIN passages p ON p.id=search.rowid JOIN media m ON m.id=p.media_id".freeze
     ORDER = {
       "newest" => "json_extract(m.metadata,'$.published_at') DESC NULLS LAST",
       "oldest" => "json_extract(m.metadata,'$.published_at') ASC NULLS LAST",
@@ -78,7 +79,7 @@ module Faqieh
 
     private
 
-    def matching(omit: nil)
+    def conditions(omit)
       clauses = ["m.saved_at IS NOT NULL"]
       args = []
       filters.each do |key|
@@ -100,13 +101,18 @@ module Faqieh
           clauses << sql
         end
       end
+      [clauses, args]
+    end
+
+    def matching(omit: nil)
+      clauses, args = conditions(omit)
       sort = ORDER[params["sort"]]
       group = ""
       case tab
       when "transcript"
         return ["SELECT m.id FROM media m WHERE #{clauses.join(' AND ')}", args] if @words.empty?
         select = "p.*,m.title,m.excluded,m.metadata"
-        from = "search JOIN passages p ON p.id=search.rowid JOIN media m ON m.id=p.media_id"
+        from = TRANSCRIPTS
         if params["through"]
           clauses << "p.id<=?"
           args << params["through"].to_i

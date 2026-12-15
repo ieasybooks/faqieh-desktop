@@ -1,0 +1,114 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Exercise Search and the trial on the same disposable SQLite database.
+# This measures query latency only. bin/benchmark covers startup and HTML.
+require "tmpdir"
+require_relative "../test/search_trial/candidate"
+
+def elapsed
+  start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  yield
+  (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000
+end
+
+def p95(times) = times.sort.fetch((times.size * 0.95).ceil - 1).round(2)
+
+def populate(library, count)
+  # Four hundred 10-second passages per synthetic lecture. Keep one literal
+  # للعلم to exercise an uncommon spelling expanding to a high-frequency one.
+  snippets = [
+    "نتحدث اليوم عن طلب العلم وآداب القراءة وطريقة مراجعة الدرس مع الزملاء",
+    "ومن أمثلة ذلك حفظ القرآن ومراجعة ما سبق في أول كل أسبوع",
+    "قال المعلم إن الله يحب من يحسن عمله ويكمل ما بدأه بعناية",
+    "يقرأ الطالب في كتابه ثم يراجع مع زميله ما فهمه من هذا الباب",
+    "نواصل الحديث عن هذه المسألة ونتناول بعد ذلك مثالا آخر يوضح المعنى",
+    "في هذا الدرس نراجع معا ما تعلمناه ونقارن بين أكثر من طريقة للشرح",
+    "عند نهاية الفصل يلخص كل واحد ما قرأه ويكتب أهم الأسئلة للنقاش",
+    "طلب العلم يحتاج إلى صبر ومراجعة وتذكير بما ورد في أول المجلس",
+    "نسأل الله التوفيق والسداد ونختم كلامنا عن هذا الموضوع بهذا المثال",
+    "وسنعود إلى هذه الفكرة عند قراءة الفصل التالي من الكتاب بإذن الله"
+  ]
+  library.transaction do
+    library.run("CREATE TEMP TABLE samples(id INTEGER PRIMARY KEY, body TEXT, terms TEXT)")
+    (snippets + ["هذا المثال الوحيد المخصص للعلم"]).each_with_index do |text, i|
+      library.run("INSERT INTO samples VALUES (?,?,?)", i, text, Faqieh::Library.normalize(text))
+    end
+    (1..count).each do |id|
+      metadata = JSON.generate({"id"=>id, "duration"=>4000, "speakers"=>[], "channels"=>[]})
+      library.run(<<~SQL, id, "مادة #{id}", metadata, id, id)
+        INSERT INTO media(id,title,metadata,type,state,total,individual,queued_at,saved_at)
+        VALUES(?,?,?,'audio/webm','saved',1,1,?,?)
+      SQL
+      library.run("INSERT INTO authors VALUES (?,'speakers',?,?)", id, id, "Speaker #{id}")
+      list = (id - 1) / 25 + 1
+      library.run("INSERT OR IGNORE INTO playlists(id,title,total,queued_at) VALUES (?,?,25,?)", list, "List #{list}", id)
+      library.run("INSERT INTO members(playlist_id,media_id,position,eligible) VALUES (?,?,?,1)", list, id, id)
+      library.run(<<~SQL, id, id)
+        WITH RECURSIVE seq(n) AS (VALUES (0) UNION ALL SELECT n+1 FROM seq WHERE n<399)
+        INSERT INTO passages(media_id,language,start,finish,body,terms)
+        SELECT ?,'ar',n*10,n*10+10,body,terms FROM seq JOIN samples
+          ON samples.id=CASE WHEN ?=1 AND n=0 THEN 10 ELSE n%10 END
+      SQL
+    end
+  end
+end
+
+def run(library, count, runs)
+  cases = {
+    "الله" => {}, "في" => {}, "العلم" => {}, "حفظ قرآن" => {}, "للعلم" => {},
+    "العلم (speaker)" => {"speaker_ids[]"=>count.to_s},
+    "حفظ قرآن (playlist)" => {"playlist_ids[]"=>"1"}
+  }
+  times = Hash.new { |hash, key| hash[key] = [] }
+  systems = {"A"=>Faqieh::Search, "B"=>SearchTrial::Candidate}
+  cases.each do |name, params|
+    query = name.partition(" (").first
+    search = SearchTrial::Candidate.new(library, query, params)
+    probe = elapsed { search.expanded? }
+    sql, args = search.send(:matching)
+    plan = library.run("EXPLAIN QUERY PLAN #{sql} LIMIT 11", *args).map { it["detail"] }
+    puts JSON.generate({name:, expanded: search.expanded?, probe_ms: probe.round(3), plan:})
+    systems.each_value { it.new(library, query, params).results(0, limit: 11) }
+  end
+
+  # Alternate which system goes first, creating a fresh search per request.
+  runs.times do |i|
+    name = cases.keys[i % cases.size]
+    query = name.partition(" (").first
+    pair = i.even? ? systems.to_a : systems.to_a.reverse
+    pair.each do |label, klass|
+      ms = elapsed { klass.new(library, query, cases[name]).results(0, limit: 11) }
+      times[[label, name]] << ms
+      times[[label, "all"]] << ms
+    end
+  end
+  times.each { |(label, name), values| puts JSON.generate({label:, name:, runs: values.size, p95_ms: p95(values)}) }
+  ["العلم", "للعلم", "حفظ قرآن"].each do |query|
+    systems.each do |label, klass|
+      page = elapsed { klass.new(library, query, {}).results(190, limit: 11) }
+      speakers = elapsed { klass.new(library, query, {}).choices("speakers") }
+      playlists = elapsed { klass.new(library, query, {}).choices("playlists") }
+      puts JSON.generate({label:, query:, page20_ms: page.round(2), speakers_ms: speakers.round(2), playlists_ms: playlists.round(2)})
+    end
+  end
+end
+
+$stdout.sync = true
+count = Integer(ENV.fetch("LECTURES", "2500"))
+runs = Integer(ENV.fetch("RUNS", "100"))
+abort "Set LECTURES and RUNS to positive integers" unless count.positive? && runs.positive?
+Dir.mktmpdir("faqieh-search-") do |dir|
+  library = Faqieh::Library.new(dir)
+  build = elapsed { populate(library, count) }
+  library.close
+  library = Faqieh::Library.new(dir, readonly: true)
+  begin
+    rows = library.first("SELECT count(*) AS n FROM passages").fetch("n")
+    raise "Missing passages" unless rows == count * 400
+    puts JSON.generate({rows:, build_ms: build.round(2), bytes: File.size(File.join(dir, "library.sqlite3"))})
+    run(library, count, runs)
+  ensure
+    library.close
+  end
+end

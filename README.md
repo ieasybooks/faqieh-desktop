@@ -16,6 +16,8 @@ bundle exec ruby bin/dev
 
 Development uses upstream Werb `main`. The lockfile pins the tested revision.
 
+The [offline Arabic search trial](docs/arabic-search.md) compares the current search with a query-only experiment on a read-only library. The experiment runs in the development tools and is excluded from installers.
+
 ## Build a package
 
 Run on the target operating system and CPU architecture. Development and packaging use the same upstream Werb revision. Werb starts the local server and bundles Ruby with the app.
