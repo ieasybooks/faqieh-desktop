@@ -159,10 +159,17 @@
 
   function draw(next) {
     const switchedAccount = state && state.accountVersion !== next.accountVersion;
-    if (!local() && savedSearch() && switchedAccount) {
-      window.Turbo?.cache.clear();
-      location.replace(root + 'search');
-      return;
+    if (switchedAccount && !local() && savedSearch()) {
+      const overlay = $('#global-search-overlay');
+      if (!overlay) {
+        window.Turbo?.cache.clear();
+        location.replace(root + 'search');
+        return;
+      }
+      overlay.close();
+      const input = $('[data-global-search-target=input]', overlay);
+      input.value = '';
+      input.dispatchEvent(new Event('input', {bubbles:true}));
     }
     if (local() && document.body.dataset.accountVersion !== String(next.accountVersion)) {
       delete document.body.dataset.accountVersion;
@@ -431,9 +438,6 @@
       }
     } else if (button.matches('[data-search-export]')) {
       toast(text('تحميل النتائج متاح في بحث فقيه عبر الإنترنت','Export results from the online Faqieh search'));
-    } else if (button.matches('[data-global-search-trigger]') && !local() && state?.online === false) {
-      event.stopImmediatePropagation();
-      location.href = root + 'search';
     } else if (button.matches('[data-check-feed]')) {
       await send('check');
       state.feed = 'checking';
@@ -607,10 +611,8 @@
       history.go(['ArrowLeft','['].includes(event.key) ? -1 : 1);
     }
   });
-  window.addEventListener('global-search:open', event => {
-    if (local() || state?.online !== false || $('#search-page')) return;
-    event.stopImmediatePropagation();
-    location.href = root + 'search';
+  window.addEventListener('global-search:open', () => {
+    if (state?.online === false) searchDownloads($('#global-search-overlay')?.closest('[data-global-search-url-value]'));
   }, true);
   document.addEventListener('turbo:load', refresh);
   document.addEventListener('turbo:frame-load', refresh);
