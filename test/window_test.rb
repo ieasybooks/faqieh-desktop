@@ -82,6 +82,28 @@ class WindowTest < DesktopTest
     refute @app.library.item(1)
   end
 
+  def test_offline_artwork_and_speaker_lookup_use_their_saved_text_keys
+    row = media.merge("image" => "cover", "speakers" => [{"id" => 18, "name" => "Speaker", "image" => "portrait"}])
+    pending = row.merge("id" => 1)
+    @app.library.enqueue(pending)
+    @app.library.update_metadata(pending)
+    @app.library.update_metadata(row)
+    @catalog.define_singleton_method(:picture) { |_| ["image bytes", "image/png"] }
+    @app.library.artwork("media", row, @catalog)
+    headers = {"Cookie" => @cookie}
+    src = get("downloads", headers).body[%r{/_desktop/(images/[0-9a-f]{64})}, 1]
+    refute_nil src
+    image = get(src, headers)
+    assert_equal "200", image.code
+    assert_equal "image/png", image.content_type
+    assert_equal "image bytes", image.body
+    speakers = get("speakers", headers).body
+    assert_includes speakers, "Speaker"
+    assert_includes speakers, "/_desktop/#{src}"
+    assert_equal [18], JSON.parse(get("available?kind=speakers&ids=18,19", headers).body)
+    assert_equal "Speaker", JSON.parse(get("choices?key=speakers&q=Speak", headers).body).first.fetch("title")
+  end
+
   def test_manual_mode_only_serves_local_files_and_keeps_the_current_media
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     page = Net::HTTP.get_response(URI("#{@origin}/ar/media/268454"), headers)

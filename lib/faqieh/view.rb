@@ -58,7 +58,7 @@ module Faqieh
             @title = @playlist["title"]
             @items_count = @library.first("SELECT count(*) n FROM media m JOIN members b ON m.id=b.media_id WHERE b.playlist_id=? AND m.saved_at IS NOT NULL", @group)["n"]
           else
-            @title = @library.first("SELECT name FROM authors WHERE kind=? AND author_id=?", @tab, @group)&.fetch("name") || @title
+            @title = @library.first("SELECT name FROM authors WHERE kind=? AND author_id=? AND #{Collections::SAVED_AUTHOR}", @tab, @group)&.fetch("name") || @title
           end
         end
       end
@@ -106,7 +106,7 @@ module Faqieh
 
     def group_image(row)
       return @library.picture("playlist", row["id"], row["image"]) if @tab == "playlists"
-      media = @library.first("SELECT m.id,m.metadata FROM media m JOIN authors a ON m.id=a.media_id WHERE a.kind=? AND a.author_id=? LIMIT 1", @tab, row["id"])
+      media = @library.first("SELECT m.id,m.metadata FROM media m JOIN authors a ON m.id=a.media_id WHERE a.kind=? AND a.author_id=? AND m.saved_at IS NOT NULL LIMIT 1", @tab, row["id"])
       author = JSON.parse(media["metadata"])[@tab].find { it["id"] == row["id"] }
       @library.picture("media", media["id"], author["image"])
     end

@@ -112,7 +112,7 @@ module Faqieh
       raise WEBrick::HTTPStatus::Forbidden unless authorized?(req)
       res["X-Frame-Options"] = "SAMEORIGIN" if STUDY.match?(req.path)
       if req.path.start_with?("#{ROOT}/")
-        path = req.path.delete_prefix(ROOT)
+        path = utf8(req.path.delete_prefix(ROOT))
         if path == "/update" && req.request_method == "POST"
           begin
             JSON.parse(req.body)["install"] ? @updates.install : @updates.poll(manual: true)
@@ -283,6 +283,9 @@ module Faqieh
       end
     end
 
+    # WEBrick hands us byte strings, which SQLite would bind as blobs.
+    def utf8(value) = value.to_s.dup.force_encoding("UTF-8").scrub
+
     def local(req, res, path)
       if req.request_method == "POST"
         return action(res, path, JSON.parse(req.body || "{}"))
@@ -293,13 +296,13 @@ module Faqieh
         raise Catalog::Offline if @profile.offline?
         json(res, {path: prepare(req)})
       when "/available"
-        kind = req.query["kind"]
+        kind = utf8(req.query["kind"])
         raise ArgumentError unless %w[speakers channels playlists].include?(kind)
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         json(res, library.available(kind, ids))
       when "/choices"
-        query = Search.new(library, req.query["q"].to_s.dup.force_encoding("UTF-8").scrub, {})
-        json(res, query.choices(req.query["key"], after: req.query["after"].to_i))
+        query = Search.new(library, utf8(req.query["q"]), {})
+        json(res, query.choices(utf8(req.query["key"]), after: req.query["after"].to_i))
       when "/state"
         @storage.poll if @storage.issue == "missing"
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)

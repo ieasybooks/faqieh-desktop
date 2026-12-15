@@ -39,11 +39,11 @@ module Faqieh
       args = []
       if key == "playlists"
         from, id, name = "playlists", "id", "title"
-        where = ["excluded=0"]
+        where = ["excluded=0", Collections::SAVED_PLAYLIST]
       else
         raise ArgumentError unless %w[speakers channels].include?(key)
         from, id, name = "authors", "author_id", "name"
-        where = ["kind=?"]
+        where = ["kind=?", Collections::SAVED_AUTHOR]
         args << key
       end
       if pinned

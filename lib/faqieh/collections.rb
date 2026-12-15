@@ -1,5 +1,11 @@
 module Faqieh
   module Collections
+    SAVED_PLAYLIST = <<~SQL.freeze
+      EXISTS (SELECT 1 FROM members b JOIN media m ON m.id=b.media_id
+              WHERE b.playlist_id=playlists.id AND m.saved_at IS NOT NULL)
+    SQL
+    SAVED_AUTHOR = "EXISTS (SELECT 1 FROM media m WHERE m.id=authors.media_id AND m.saved_at IS NOT NULL)".freeze
+
     def associate(record)
       id = record.fetch("id")
       run("INSERT OR REPLACE INTO media_titles(rowid,terms) VALUES (?,?)", id, Library.normalize(record.fetch("title")))
@@ -13,9 +19,9 @@ module Faqieh
 
     def available(kind, ids)
       if kind == "playlists"
-        rows = run("SELECT id FROM playlists WHERE id IN (SELECT value FROM json_each(?))", JSON.generate(ids))
+        rows = run("SELECT id FROM playlists WHERE id IN (SELECT value FROM json_each(?)) AND #{SAVED_PLAYLIST}", JSON.generate(ids))
       else
-        rows = run("SELECT DISTINCT author_id AS id FROM authors WHERE kind=? AND author_id IN (SELECT value FROM json_each(?))", kind, JSON.generate(ids))
+        rows = run("SELECT DISTINCT author_id AS id FROM authors WHERE kind=? AND author_id IN (SELECT value FROM json_each(?)) AND #{SAVED_AUTHOR}", kind, JSON.generate(ids))
       end
       rows.map { it["id"] }
     end
@@ -35,9 +41,9 @@ module Faqieh
         end
       elsif kind == "playlists"
         run(<<~SQL, offset)
-          SELECT p.*,count(m.saved_at) AS saved,sum(b.added) AS added FROM playlists p
-          JOIN members b ON b.playlist_id=p.id LEFT JOIN media m ON b.media_id=m.id
-          GROUP BY p.id ORDER BY p.queued_at DESC LIMIT 50 OFFSET ?
+          SELECT p.*,count(*) AS saved FROM playlists p
+          JOIN members b ON b.playlist_id=p.id JOIN media m ON b.media_id=m.id
+          WHERE m.saved_at IS NOT NULL GROUP BY p.id ORDER BY p.queued_at DESC LIMIT 50 OFFSET ?
         SQL
       else
         run(<<~SQL, kind, offset)
@@ -51,9 +57,10 @@ module Faqieh
 
     def additions
       run(<<~SQL)
-        SELECT p.id,p.title,count(*) AS n FROM members b JOIN playlists p ON p.id=b.playlist_id
-        LEFT JOIN media m ON m.id=b.media_id WHERE p.excluded=0 AND b.added=1 AND b.eligible=1 AND m.id IS NULL
-        GROUP BY p.id
+        SELECT playlists.id,playlists.title,count(*) AS n FROM members b JOIN playlists ON playlists.id=b.playlist_id
+        LEFT JOIN media m ON m.id=b.media_id WHERE playlists.excluded=0 AND b.added=1 AND b.eligible=1 AND m.id IS NULL
+          AND #{SAVED_PLAYLIST}
+        GROUP BY playlists.id
       SQL
     end
 

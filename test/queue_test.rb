@@ -85,6 +85,24 @@ class QueueTest < DesktopTest
     assert_nil batch.next_job
   end
 
+  def test_offline_groups_require_saved_media
+    @library.store_playlist(playlist(1, [1]), confirm: true)
+    @library.update_metadata(media(1).merge("speakers"=>[{"id"=>18,"name"=>"Reader"}]))
+    assert_empty @library.available("speakers", [18])
+    assert_empty @library.available("playlists", [1])
+    @library.control_list(1, "cancel")
+    @library.store_playlist(playlist(1, [1,2]), confirm: false)
+    assert_empty @library.collection("playlists")
+    assert_empty @library.additions
+    assert_empty Faqieh::Search.new(@library, "", {}).choices("playlists")
+    save(media(1))
+    assert_equal [1], @library.available("playlists", [1])
+    assert_equal 1, @library.additions.first["n"]
+    @library.remove([1])
+    assert_empty @library.collection("playlists")
+    assert_empty @library.additions
+  end
+
   def test_cancel_preserves_completed_media_and_other_requests
     save(media(1))
     @library.store_playlist(playlist(1, [1, 2, 3, 4]), confirm: true)
