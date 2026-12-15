@@ -1,0 +1,14 @@
+<section class="flex flex-col gap-3.5">
+  <header data-library-heading>
+    <h1><%= icon("download") %> <%= t(:downloads) %></h1>
+    <button class="pill" data-approve-metered hidden><%= t(:resume_metered) %></button>
+  </header>
+  <%= library_tabs %>
+  <div data-queue>
+    <%= partial("rows") %>
+  </div>
+  <div data-library-empty data-idle tabindex="-1" role="status" <%= "hidden" if @items.any? %>>
+    <%= icon("circle-check") %>
+    <h2><%= t(:idle) %></h2>
+  </div>
+</section>

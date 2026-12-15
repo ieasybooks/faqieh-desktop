@@ -1,0 +1,346 @@
+{
+  "downloads": [
+    "التنزيلات",
+    "Downloads"
+  ],
+  "media": [
+    "المواد",
+    "Media"
+  ],
+  "search": [
+    "البحث",
+    "Search"
+  ],
+  "settings": [
+    "الإعدادات",
+    "Settings"
+  ],
+  "queue": [
+    "قيد التنزيل",
+    "Downloading"
+  ],
+  "speakers": [
+    "المتحدثون",
+    "Speakers"
+  ],
+  "channels": [
+    "القنوات",
+    "Channels"
+  ],
+  "playlists": [
+    "قوائم التشغيل",
+    "Playlists"
+  ],
+  "device": [
+    "على الجهاز",
+    "On device"
+  ],
+  "newest": [
+    "الأحدث تنزيلًا",
+    "Recently downloaded"
+  ],
+  "size": [
+    "حجم الملف",
+    "File size"
+  ],
+  "saved": [
+    "تم التنزيل",
+    "Downloaded"
+  ],
+  "empty": [
+    "لا توجد مواد منزّلة بعد",
+    "No downloaded media yet"
+  ],
+  "retry": [
+    "إعادة المحاولة",
+    "Retry"
+  ],
+  "transcripts": [
+    "التفريغات",
+    "Transcripts"
+  ],
+  "none": [
+    "لا توجد نتائج",
+    "No results"
+  ],
+  "previous": [
+    "السابق",
+    "Previous"
+  ],
+  "next": [
+    "التالي",
+    "Next"
+  ],
+  "manual": [
+    "العمل دون اتصال",
+    "Work offline"
+  ],
+  "offline": [
+    "دون اتصال",
+    "Offline"
+  ],
+  "failed": [
+    "تعذّر التنزيل",
+    "Download failed"
+  ],
+  "open": [
+    "فتح فقيه",
+    "Open Faqieh"
+  ],
+  "cancel": [
+    "إلغاء التنزيل",
+    "Cancel download"
+  ],
+  "remove": [
+    "إزالة التنزيل",
+    "Remove download"
+  ],
+  "pause": [
+    "إيقاف مؤقت",
+    "Pause"
+  ],
+  "resume": [
+    "استئناف",
+    "Resume"
+  ],
+  "requires": [
+    "هذه الميزة تتطلب اتصالًا بالإنترنت",
+    "This feature requires an internet connection"
+  ],
+  "notes": [
+    "الملاحظات",
+    "Notes"
+  ],
+  "bookmarks": [
+    "الإشارات المرجعية",
+    "Bookmarks"
+  ],
+  "notebook": [
+    "الدفتر",
+    "Notebook"
+  ],
+  "share": [
+    "مشاركة",
+    "Share"
+  ],
+  "cut": [
+    "قص الصوت",
+    "Trim audio"
+  ],
+  "library": [
+    "مجلد المكتبة",
+    "Library folder"
+  ],
+  "existing": [
+    "فتح مكتبة موجودة",
+    "Open existing library"
+  ],
+  "no_transcript": [
+    "لا يتوفر تفريغ لهذه المادة",
+    "No transcript available for this media"
+  ],
+  "all": [
+    "البحث في فقيه",
+    "Search all of Faqieh"
+  ],
+  "select": [
+    "تحديد",
+    "Select"
+  ],
+  "idle": [
+    "لا توجد تنزيلات قيد التنفيذ",
+    "No active downloads"
+  ],
+  "space": [
+    "مساحة التخزين غير كافية",
+    "Not enough space"
+  ],
+  "excluded": [
+    "لم تعد هذه المادة متاحة على فقيه",
+    "This media is no longer available on Faqieh"
+  ],
+  "text_failed": [
+    "تعذّر تنزيل التفريغ",
+    "Transcript download failed"
+  ],
+  "full": [
+    "عرض القائمة كاملة",
+    "View full playlist"
+  ],
+  "unreachable": [
+    "تعذّر الاتصال بفقيه",
+    "Can’t connect to Faqieh"
+  ],
+  "check": [
+    "التحقق من التحديثات",
+    "Check for changes"
+  ],
+  "remaining": [
+    "تنزيل المتبقي",
+    "Download remaining"
+  ],
+  "list_excluded": [
+    "لم تعد هذه القائمة متاحة على فقيه",
+    "This playlist is no longer available on Faqieh"
+  ],
+  "of": [
+    "من",
+    "of"
+  ],
+  "readonly": [
+    "للقراءة فقط",
+    "Read only"
+  ],
+  "move": [
+    "نقل المكتبة",
+    "Move library"
+  ],
+  "restore": [
+    "استعادة المكتبة",
+    "Restore library"
+  ],
+  "missing": [
+    "تعذّر الوصول إلى المكتبة. أعد توصيل القرص.",
+    "Library unavailable. Reconnect the drive."
+  ],
+  "damaged": [
+    "تعذّر فتح الفهرس. يمكنك استعادته من النسخة الاحتياطية.",
+    "The catalog could not open. Restore it from the local backup."
+  ],
+  "incomplete": [
+    "النتائج غير مكتملة",
+    "Results are incomplete"
+  ],
+  "refresh": [
+    "تحديث النتائج",
+    "Refresh results"
+  ],
+  "transcript": [
+    "التفريغات",
+    "Transcripts"
+  ],
+  "next_saved": [
+    "التالي على الجهاز",
+    "Next on this device"
+  ],
+  "filters": [
+    "التصفية",
+    "Filters"
+  ],
+  "apply": [
+    "تطبيق",
+    "Apply"
+  ],
+  "clear": [
+    "مسح",
+    "Clear"
+  ],
+  "duration_min": [
+    "أقل مدة بالدقائق",
+    "Min minutes"
+  ],
+  "duration_max": [
+    "أقصى مدة بالدقائق",
+    "Max minutes"
+  ],
+  "published_from": [
+    "تاريخ النشر من",
+    "Published from"
+  ],
+  "published_to": [
+    "إلى",
+    "Until"
+  ],
+  "recent": [
+    "عمليات البحث الأخيرة",
+    "Recent searches"
+  ],
+  "relevance": [
+    "الأكثر صلة",
+    "Relevance"
+  ],
+  "oldest": [
+    "الأقدم",
+    "Oldest"
+  ],
+  "newest_date": [
+    "الأحدث",
+    "Newest"
+  ],
+  "longest": [
+    "الأطول",
+    "Longest"
+  ],
+  "shortest": [
+    "الأقصر",
+    "Shortest"
+  ],
+  "sort": [
+    "الترتيب",
+    "Sort by"
+  ],
+  "local_search": [
+    "البحث في التنزيلات",
+    "Search downloads"
+  ],
+  "export_text": [
+    "تحميل التفريغ",
+    "Download transcript"
+  ],
+  "account": [
+    "إدارة الحساب",
+    "Manage account"
+  ],
+  "signout": [
+    "تسجيل الخروج",
+    "Sign out"
+  ],
+  "signin": [
+    "تسجيل الدخول",
+    "Sign in"
+  ],
+  "updates": [
+    "تحديثات فقيه",
+    "Faqieh updates"
+  ],
+  "check_app": [
+    "التحقق من التحديثات",
+    "Check for updates"
+  ],
+  "resume_metered": [
+    "استئناف التنزيلات على الاتصال المحدود",
+    "Resume downloads on this metered connection"
+  ],
+  "manual_hint": [
+    "أوقف «العمل دون اتصال» من قائمة «دون اتصال» أعلى الصفحة للاتصال بفقيه.",
+    "To reconnect, open Offline in the header and turn off Work offline."
+  ],
+  "text_pending": [
+    "التفريغ قيد التنزيل",
+    "Transcript download pending"
+  ],
+  "incompatible": [
+    "إصدار فقيه على الويب غير متوافق مع هذا الإصدار. يمكنك استخدام التنزيلات والتحقق من تحديثات التطبيق في الإعدادات.",
+    "The website is incompatible with this version of Faqieh. You can use Downloads and check for an app update in Settings."
+  ],
+  "connection": [
+    "الاتصال",
+    "Connection"
+  ],
+  "access": [
+    "الحساب",
+    "Account"
+  ],
+  "offline_effect": [
+    "يتوقف البث والتنزيل والتحقق من التحديثات.",
+    "Pauses streaming, downloads and update checks."
+  ],
+  "paused": [
+    "متوقف مؤقتًا",
+    "Paused"
+  ],
+  "empty_hint": [
+    "نزّل المواد من فقيه للاستماع إليها والبحث في تفريغاتها دون اتصال.",
+    "Download media from Faqieh to listen and search transcripts offline."
+  ]
+}

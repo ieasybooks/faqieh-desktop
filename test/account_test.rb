@@ -1,0 +1,97 @@
+require_relative "test_helper"
+
+class AccountTest < DesktopTest
+  def test_browser_exchange_is_bound_to_the_current_attempt_and_can_only_finish_once
+    login = Faqieh::BrowserLogin.new("https://faqieh.com", 41322)
+    assert_raises(ArgumentError) { login.start("unknown", "ar") }
+    first = URI(login.start("apple", "ar").first)
+    old = URI.decode_www_form(first.query).to_h.fetch("state")
+    login.cancel
+    refute login.receive("state" => old)
+    url, attempt = login.start("google", "en")
+    params = URI.decode_www_form(URI(url).query).to_h
+    assert_equal "41322", params["port"]
+    assert_equal "desktop", params["platform"]
+    login.cancel(old)
+    assert_equal :waiting, login.status(attempt)
+    refute login.receive("state" => old)
+    code = SecureRandom.urlsafe_base64(32)
+    assert login.receive("state" => params["state"], "code" => code)
+    refute login.receive("state" => params["state"], "code" => code)
+    assert_equal :ready, login.status(attempt)
+    assert_nil login.take(old)
+    path, grant = login.take(attempt)
+    assert_equal "/en/native/oauth/google", path
+    assert_equal code, grant[:code]
+    challenge = Base64.urlsafe_encode64(Digest::SHA256.digest(grant[:code_verifier]), padding: false)
+    assert_equal params["code_challenge"], challenge
+    assert_nil login.take(attempt)
+  end
+
+  def test_discarding_the_app_session_also_discards_delayed_responses
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    changed = 0
+    site = Faqieh::Site.new(catalog, @profile) { changed += 1 }
+    request = Struct.new(:request_method, :unparsed_uri) { def [](key) = nil }.new("GET", "/ar")
+    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+    upstream = Net::HTTPOK.new("1.1", "200", "OK")
+    upstream["X-Faqieh-Account"] = "12"
+    upstream["Set-Cookie"] = "remember=demo; Max-Age=3600; HttpOnly; Path=/; Secure"
+    def upstream.body = ""
+    catalog.define_singleton_method(:request) { |*| upstream }
+    site.visit(request, response)
+    assert site.signed_in?
+    assert_equal site.account_version.to_s, response["X-Faqieh-Account-Version"]
+    assert_nil response["X-Faqieh-Account"]
+    assert_includes @profile.get("cookies"), "remember"
+    catalog.define_singleton_method(:request) do |*|
+      site.clear
+      upstream
+    end
+    assert_raises(Faqieh::Site::Superseded) { site.visit(request, response) }
+    assert_equal 2, changed
+    refute Faqieh::Site.new(catalog, @profile).signed_in?
+    assert_equal "[]", @profile.get("cookies")
+    assert_nil @library.get("cookies")
+  end
+
+  def test_loading_a_sign_in_form_is_not_an_account_change
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    site = Faqieh::Site.new(catalog, @profile)
+    form = Net::HTTPOK.new("1.1", "200", "OK")
+    form["X-Faqieh-Account"] = "guest"
+    def form.body = ""
+    catalog.define_singleton_method(:request) { |*| form }
+    request = Net::HTTP::Get.new("/ar/users/sign_in")
+    before = site.account_version
+    2.times do
+      response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+      site.visit(request, response, path: request.path, method: "GET")
+      assert_equal before.to_s, response["X-Faqieh-Account-Version"]
+    end
+    refute site.signed_in?
+  end
+
+  def test_a_web_deployment_must_accept_the_desktop_protocol_before_display
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    site = Faqieh::Site.new(catalog, @profile)
+    request = Struct.new(:request_method, :unparsed_uri) { def [](key) = nil }.new("GET", "/ar")
+    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+    page = Net::HTTPOK.new("1.1", "200", "OK")
+    page["content-type"] = "text/html; charset=utf-8"
+    def page.body = "<!doctype html><title>Faqieh</title>"
+    catalog.define_singleton_method(:request) { |*| page }
+    assert_raises(Faqieh::Site::Incompatible) { site.visit(request, response) }
+    page["X-Faqieh-Desktop"] = "2"
+    assert_raises(Faqieh::Site::Incompatible) { site.visit(request, response) }
+    page["X-Faqieh-Desktop"] = "1"
+    site.visit(request, response)
+    assert_equal page.body, response.body
+  end
+
+  def test_external_links_must_be_web_addresses
+    %w[file:///tmp/secret javascript:confirmation https://person@example.com].each do |url|
+      assert_raises(ArgumentError) { Faqieh::Browser.open(url) }
+    end
+  end
+end

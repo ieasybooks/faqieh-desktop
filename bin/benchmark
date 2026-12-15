@@ -1,0 +1,85 @@
+#!/usr/bin/env ruby
+def elapsed
+  start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  yield
+  Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+end
+require "tmpdir"
+require_relative "../packaging/tokenizer"
+require_relative "../lib/faqieh/app"
+
+def measure(n)
+  runs = Array.new(n) { elapsed { yield } }.sort
+  runs[(0.95 * n).ceil - 1].round(3)
+end
+
+if ARGV.first == "launch"
+  profile = Faqieh::Profile.new(ARGV[1])
+  lib = Faqieh::Library.new(profile.library_path)
+  raise unless Faqieh::View.new(lib, profile, false).render("/downloads", {}).include?("data-saved-card")
+  lib.close
+  profile.close
+  exit
+end
+
+Tokenizer.build
+count = Integer(ENV.fetch("COUNT", 500_000))
+sample = ARGV.fetch(0)
+raise "Pass a sample WebM file" unless File.size?(sample)
+$stdout.sync = true
+Dir.mktmpdir("faqieh-scale-", ENV["TMPDIR"]) do |dir|
+  profile = Faqieh::Profile.new(dir)
+  library = Faqieh::Library.new(profile.library_path)
+  path = library.directory
+  n = [count, 10_000].min
+  puts "Creating #{count} media directories, #{n} timed transcripts"
+  (1..count).each_slice(1000) do |ids|
+    library.transaction do
+      ids.each do |id|
+        metadata = JSON.generate({id:, title:"مادة #{id}", duration:161, speakers:[], channels:[]})
+        library.run(<<~SQL, id, "مادة #{id}", metadata, id, id)
+          INSERT INTO media(id,title,metadata,type,state,total,individual,queued_at,saved_at)
+          VALUES(?,?,?,'audio/webm','saved',1,1,?,?)
+        SQL
+        library.run("INSERT INTO media_titles(rowid,terms) VALUES(?,?)", id, "مادة #{id}")
+        library.run("INSERT INTO authors VALUES (?,'speakers',?,?)", id, id, "Speaker #{id}")
+        folder = library.folder(id)
+        FileUtils.mkdir_p(folder)
+        file = File.join(folder, "audio.webm")
+        id > count - 3 ? FileUtils.cp(sample, file) : File.write(file, "x")
+        next if id > n
+        rows = [{"start_time"=>0, "end_time"=>56, "content"=>"مقدمة الدرس #{id}"},
+                {"start_time"=>56, "end_time"=>120, "content"=>"أَحْمَد يتحدث عن طلب العلم #{id}"},
+                {"start_time"=>120, "end_time"=>161, "content"=>"Conclusion #{id}"}]
+        File.write(library.transcript(id, "ar"), JSON.generate(rows))
+        library.run("INSERT INTO transcripts VALUES (?, 'ar', '1')", id)
+      end
+    end
+    puts ids.last if (ids.last % 100_000).zero?
+  end
+  id = library.get("uuid")
+  library.close
+  rebuild = elapsed do
+    Faqieh::Recovery.restore(path, id)
+    library = Faqieh::Library.new(path)
+    nil while library.rebuild_batch
+  end
+  size = File.size(File.join(path, "library.sqlite3"))
+  puts "Rebuild #{rebuild.round(2)}s, catalog with index #{size} bytes"
+  library.close
+  launch = measure(20) { system(RbConfig.ruby, __FILE__, "launch", dir, exception: true) }
+  library = Faqieh::Library.new(path)
+  terms = ["أحمد", "العِلم", "مقدمة", "طلب العلم", "Conclusion"].cycle
+  view = Faqieh::View.new(library, profile, false)
+  query = measure(100) do
+    page = view.render("/search/results", {"q"=>terms.next})
+    raise unless page.include?('data-search-result-kind="transcript"') && page.bytesize < 500_000
+  end
+  facets = measure(20) do
+    options = view.render("/search/filters/speakers", {"tab"=>"media", "q"=>"مادة"})
+    raise unless options.include?("Speaker ") && options.include?('loading="lazy"')
+  end
+  puts "p95 cold processes #{launch}s, warm first results #{query}s, speaker options across #{count} media #{facets}s"
+  library.close
+  profile.close
+end

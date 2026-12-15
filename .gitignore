@@ -3,3 +3,7 @@
 /dist/
 /vendor/bundle/
 .DS_Store
+/tmp/
+/runtime/
+/update.pem
+/native/

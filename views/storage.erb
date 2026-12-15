@@ -1,0 +1,7 @@
+<section data-storage-status role="status">
+  <%= icon("circle-alert") %>
+  <span><%= t(@issue || :readonly) %></span>
+  <% if @issue == "damaged" %>
+    <button class="pill" data-restore><%= t(:restore) %></button>
+  <% end %>
+</section>
