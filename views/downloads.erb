@@ -1,0 +1,50 @@
+<section class="flex flex-col gap-3.5">
+<header data-library-heading>
+  <h1><%= icon("download") %> <%= t(:downloads) %></h1>
+  <div class="actions" data-online>
+    <button class="pill" data-check-feed><%= icon("refresh-cw") %> <%= t(:check) %></button>
+    <a class="pill" data-open-home hidden href="/<%= @lang %>"><%= t(:open) %></a>
+  </div>
+</header>
+<p class="muted" data-incompatible hidden role="status"><%= t(:incompatible) %></p>
+<% %w[move_partial move_leftover].each do |key| %>
+  <% next unless (leftover = @profile.get(key)) && File.directory?(leftover) %>
+  <% next if File.identical?(leftover, @profile.library_path) %>
+  <p role="status"><%= t(:move_leftover) %> <bdi dir="ltr"><%= h(leftover) %></bdi></p>
+<% end %>
+<% if (pending = @profile.get("move_copy")) %>
+  <% target, staging, from = JSON.parse(pending).values_at("target", "staging", "from") %>
+  <% if File.identical?(from, @profile.library_path) && (copy = [staging, target].find { File.directory?(it) }) %>
+    <p role="status"><%= t(copy == staging ? :move_incomplete : :move_interrupted) %> <bdi dir="ltr"><%= h(copy) %></bdi></p>
+  <% end %>
+<% end %>
+<%= library_tabs %>
+<% @library.additions.each do |list| %>
+  <div class="actions" data-online>
+    <span><bdi><%= h(list["title"]) %></bdi> (<%= new_media(list["n"]) %>)</span>
+    <button class="pill" data-desktop-download="playlist" data-id="<%= list["id"] %>"><%= t(:remaining) %></button>
+  </div>
+<% end %>
+<% if @items.empty? %>
+  <section data-library-empty>
+    <%= icon(@issue ? "triangle-alert" : "hard-drive") %>
+    <h2><%= t(@issue || :empty) %></h2>
+    <% if @issue == "journal_path" && @journal_path %><bdi dir="ltr"><%= h(@journal_path) %></bdi><% end %>
+    <% unless @issue %><p class="muted" data-empty-hint><%= t(:empty_hint) %></p><% end %>
+    <div class="actions">
+      <button class="pill" data-existing><%= icon("folder-open") %><%= t(:existing) %></button>
+      <% if @issue %>
+        <button class="pill" data-create-library><%= icon("folder-input") %><%= t(:create_library) %></button>
+      <% end %>
+      <% if @issue == "damaged" %>
+        <button class="pill" data-restore><%= icon("rotate-ccw") %><%= t(:restore) %></button>
+      <% elsif !@issue %>
+        <button class="pill" data-retry <%= "disabled" if @profile.offline? %>><%= icon("refresh-cw") %><%= t(:retry) %></button>
+      <% end %>
+    </div>
+    <% unless @issue %><p class="muted" data-manual-hint hidden><%= t(:manual_hint) %></p><% end %>
+  </section>
+<% else %>
+  <%= catalog_grid %>
+<% end %>
+</section>

@@ -1,0 +1,4 @@
+<label data-offline-switch>
+  <span><%= t(:manual) %></span>
+  <input type="checkbox" role="switch" data-manual <%= "checked" if @profile.offline? %>>
+</label>
