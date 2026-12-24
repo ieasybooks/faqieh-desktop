@@ -1,0 +1,155 @@
+// Served only by the packaged-runtime test, after the app's own desktop.js.
+async function testWindow(nativeClicks, stream) {
+  const report = step => fetch('/window-test?' + new URLSearchParams({step}));
+  const hits = [
+    {id:1, q:'حفظ قرآن', time:164.134, language:'ar', name:'wav'},
+    {id:2, q:'الثانية', time:4, language:'ar', name:'webm-ar'},
+    {id:2, q:'third', time:9, language:'en', name:'webm-en'}
+  ];
+  function matches(hit, url) {
+    return url.pathname === '/_desktop/media/' + hit.id &&
+      Number(url.searchParams.get('t')) === hit.time && url.searchParams.get('language') === hit.language;
+  }
+  function search(hit) {
+    const query = new URLSearchParams({q:hit.q, tab:'transcript'});
+    location.assign('/_desktop/search?' + query);
+  }
+  async function selectResult(hit) {
+    for (let i = 0; i < 100; ++i) {
+      const link = [...document.querySelectorAll('[data-search-result-kind=transcript] p a[href]')]
+        .find(a => matches(hit, new URL(a.href)));
+      if (link?.querySelector('mark')) {
+        if (nativeClicks) link.dataset.windowHit = hit.name;
+        else link.click();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error('Missing highlighted result for ' + hit.q);
+  }
+  try {
+    if (!document.querySelector('[data-local]')) throw Error('Expected a local page');
+    if (location.pathname === '/_desktop/downloads') {
+      await report('downloads');
+      if (stream) { await testStreaming(); await report('stream'); }
+      for (const [font, text] of [
+        ['400 16px Gilroy', 'Test'], ['700 16px Gilroy', 'Bold'],
+        ['500 16px "Thmanyah Serif Display"', 'فقيه'],
+        ['400 16px NotoNaskhArabicUI', 'فقيه'], ['400 16px Kitab', 'قرآن']
+      ]) {
+        if (!(await document.fonts.load(font, text)).length) throw Error('Missing ' + font);
+      }
+      await report('fonts');
+      search(hits[0]);
+      return;
+    }
+    if (location.pathname === '/_desktop/search') {
+      const query = new URL(location.href).searchParams.get('q');
+      await selectResult(hits.find(hit => hit.q === query));
+      return;
+    }
+    const index = hits.findIndex(hit => matches(hit, new URL(location.href)));
+    if (index < 0) throw Error('Unexpected page ' + location.pathname);
+    const hit = hits[index];
+    const audio = document.querySelector('[data-study] audio');
+    if (!audio) throw Error('Missing player');
+    // The controller handles rejections by focusing the player. Observe its
+    // original promise so the test can distinguish rejection from a stall.
+    let playback = 'not requested';
+    const play = audio.play.bind(audio);
+    audio.play = (...args) => {
+      playback = 'pending';
+      const result = play(...args);
+      result.then(() => { playback = 'started'; }, error => { playback = String(error); });
+      return result;
+    };
+    if (index === 0) await report('search');
+    else audio.muted = true;
+    // Let the production controller do the seek and start playback.
+    for (let i = 0; i < 100; ++i) {
+      if (audio.error) throw Error(hit.name + ' playback error ' + audio.error.code);
+      if (!audio.paused && audio.currentTime > hit.time + 0.25 && audio.currentTime < hit.time + 4) {
+        if (index === 0 && !nativeClicks) {
+          const start = performance.now();
+          let previous = audio.currentTime;
+          while (performance.now() - start < 35000) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            if (audio.paused || audio.error || audio.currentTime < previous) throw Error('Interrupted after seek');
+            previous = audio.currentTime;
+          }
+          if (previous - hit.time < 30) throw Error('Playback stalled after seek');
+        }
+        audio.pause();
+        await report(hit.name);
+        if (hits[index + 1]) search(hits[index + 1]);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error(hit.name + ' playback stopped at ' + audio.currentTime +
+      ', play=' + playback + ', paused=' + audio.paused + ', readyState=' + audio.readyState +
+      ', seeking=' + audio.seeking + ', visibility=' + document.visibilityState);
+  } catch (error) {
+    await report(String(error));
+  }
+}
+
+async function testStreaming() {
+  const audio = document.createElement('audio');
+  audio.muted = true;
+  document.body.append(audio);
+  async function until(predicate, operation, media = audio) {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (predicate()) return;
+      if (media.error && media === audio) throw Error(operation + ' error ' + media.error.code);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error(operation + ' timed out at ' + media.currentTime);
+  }
+  try {
+    audio.src = '/test-stream';
+    audio.play().catch(() => {});
+    await until(() => audio.currentTime > 0.1, 'Stream startup');
+    if (!Number.isFinite(audio.duration) || audio.duration < 170) throw Error('Invalid stream duration');
+    audio.currentTime = 135;
+    await until(() => !audio.seeking && audio.currentTime > 135.1, 'Forward seek');
+    audio.currentTime = 2;
+    await until(() => !audio.seeking && audio.currentTime > 2.1 && audio.currentTime < 5, 'Backward seek');
+    audio.src = '/test-stream?interrupt=armed';
+    audio.play().catch(() => {});
+    await until(() => audio.readyState >= 2 && audio.currentTime > 0.1, 'Startup before interruption');
+    if (!(await fetch('/test-stream-cut')).ok) throw Error('No active stream to interrupt');
+    await until(() => audio.error, 'Truncated stream');
+    if (audio.error.code !== MediaError.MEDIA_ERR_NETWORK) throw Error('Expected a network interruption');
+  } finally {
+    audio.pause();
+    audio.remove();
+  }
+
+  // Failed <source> loads can leave WebKit without an audio.error.
+  const {Listening} = await import('/_desktop/playback.mjs');
+  const player = document.createElement('audio');
+  player.muted = true;
+  player.preload = 'metadata';
+  const source = document.createElement('source');
+  source.type = 'audio/webm';
+  source.src = '/_desktop/audio/99001?v=test-version';
+  let failed = false;
+  source.addEventListener('error', () => { failed = true; });
+  player.append(source);
+  const listening = new Listening(player, '99001', {});
+  const update = () => listening.update({cards:{}, online:true});
+  document.body.append(player);
+  update();
+  const poll = setInterval(update, 250);
+  try {
+    player.play().catch(() => {});
+    await until(() => failed && !player.paused && player.currentTime > 0.1, 'Child source recovery', player);
+    if (!player.currentSrc.includes('source=stream&v=test-version')) throw Error('Wrong recovery source');
+  } finally {
+    clearInterval(poll);
+    listening.disconnect();
+    player.pause();
+    player.remove();
+  }
+}

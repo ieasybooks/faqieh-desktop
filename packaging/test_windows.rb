@@ -1,0 +1,118 @@
+require "digest"
+require "fileutils"
+require "socket"
+require "tmpdir"
+
+# Setup registers Start menu shortcuts and an uninstall entry. Only exercise
+# it on a fresh hosted runner, never over a developer's installation or data.
+abort "Expected a disposable Windows runner" unless Gem.win_platform? &&
+  ENV["GITHUB_ACTIONS"] == "true" && ENV["RUNNER_ENVIRONMENT"] == "github-hosted"
+home = ENV.fetch("LOCALAPPDATA")
+root = File.join(home, "Programs", "Faqieh")
+abort "Existing Faqieh installation" if File.exist?(root) || File.exist?(File.join(home, "com.faqieh.desktop.online"))
+
+version = ENV.fetch("FAQIEH_VERSION")
+setup = File.expand_path("dist/Faqieh-#{version}-windows-x86_64-setup.exe").tr("/", "\\")
+system(setup, "--silent", exception: true)
+config = File.join(root, "desktop.conf")
+raise "Wrong installed version" unless File.readlines(config, chomp: true).include?("version=#{version}")
+system(RbConfig.ruby, "packaging/test_runtime.rb", root, exception: true)
+
+# WebView2 150+ ignores WEBVIEW2_* environment overrides on elevated hosts
+# (MicrosoftEdge/WebView2Feedback#5640). This runner is disposable. Limit
+# each setting to the test executable and remove it before updater tests.
+def webview_setting(name, value)
+  reg = File.join(ENV.fetch("SystemRoot"), "System32", "reg.exe")
+  key = "HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\#{name}"
+  target = [key, "/v", "Faqieh.exe"]
+  if system(reg, "query", *target, out: File::NULL, err: File::NULL)
+    raise "Existing WebView2 setting for Faqieh.exe: #{name}"
+  end
+  system(reg, "add", *target, "/t", "REG_SZ", "/d", value, in: File::NULL, exception: true)
+  begin
+    yield
+  ensure
+    system(reg, "delete", *target, "/f", exception: true)
+  end
+end
+
+port = TCPServer.open("127.0.0.1", 0) { it.addr[1] }
+cache = File.join(ENV.fetch("RUNNER_TEMP"), "WebView2-#{port}").tr("/", "\\")
+flags = "--disable-audio-output --remote-debugging-port=#{port}"
+# Still exercise rollback and replacement if playback fails. Both are required.
+played = webview_setting("UserDataFolder", cache) do
+  webview_setting("AdditionalBrowserArguments", flags) do
+    system({"FAQIEH_TEST_INPUT_PORT"=>port.to_s}, RbConfig.ruby,
+           "packaging/test_runtime.rb", root, File.join(root, "Faqieh.exe"))
+  end
+end
+
+# Model an installer with only part of the runtime in its archive.
+def incomplete_setup(setup)
+  path = File.join(ENV.fetch("RUNNER_TEMP"), "partial-setup.exe")
+  FileUtils.cp(setup, path)
+  Dir.mktmpdir do |dir|
+    Dir.mkdir(File.join(dir, "runtime"))
+    File.write(File.join(dir, "runtime", "partial"), "incomplete")
+    system("tar.exe", "-a", "-cf", "partial.zip", "runtime", chdir: dir, exception: true)
+    archive = File.binread(File.join(dir, "partial.zip"))
+    File.open(path, "r+b") do |file|
+      file.seek(-4096, IO::SEEK_END)
+      list = file.read(4096)
+      runtime = list.match(/^folder=runtime\.zip\|(\d+)\|(\d+)$/) || raise("Missing runtime archive")
+      raise "Unexpected archive size" unless archive.bytesize < runtime[2].to_i
+      file.seek(runtime[1].to_i)
+      file.write(archive)
+      list.sub!(runtime[0], "folder=runtime.zip|#{runtime[1]}|#{archive.bytesize}")
+      file.seek(-4096, IO::SEEK_END)
+      file.write(list.ljust(4096, "\0"))
+    end
+  end
+  path
+end
+
+# The real helper runs outside the directory it replaces.
+helper = File.join(ENV.fetch("RUNNER_TEMP"), "FaqiehUpdate.exe")
+FileUtils.cp(File.join(root, "app/runtime/FaqiehUpdate.exe"), helper)
+marker = File.join(root, "previous-build")
+File.write(marker, "original")
+digest = Digest::SHA256.file(setup).hexdigest
+env = {"WERB_QUIT_AFTER"=>"15", "FAQIEH_SITE"=>"https://offline.localhost"}
+wait_for_exit = <<~'POWERSHELL'
+  $root = [IO.Path]::GetFullPath($env:FAQIEH_TEST_ROOT) + '\'
+  $deadline = [DateTime]::UtcNow.AddSeconds(45)
+  while ($true) {
+    $running = Get-Process -Name Faqieh,werb-serve,ruby -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }
+    if (!$running) { exit 0 }
+    if ([DateTime]::UtcNow -ge $deadline) { throw "Faqieh did not exit after the update test" }
+    Start-Sleep -Milliseconds 250
+  }
+POWERSHELL
+partial = incomplete_setup(setup)
+raise "Partial reinstall succeeded" if system(partial, "--silent")
+raise "Leftover staging folder" unless Dir["#{root}.{setup,old}-*"].empty?
+raise "Partial reinstall damaged the original" unless File.exist?(marker) && File.file?(File.join(root, "runtime/bin/ruby.exe"))
+[[setup, version, "0" * 64, 3], [setup, "0.0.0", digest, 5],
+ [partial, version, Digest::SHA256.file(partial).hexdigest, 5], [setup, version, digest, 0]].each do |path, expected, checksum, code|
+  system(env, helper, root, path, expected, checksum, "2147483647", "2147483647")
+  raise "Updater returned #{$?.inspect}, expected #{code}" unless $?.exitstatus == code
+  raise "Unexpected rollback" unless File.exist?(marker) == (code != 0)
+  raise "Damaged installation" unless File.readlines(config, chomp: true).include?("version=#{version}")
+  raise "Lost runtime" unless File.file?(File.join(root, "runtime/bin/ruby.exe"))
+  raise "Leftover installation" unless Dir["#{root}.{previous,incomplete,setup,old}-*"].empty?
+  puts "Windows installer verification passed (exit #{code})"
+  # The helper relaunches the app after both rollback and replacement.
+  next if code == 3
+  system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+         "-Command", wait_for_exit, exception: true)
+end
+system(RbConfig.ruby, "packaging/test_runtime.rb", root, exception: true)
+abort "Windows playback verification failed" unless played
+unless ENV["FAQIEH_PUBLISH"] == "true"
+  require_relative "test_update"
+  WindowUpgrade.windows(root, partial) do
+    system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+           "-Command", wait_for_exit, exception: true)
+  end
+end
