@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "files": {
+    "ar.html": "fa8178eafb728325c0f7e3fbfdbed80a47d0a03d59c1d3c99c72c1e3b85b87a2",
+    "en.html": "f895c905d0afdafedd4aff8f64da85023db5df4aabd2fc4ca45d3bb7e69da680",
+    "ar-search.html": "1480f1db408416152087da29f5ade7ceaed1ea52e970fa46a9129b586b3542a4",
+    "en-search.html": "2833d8a7b5e647b510be8c03421d3fe5d7a58c18797ce247aa74c5f4ee781474",
+    "components.json": "6b1fb51d7fe1de62af4e305072de80f1c69b67c869a4aa828dadc2e966f2ee25",
+    "icons.json": "61f44b66c2c02a4f108ce495d445fb3487088002c47b3191e01b7a7b12045000",
+    "portraits.json": "9f5faadf475b721a19bbb6455710f23642e692a5fea864c8b919d2b3ebc177f6",
+    "faqieh.css": "259ebbf46a96fd96d8260759ffcc743ddcfd2a05f7fd24767534f115db02eb67",
+    "controls.js": "a727590ac04834ff5368e447ad5d4d26e71e0d62b318ae7f1e7df377ddb638a2",
+    "theme.js": "1b6f36cdeb7600b2fe87104626dbf94923ffb0e47727bd8ca9257ced85bfd1c5",
+    "faqieh-main-arabic-logo.svg": "736483a362c88ce009338d37847cc8b9bc318202be1767fde004fa13af6161b1",
+    "faqieh-white-arabic-logo.svg": "d1c50e250b78053407953e313ce88a14c6352be28a49eebc44c98b79c1af4836",
+    "sacred-landmarks-wide-v3.svg": "bd2119e3b40656dea381b8b0a60e713f970385cdf8de0f109b1f6074fab8fb0f",
+    "sacred-landmarks-tall-v3.svg": "26949975aa0ed38b2df8ffe0bb6875ef8c27b858c823c9685384970e1c75f131",
+    "Gilroy-Regular.woff2": "4f02e60f0e1436a435dffbf70d35c4458968f4ee0fb57fad4144323603ee9203",
+    "Gilroy-Bold.woff2": "e7b9142665ae6965fa2bbe92cc911c37f98887406ffb01377e0e37ec5aecda6e",
+    "ThmanyahSerifDisplay-Medium.woff2": "790d4d6940961a99a5205a6dc7753d67ec89e4d89fdb3d7b0f0fecbba698bafd",
+    "NotoNaskhArabicUI.woff2": "7fa7c1859809d20904ecb7f8bdf044cd7255b356f42ccef18cc3b27dfffe0bf5",
+    "NotoNaskhArabicUI-Numerals.woff2": "edbf01cfef0ce641c2d5087747b216043f28f6462de214007f15d81117c84edc",
+    "Kitab-Regular.woff2": "1f136c24d6b4ff1c9cc17b3b84cb9232246f82c905f0efab0a98fb3adb0c15cc"
+  }
+}
