@@ -1,0 +1,471 @@
+require_relative "downloads"
+require_relative "dialog"
+
+module Faqieh
+  class Storage
+    Blocked = Class.new(StandardError)
+    attr_reader :library, :downloads, :issue, :generation, :moving, :journal_path
+
+    def initialize(profile, catalog, active:, &on_activate)
+      @on_activate = on_activate
+      @profile, @catalog, @active = profile, catalog, active
+      @lock = Monitor.new
+      @generation = 0
+      connect
+    end
+
+    def use(&block) = @lock.synchronize(&block)
+
+    def moving? = !moving.nil?
+    def read_only? = moving? || library.read_only?
+
+    def stop
+      use do
+        downloads&.stop
+        library&.close
+      end
+    end
+
+    def poll
+      use do
+        return if moving?
+        path = @profile.library_path
+        file = File.join(path, "library.sqlite3")
+        if %w[missing library_busy journal_path journal_readonly].include?(issue)
+          connect if File.file?(file)
+        elsif !issue && (!File.file?(file) || writable?(path) == library.read_only? || @identity != identity(file))
+          connect
+        end
+      end
+    rescue SQLite3::Exception, SystemCallError
+      use { replace(Library.new(nil), "missing") }
+    end
+
+    def open(folder)
+      use do
+        raise ArgumentError if moving?
+        path = File.realpath(folder)
+        return if !issue && library.mounted? && File.identical?(path, library.directory)
+        pending = pending_move
+        if File.basename(path).match?(/\AFaqieh Library\.[0-9a-f]+\.part\z/i) ||
+            (pending && File.identical?(path, pending["staging"]))
+          raise Blocked, "move_incomplete"
+        end
+        if pending && File.identical?(path, pending["target"]) &&
+            File.identical?(@profile.library_path, pending["from"]) && library.mounted?
+          verify_existing(pending["from"], path)
+        end
+        candidate = load_existing(path)
+        replace(candidate)
+      ensure
+        candidate&.close unless library.equal?(candidate)
+      end
+    end
+
+    def create(parent)
+      use do
+        raise ArgumentError if moving?
+        path = File.join(File.realpath(parent), "Faqieh Library")
+        raise Blocked, "destination_exists" if File.exist?(path) || File.symlink?(path)
+        staging = "#{path}.#{SecureRandom.hex(6)}.part"
+        Dir.mkdir(staging, 0o700)
+        staged = identity(staging)
+        Library.new(staging, lease: lock_library(staging)).close
+        raise Blocked, "destination_exists" if File.exist?(path) || File.symlink?(path)
+        raise IOError unless identity(staging) == staged
+        File.rename(staging, path)
+        staging = path
+        sync_directory(File.dirname(path))
+        candidate = load_existing(path)
+        replace(candidate)
+      ensure
+        unless candidate && candidate.equal?(library)
+          candidate&.close
+          discard_copy(staging, staged) if staged
+        end
+      end
+    end
+
+    def move(parent)
+      from, target, source = use do
+        raise ArgumentError if moving? || library.read_only?
+        from = File.realpath(library.directory)
+        target = File.join(File.realpath(parent), "Faqieh Library")
+        raise ArgumentError if target.start_with?(from + File::SEPARATOR) || File.symlink?(target)
+        downloads.stop
+        @moving = "copy"
+        [from, target, library]
+      end
+      begin
+        id = @profile.get("library_id")
+        pending = pending_move
+        if pending && pending["target"] == target && pending["from"] == from && pending["id"] == id
+          # A crash may have happened on either side of the final rename.
+          previous = pending.fetch("staging")
+          if File.exist?(target)
+            raise Blocked, "move_changed" unless identity(target) == pending["identity"]
+            verify_existing(from, target)
+            resumed = true
+          elsif File.directory?(previous)
+            clean_staging(previous, from, pending["identity"])
+          end
+        end
+        unless resumed
+          raise Blocked, "destination_exists" if File.exist?(target)
+          staging = "#{target}.#{SecureRandom.hex(6)}.part"
+          Dir.mkdir(staging, 0o700)
+          staged = identity(staging)
+          @profile.set("move_copy", JSON.generate(from:, target:, staging:, identity: staged, id:))
+          copy_files(from, staging)
+          raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
+          load_existing(staging, id).close
+          File.rename(staging, target)
+          staging = target
+          sync_directory(File.dirname(target))
+        end
+        candidate = load_existing(target, id)
+        use do
+          raise IOError unless library.equal?(source) && source.mounted?
+          replace(candidate, moved_from: from)
+          staged = nil
+        end
+        @moving = "finish"
+        # The switch is committed. A locked file on the old volume should
+        # leave a cleanup notice, never report a failed move or undo it.
+        begin
+          if source.mounted? && candidate.mounted?
+            lease = lock_library(from)
+            clear_source(from, target)
+            @profile.set("move_leftover", nil) if (Dir.children(from) - ["library.lock"]).empty?
+          end
+        rescue Blocked, SQLite3::Exception, SystemCallError, IOError
+          # Downloads names the old folder for manual cleanup.
+        ensure
+          lease&.close
+        end
+      ensure
+        candidate&.close unless candidate.equal?(library)
+        discard_copy(staging, staged) if staged && library.equal?(source)
+        use do
+          @moving = nil
+          activate if source.equal?(library)
+          downloads.start unless library.read_only?
+        end
+      end
+    end
+
+    def verify_existing(from, target)
+      [[from, target], [target, from]].each do |original, copy|
+        each_copy(original, copy) do |a, b|
+          raise Blocked, "move_changed" unless File.file?(a) && !File.symlink?(a) && FileUtils.compare_file(a, b)
+        end
+      end
+    end
+
+    def restore
+      use do
+        raise ArgumentError if moving? || issue != "damaged"
+        begin
+          path, id = @profile.library_path, @profile.get("library_id")
+          lease = lock_library(path)
+          check_journal_paths(path)
+          # The write may have failed in the attached recovery database.
+          # Reopen a sound primary to repair it without rebuilding the index.
+          if healthy_catalog?(path, id)
+            candidate = load_existing(path, id, lease:)
+            lease = nil
+            return replace(candidate)
+          end
+          Recovery.restore(path, id)
+        ensure
+          lease&.close
+        end
+        connect
+      end
+    end
+
+    def damaged
+      use { replace(Library.new(nil), "damaged") }
+    end
+
+    private
+
+    def pending_move = JSON.parse(@profile.get("move_copy") || "null")
+
+    def clean_staging(previous, from, expected)
+      if !File.symlink?(previous) && identity(previous) == expected
+        clear_source(previous, from)
+        Dir.rmdir(previous) if Dir.empty?(previous)
+      end
+    rescue SystemCallError, IOError
+      # A locked or unplugged copy must not block a fresh move.
+    ensure
+      @profile.set("move_partial", previous) if File.directory?(previous)
+    end
+
+    def healthy_catalog?(path, expected)
+      file = File.join(path, "library.sqlite3")
+      raise ArgumentError if File.symlink?(file)
+      return false unless File.file?(file)
+      SQLite3::Database.new(file, readwrite: true) do |db|
+        return false unless db.get_first_value("PRAGMA quick_check") == "ok"
+        return false unless db.get_first_value("SELECT 1 FROM sqlite_schema WHERE name='settings'")
+        uuid = db.get_first_value("SELECT value FROM settings WHERE key='uuid'")
+        raise ArgumentError if uuid && uuid != expected
+        return !!uuid && !!db.get_first_value("SELECT 1 FROM sqlite_schema WHERE name='media'")
+      end
+    rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
+      false
+    end
+
+    def connect
+      path = @profile.library_path
+      id = @profile.get("library_id")
+      file = File.join(path, "library.sqlite3")
+      @journal_path = nil
+      if !id && path == File.join(@profile.directory, "Library") && writable?(path)
+        FileUtils.mkdir_p(path, mode: 0o700)
+        replace(initial_library(path))
+      elsif !File.file?(file)
+        replace(Library.new(nil), File.file?(File.join(path, Recovery::FILE)) ? "damaged" : "missing")
+      else
+        replace(load_existing(path, id))
+      end
+    rescue Blocked => error
+      replace(Library.new(nil), error.message)
+    rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
+      damaged
+    rescue SQLite3::Exception, SystemCallError, ArgumentError
+      replace(Library.new(nil), "missing")
+    end
+
+    # The default folder can be interrupted before the first UUID is
+    # committed. Never infer a blank library from a missing registered drive.
+    def initial_library(path)
+      lease = lock_library(path)
+      check_journal_paths(path)
+      files = {"library.sqlite3" => "settings", Recovery::FILE => "copy_settings"}
+      initialized = File.exist?(File.join(path, "media")) || files.any? do |name, table|
+        file = File.join(path, name)
+        raise ArgumentError if File.symlink?(file)
+        next false unless File.file?(file)
+        begin
+          db = SQLite3::Database.new(file, readwrite: true)
+          db.get_first_value("SELECT 1 FROM sqlite_schema WHERE name=?", [table]) &&
+            db.get_first_value("SELECT value FROM #{table} WHERE key='uuid'")
+        ensure
+          db&.close
+        end
+      end
+      return load_existing(path, lease:) if initialized
+
+      files.each_key { |name| preserve_database(File.join(path, name)) }
+      Library.new(path, lease:)
+    rescue StandardError
+      lease&.close
+      raise
+    end
+
+    def preserve_database(file)
+      damaged = "#{file}.damaged-#{SecureRandom.hex(6)}"
+      ["", "-journal", "-wal", "-shm"].each do |suffix|
+        File.rename(file + suffix, damaged + suffix) if File.exist?(file + suffix)
+      end
+    end
+
+    def load_existing(path, expected = nil, lease: nil)
+      file = File.join(path, "library.sqlite3")
+      raise ArgumentError unless File.file?(file) && !File.symlink?(file)
+      writable = writable?(path)
+      lease ||= lock_library(path) if writable
+      check_journal_paths(path)
+      # A read-only probe cannot roll back a journal left by an interrupted write.
+      if writable && File.file?("#{file}-journal")
+        SQLite3::Database.new(file, readwrite: true) { |db| db.get_first_value("PRAGMA schema_version") }
+      end
+      if expected && File.file?(File.join(path, Recovery::FILE))
+        # A zero-length SQLite database opens successfully but has no catalog.
+        SQLite3::Database.new(file, readonly: true) do |db|
+          if !db.get_first_value("SELECT 1 FROM sqlite_schema WHERE name='settings'") ||
+              !db.get_first_value("SELECT value FROM settings WHERE key='uuid'")
+            raise SQLite3::CorruptException
+          end
+        end
+      end
+      probe = Library.new(path, readonly: true)
+      uuid = probe.get("uuid")
+      raise ArgumentError if uuid.to_s.empty? || (expected && uuid != expected)
+      probe.run("SELECT id,title,saved_at FROM media LIMIT 1")
+      return probe unless writable
+      backup = File.join(path, Recovery::FILE)
+      if File.file?(backup) && !File.symlink?(backup)
+        begin
+          db = SQLite3::Database.new(backup, readwrite: true)
+          raise SQLite3::CorruptException unless db.get_first_value("PRAGMA quick_check") == "ok"
+          tables = db.execute("SELECT name FROM sqlite_schema WHERE type='table'").flatten
+          raise SQLite3::CorruptException unless Recovery::TABLES.all? { tables.include?("copy_#{it}") }
+          raise ArgumentError unless db.get_first_value("SELECT value FROM copy_settings WHERE key='uuid'") == uuid
+        rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
+          db&.close
+          raise unless probe.first("PRAGMA quick_check").values.first == "ok"
+          preserve_database(backup)
+        ensure
+          db.close if db && !db.closed?
+        end
+      end
+      probe.close
+      Library.new(path, lease:)
+    rescue SQLite3::ReadOnlyException
+      lease&.close
+      probe&.close
+      raise Blocked, "journal_readonly"
+    rescue StandardError
+      lease&.close
+      probe&.close
+      raise
+    end
+
+    def lock_library(path)
+      file = File.join(path, "library.lock")
+      raise ArgumentError if File.symlink?(file)
+      lease = File.open(file, File::RDWR | File::CREAT, 0o600)
+      return lease if lease.flock(File::LOCK_EX | File::LOCK_NB)
+      raise Blocked, "library_busy"
+    rescue StandardError
+      lease&.close
+      raise
+    end
+
+    def check_journal_paths(path)
+      # A super-journal may outlive both rollback journals. Only a journal
+      # whose trailer points at it could still be part of that transaction.
+      journals = ["library.sqlite3", Recovery::FILE].filter_map do |name|
+        file = File.join(path, "#{name}-journal")
+        next unless File.file?(file)
+        raise Blocked, "journal_path" if File.symlink?(file)
+        File.open(file, "rb") do |io|
+          next if io.size < 16
+          io.seek(-16, IO::SEEK_END)
+          length, _, magic = io.read(16).unpack("NNa8")
+          next unless magic == "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7".b
+          raise Blocked, "journal_path" unless length.between?(1, [io.size - 16, 65_536].min)
+          io.seek(-16 - length, IO::SEEK_END)
+          io.read(length).force_encoding("UTF-8").tr("\\", "/")
+        end
+      end
+      journals.uniq.each do |journal|
+        next unless File.basename(journal).start_with?("library.sqlite3-mj")
+        next unless File.exist?(File.join(path, File.basename(journal)))
+        original = File.dirname(journal)
+        next if File.identical?(original, path)
+        @journal_path = original
+        raise Blocked, "journal_path"
+      end
+    end
+
+    def identity(file) = File.stat(file).then { [it.dev, it.ino] }
+
+    def writable?(path)
+      [path, File.join(path, "library.sqlite3"), File.join(path, Recovery::FILE)].all? do |item|
+        !File.exist?(item) || (File.writable?(item) && (File.stat(item).mode & 0o222).positive?)
+      end
+    end
+
+    def replace(candidate, issue = nil, moved_from: nil)
+      return candidate.close if issue && issue == @issue
+      unless issue
+        file_id = identity(File.join(candidate.directory, "library.sqlite3"))
+        @profile.transaction do
+          default = File.join(@profile.directory, "Library")
+          @profile.set("library", File.identical?(candidate.directory, default) ? nil : candidate.directory)
+          pending = pending_move
+          if moved_from || (pending && File.identical?(candidate.directory, pending["target"]))
+            @profile.set("move_copy", nil)
+          end
+          @profile.set("move_leftover", moved_from) if moved_from
+          %w[move_leftover move_partial].each do |key|
+            value = @profile.get(key)
+            @profile.set(key, nil) if value && File.identical?(value, candidate.directory)
+          end
+          @profile.set("library_id", candidate.get("uuid"))
+        end
+        @identity = file_id
+      end
+      stop
+      @library, @issue = candidate, issue
+      @generation += 1
+      activate
+      downloads.start unless read_only?
+    end
+
+    def activate
+      @downloads = Downloads.new(library, @catalog, active: @active)
+      @on_activate&.call(@downloads)
+    end
+
+    def copy_files(from, target)
+      %w[library.sqlite3 recovery.sqlite3 media images queue.paused queue.reserve].each do |name|
+        original = File.join(from, name)
+        next unless File.exist?(original)
+        raise ArgumentError if File.symlink?(original)
+        FileUtils.cp_r(original, target)
+      end
+      @moving = "verify"
+      each_copy(from, target, sync: true) do |source, copy|
+        sync_copy(copy)
+        raise IOError unless FileUtils.compare_file(source, copy)
+      end
+    end
+
+    def sync_copy(copy)
+      mode = File.stat(copy).mode & 0o777
+      readonly = (mode & 0o200).zero?
+      File.chmod(mode | 0o200, copy) if readonly
+      File.open(copy, "r+", &:fsync)
+    ensure
+      File.chmod(mode, copy) if readonly
+    end
+
+    def sync_directory(path)
+      File.open(path, &:fsync) unless Gem.win_platform?
+    rescue Errno::EINVAL, Errno::ENOTSUP
+      # Some removable filesystems don't support directory fsync.
+    end
+
+    def each_copy(from, target, sync: false)
+      Dir.each_child(target) do |name|
+        next if name == "library.lock"
+        source, copy = File.join(from, name), File.join(target, name)
+        raise ArgumentError if File.symlink?(copy)
+        if File.directory?(copy)
+          each_copy(source, copy, sync:) { |a,b| yield a,b }
+        else
+          yield source, copy
+        end
+      end
+      sync_directory(target) if sync
+    end
+
+    def discard_copy(path, staged)
+      FileUtils.rm_rf(path) if !File.symlink?(path) && identity(path) == staged
+    rescue SystemCallError
+      # The destination may have been unplugged during the copy.
+    end
+
+    def clear_source(from, target)
+      drives = [identity(from), identity(target)]
+      each_copy(from, target) do |source, copy|
+        break unless drives == [identity(from), identity(target)]
+        next if File.symlink?(source) || !File.file?(source)
+        next unless File.realpath(source).start_with?(File.realpath(from) + File::SEPARATOR)
+        next unless FileUtils.compare_file(source, copy)
+        File.delete(source)
+      end
+      return unless drives == [identity(from), identity(target)]
+      Dir.glob("{media,images}{,/**/*}", base: from).sort.reverse_each do |name|
+        folder = File.join(from, name)
+        Dir.rmdir(folder) if !File.symlink?(folder) && File.directory?(folder) && Dir.empty?(folder)
+      end
+    end
+  end
+end

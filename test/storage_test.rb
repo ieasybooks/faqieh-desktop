@@ -1,0 +1,548 @@
+require_relative "test_helper"
+
+class StorageTest < DesktopTest
+  def mount
+    @library.close
+    @storage = Faqieh::Storage.new(@profile, nil, active: -> { false })
+  end
+
+  def teardown
+    @storage&.stop
+    super
+  end
+
+  def test_interrupted_catalog_and_recovery_writes_are_rolled_back_on_open
+    save
+    @library.index(268454, "en", [segment(12, "original")], "v1")
+    @library.close
+    script = <<~RUBY
+      require "sqlite3"
+      db = SQLite3::Database.new(ARGV.fetch(0))
+      db.execute("PRAGMA cache_size=3")
+      db.execute("BEGIN IMMEDIATE")
+      db.execute("UPDATE " + ARGV.fetch(1) + " SET title=zeroblob(512000)")
+      exit! 0
+    RUBY
+    {"library.sqlite3"=>"media", "recovery.sqlite3"=>"copy_media"}.each do |name, table|
+      file = File.join(@profile.library_path, name)
+      system(RbConfig.ruby, "-e", script, file, table, exception: true)
+      assert_raises(SQLite3::ReadOnlyException) do
+        SQLite3::Database.new(file, readonly: true) { |db| db.get_first_value("SELECT title FROM #{table}") }
+      end
+    end
+    mount
+    assert_nil @storage.issue
+    assert_equal media["title"], @storage.library.saved(268454)["title"]
+    assert_equal media["title"], @storage.library.first("SELECT title FROM recovery.copy_media")["title"]
+    assert_equal [12], @storage.library.search("original").map { it["start"] }
+  end
+
+  def test_disconnection_never_creates_a_replacement_at_the_same_path
+    save
+    mount
+    folder = @profile.library_path
+    # Windows cannot rename a directory while SQLite holds open files inside it.
+    @storage.stop if Gem.win_platform?
+    File.rename(folder, "#{folder}.offline")
+    @storage.poll
+    refute File.exist?(folder)
+    assert_equal "missing", @storage.issue
+    refute @storage.library.any?
+    Faqieh::Library.new(folder).close
+    generation = @storage.generation
+    @storage.poll
+    assert_equal "missing", @storage.issue
+    assert_equal generation, @storage.generation
+    File.rename(folder, "#{folder}.other")
+    File.rename("#{folder}.offline", folder)
+    @storage.poll
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+  end
+
+  def test_switch_move_and_read_only_access
+    save
+    @library.index(268454, "ar", [segment(56, "المكتبة")], "a")
+    @library.enqueue(media(10))
+    FileUtils.mkdir_p(@library.folder(10))
+    File.write(@library.partial(10), "abc")
+    @profile.set("private", "private profile data")
+    original = @profile.library_path
+    external = File.join(@dir, "external")
+    Faqieh::Library.new(external).close
+    mount
+    @storage.open(external)
+    refute @storage.library.any?
+    assert_equal 0, @storage.library.queue_count
+    File.chmod(0o444, File.join(original, "library.sqlite3"))
+    @storage.open(original)
+    assert @storage.library.read_only?
+    assert_equal [56], @storage.library.search("المكتبة").map { it["start"] }
+    assert_equal 1, @storage.library.queue_count
+    File.chmod(0o600, File.join(original, "library.sqlite3"))
+    @storage.poll
+    refute @storage.library.read_only?
+    File.chmod(0o444, @storage.library.audio(@storage.library.saved(268454))) unless Gem.win_platform?
+    @storage.move(external)
+    moved = @profile.library_path
+    assert_equal File.join(File.realpath(external), "Faqieh Library"), moved
+    refute File.exist?(@library.audio(@storage.library.saved(268454)))
+    assert_equal "abc", File.read(@storage.library.partial(10))
+    assert_equal "abcdefgh", File.read(@storage.library.audio(@storage.library.saved(268454)))
+    assert_nil @storage.library.get("private")
+    fresh = Faqieh::Profile.new(File.join(@dir,"fresh"))
+    portable = Faqieh::Storage.new(fresh, nil, active: -> { false })
+    assert_raises(Faqieh::Storage::Blocked) { portable.open(moved) }
+    @storage.stop
+    portable.open(moved)
+    assert_equal "المكتبة", portable.library.search("المكتبة").first["body"]
+  ensure
+    portable&.stop
+    fresh&.close
+  end
+
+  def test_an_interrupted_two_file_commit_needs_its_original_mount_path
+    save
+    folder = @profile.library_path
+    journal = File.join(folder, "library.sqlite3-mjABC123")
+    File.binwrite(journal, File.join(@dir, "previous", "library.sqlite3-journal") + "\0")
+    original = File.join(@dir, "previous", File.basename(journal))
+    trailer = [original.bytesize, original.bytes.sum].pack("NN") + "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7".b
+    File.binwrite(File.join(folder, "library.sqlite3-journal"), original.b + trailer)
+    mount
+    assert_equal "journal_path", @storage.issue
+    assert_equal File.join(@dir, "previous"), @storage.journal_path
+    assert File.exist?(journal)
+    File.unlink(journal)
+    @storage.poll
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+  end
+
+  def test_unreferenced_super_journal_does_not_block_a_relocated_library
+    save
+    journal = File.join(@profile.library_path, "library.sqlite3-mjOLD")
+    File.binwrite(journal, "/previous/library.sqlite3-journal\0")
+    File.binwrite(File.join(@profile.library_path, "library.sqlite3-journal"), "\0" * 1024)
+    mount
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+  end
+
+  def test_restore_repairs_an_empty_registered_catalog
+    save
+    @profile.set("library_id", @library.get("uuid"))
+    @library.close
+    file = File.join(@profile.library_path, "library.sqlite3")
+    File.truncate(file, 0)
+    mount
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+    assert_equal 1, Dir["#{file}.damaged-*"].size
+  end
+
+  def test_restore_keeps_a_healthy_catalog_when_only_the_attached_backup_failed
+    save
+    mount
+    @storage.damaged
+    path = @profile.library_path
+    File.write(File.join(path, "recovery.sqlite3"), "broken")
+    @storage.restore
+    assert_nil @storage.issue
+    assert_empty Dir[File.join(path, "library.sqlite3.damaged-*")]
+    assert_equal 268454, @storage.library.first("SELECT id FROM recovery.copy_media")["id"]
+  end
+
+  def test_a_failed_create_can_be_retried_without_removing_an_existing_folder
+    save
+    mount
+    once = true
+    @profile.define_singleton_method(:transaction) do |&action|
+      if once
+        once = false
+        raise Errno::ENOSPC
+      end
+      super(&action)
+    end
+    assert_raises(Errno::ENOSPC) { @storage.create(@dir) }
+    assert @storage.library.any?
+    assert_empty Dir[File.join(@dir, "Faqieh Library*")]
+    @storage.create(@dir)
+    refute @storage.library.any?
+  end
+
+  def test_incomplete_first_setup_is_preserved_and_retried
+    @library.close
+    folder = @profile.library_path
+    File.unlink(File.join(folder, "recovery.sqlite3"))
+    catalog = File.join(folder, "library.sqlite3")
+    File.truncate(catalog, 0)
+    SQLite3::Database.new(catalog) { it.execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)") }
+    mount
+    assert_nil @storage.issue
+    assert_equal @storage.library.get("uuid"), @profile.get("library_id")
+    assert_nil @profile.get("library")
+    assert_equal 1, Dir["#{catalog}.damaged-*"].size
+  end
+
+  def test_an_empty_backup_is_rebuilt_from_an_initialized_catalog
+    save
+    @library.close
+    backup = File.join(@profile.library_path, "recovery.sqlite3")
+    File.truncate(backup, 0)
+    mount
+    assert_nil @storage.issue
+    assert_equal 268454, @storage.library.first("SELECT id FROM recovery.copy_media")["id"]
+    assert_equal 1, Dir["#{backup}.damaged-*"].size
+  end
+
+  def test_a_damaged_later_page_of_the_backup_is_rebuilt_before_writes
+    save
+    @library.close
+    backup = File.join(@profile.library_path, "recovery.sqlite3")
+    SQLite3::Database.new(backup) do |db|
+      page = db.get_first_value("SELECT rootpage FROM sqlite_schema WHERE name='copy_media'")
+      offset = (page - 1) * db.get_first_value("PRAGMA page_size")
+      File.binwrite(backup, "broken", offset)
+    end
+    mount
+    assert_nil @storage.issue
+    @storage.library.run("UPDATE media SET title='Repaired'")
+    assert_equal "Repaired", @storage.library.first("SELECT title FROM recovery.copy_media")["title"]
+    assert_equal 1, Dir["#{backup}.damaged-*"].size
+  end
+
+  def test_a_new_library_after_drive_loss_requires_a_separate_unused_destination
+    save
+    mount
+    path = @profile.library_path
+    @storage.stop
+    File.rename(path, "#{path}.gone")
+    mount
+    assert_equal "missing", @storage.issue
+    @storage.create(@dir)
+    refute File.exist?(path)
+    assert_nil @storage.issue
+    refute @storage.library.any?
+    assert_raises(Faqieh::Storage::Blocked) { @storage.create(@dir) }
+    @storage.open("#{path}.gone")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_failure_to_clear_the_source_does_not_reverse_or_misreport_a_committed_move
+    save
+    mount
+    # macOS exposes /private/var through /var. Moves use the canonical path.
+    previous = File.realpath(@profile.library_path)
+    @storage.define_singleton_method(:clear_source) { |*| raise Errno::EACCES }
+    @storage.move(@dir)
+    assert_equal previous, @profile.get("move_leftover")
+    assert_equal File.join(File.realpath(@dir), "Faqieh Library"), @profile.library_path
+    assert @storage.library.saved(268454)
+    assert_nil @storage.issue
+    @storage.open(previous)
+    assert_nil @profile.get("move_leftover")
+    assert_nil @profile.get("library")
+    generation = @storage.generation
+    @storage.open(@profile.library_path)
+    assert_equal generation, @storage.generation
+  end
+
+  def test_retry_preserves_and_identifies_unverified_files_in_interrupted_copies
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    staging = "#{target}.123.part"
+    Dir.mkdir(staging)
+    File.write(File.join(staging, "different"), "keep me")
+    FileUtils.cp(File.join(from, "library.sqlite3"), staging)
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, staging), staging:))
+    @profile.set("language", "en")
+    notice = Faqieh::View.new(@storage.library, @profile, false).render("/downloads", {})
+    assert_includes notice, "copy is incomplete"
+    refute_includes notice, "open the completed copy"
+    error = assert_raises(Faqieh::Storage::Blocked) { @storage.open(staging) }
+    assert_equal "move_incomplete", error.message
+    @storage.move(@dir)
+    assert_equal target, @profile.library_path
+    assert_equal "keep me", File.read(File.join(staging, "different"))
+    refute File.exist?(File.join(staging, "library.sqlite3"))
+    page = Faqieh::View.new(@storage.library, @profile, false).render("/downloads", {})
+    assert_includes page, staging
+  end
+
+  def test_a_locked_partial_copy_does_not_prevent_a_fresh_move
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    staging = "#{target}.123.part"
+    Dir.mkdir(staging)
+    FileUtils.cp(File.join(from, "library.sqlite3"), staging)
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, staging), staging:))
+    @storage.define_singleton_method(:clear_source) do |folder, copy|
+      raise Errno::EACCES if folder == staging
+      super(folder, copy)
+    end
+    @storage.move(@dir)
+    assert_equal staging, @profile.get("move_partial")
+    assert_equal target, @profile.library_path
+    assert @storage.library.saved(268454)
+  end
+
+  def test_a_divergent_completed_copy_cannot_replace_the_original_after_restart
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    Dir.mkdir(target)
+    @storage.send(:copy_files, from, target)
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, target), staging: "#{target}.unused.part"))
+    @storage.stop
+    mount
+    @storage.library.set("example", "new")
+    assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.move(@dir) }.message
+    assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.open(target) }.message
+    assert_equal "new", @storage.library.get("example")
+    assert File.directory?(target)
+  end
+
+  def test_retry_recognizes_a_verified_copy_after_the_final_rename
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    Dir.mkdir(target)
+    @storage.send(:copy_files, from, target)
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, target), staging: "#{target}.unused.part"))
+    @storage.stop
+    mount
+    @storage.move(@dir)
+    assert_equal target, @profile.library_path
+    assert @storage.library.saved(268454)
+    assert_nil @profile.get("move_copy")
+  end
+
+  def test_a_long_move_allows_reads_and_recovers_after_a_failed_copy
+    save
+    mount
+    original = @profile.library_path
+    target = File.join(@dir, "target")
+    Dir.mkdir(target)
+    started, finish = Queue.new, Queue.new
+    @storage.define_singleton_method(:copy_files) do |*|
+      started << true
+      finish.pop
+      raise Errno::ENOSPC
+    end
+    move = Thread.new do
+      @storage.move(target)
+    rescue Errno::ENOSPC
+      :full
+    end
+    Timeout.timeout(3) do
+      started.pop
+      @storage.use do
+        assert @storage.moving?
+        assert_equal "abcdefgh", File.read(@storage.library.audio(@storage.library.saved(268454)))
+        assert_raises(ArgumentError) { @storage.open(target) }
+      end
+    end
+    finish.close
+    assert_equal :full, move.value
+    refute @storage.moving?
+    assert_equal original, @profile.library_path
+    assert @storage.library.any?
+    refute File.exist?(File.join(target, "Faqieh Library"))
+  ensure
+    finish&.close
+    move&.join
+  end
+
+  def test_failed_move_leaves_a_replacement_drive_untouched
+    save
+    mount
+    target = File.join(@dir, "target")
+    Dir.mkdir(target)
+    @storage.define_singleton_method(:copy_files) do |_, staging|
+      File.rename(staging, "#{staging}.disconnected")
+      Dir.mkdir(staging)
+      File.write(File.join(staging, "other"), "unrelated")
+      raise Errno::EIO
+    end
+    assert_raises(Errno::EIO) { @storage.move(target) }
+    assert_equal "unrelated", File.read(Dir.glob(File.join(target, "*.part", "other")).fetch(0))
+    assert @storage.library.any?
+  end
+
+  def test_failed_move_activation_retains_the_source_and_allows_retry
+    save
+    mount
+    original = @profile.library_path
+    target = File.join(@dir, "target")
+    Dir.mkdir(target)
+    fail_once = true
+    @profile.define_singleton_method(:transaction) do |&change|
+      if fail_once
+        fail_once = false
+        raise Errno::ENOSPC
+      end
+      super(&change)
+    end
+    assert_raises(Errno::ENOSPC) { @storage.move(target) }
+    assert_equal original, @profile.library_path
+    assert @storage.library.any?
+    refute File.exist?(File.join(target, "Faqieh Library"))
+    @storage.move(target)
+    assert_equal "abcdefgh", File.read(@storage.library.audio(@storage.library.saved(268454)))
+  end
+
+  def test_switching_libraries_cancels_a_stalled_transfer_without_losing_it
+    started, stalled = Queue.new, Queue.new
+    source = Object.new
+    record = media(1)
+    source.define_singleton_method(:manifest) { |*| record }
+    response = Net::HTTPOK.new("1.1", "200", "OK")
+    response["Content-Type"] = "audio/webm"
+    response["Content-Length"] = "8"
+    response["ETag"] = '"file"'
+    response.define_singleton_method(:read_body) do |&block|
+      block.call("abc")
+      started << true
+      stalled.pop
+    end
+    source.define_singleton_method(:request) { |*, &block| block.call(response) }
+    @library.enqueue(record)
+    @library.close
+    external = File.join(@dir, "external")
+    Faqieh::Library.new(external).close
+    @storage = Faqieh::Storage.new(@profile, source, active: -> { true })
+    Timeout.timeout(3) do
+      started.pop
+      @storage.open(external)
+    end
+    assert_equal File.realpath(external), @storage.library.directory
+    assert_equal "abc", File.read(@library.partial(1))
+  ensure
+    stalled&.close
+  end
+
+  def test_bad_selection_does_not_replace_a_healthy_library
+    save
+    mount
+    path = File.join(@dir, "other")
+    Dir.mkdir(path)
+    File.write(File.join(path, "library.sqlite3"), "not a database")
+    assert_raises(SQLite3::Exception) { @storage.open(path) }
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+  end
+
+  def test_legacy_library_upgrades_recovery_files_from_committed_passages
+    save
+    id = 268454
+    @library.index(id, "en", [segment(2, "original")], "r1")
+    versioned = @library.transcript(id, "en")
+    old = @library.transcript(id, "en", nil)
+    File.unlink(versioned)
+    File.write(old, JSON.generate([segment(81, "uncommitted")]))
+    @library.run("DELETE FROM settings WHERE key='versioned_text'")
+    mount
+    assert_equal "original", JSON.parse(File.read(versioned)).first["content"]
+    refute File.exist?(old)
+    assert_equal "1", @storage.library.get("versioned_text")
+  end
+
+  def test_restore_accepts_a_legacy_backup_before_its_first_upgrade
+    save
+    id = 268454
+    @library.index(id, "en", [segment(2, "original")], "r1")
+    File.rename(@library.transcript(id, "en"), @library.transcript(id, "en", nil))
+    @library.run("DELETE FROM settings WHERE key='versioned_text'")
+    uuid = @library.get("uuid")
+    @library.close
+    Faqieh::Recovery.restore(@profile.library_path, uuid)
+    @library = Faqieh::Library.new(@profile.library_path)
+    @library.rebuild_batch
+    assert_equal "r1", @library.transcript_revision(id, "en")
+    assert_equal [2], @library.search("original").map { it["start"] }
+  end
+
+  def test_interruption_after_writing_a_correction_keeps_the_committed_text
+    save
+    id = 268454
+    @library.index(id, "en", [segment(2, "original")], "r1")
+    uuid = @library.get("uuid")
+    @library.define_singleton_method(:transaction) do |&write|
+      super() { write.call; raise IOError }
+    end
+    assert_raises(IOError) { @library.index(id, "en", [segment(81, "correction")], "r2") }
+    @library.close
+    Faqieh::Recovery.restore(@profile.library_path, uuid)
+    @library = Faqieh::Library.new(@profile.library_path)
+    @library.rebuild_batch
+    assert_equal "r1", @library.transcript_revision(id, "en")
+    assert_equal [2], @library.search("original").map { it["start"] }
+    assert_empty @library.search("correction")
+  end
+
+  def test_damaged_transcript_cannot_block_other_languages
+    save
+    @library.index(268454, "ar", [segment(0, "العلم")], "a")
+    @library.index(268454, "en", [segment(30, "Knowledge")], "e")
+    @library.run("INSERT INTO rebuild SELECT media_id,language FROM transcripts")
+    File.write(@library.transcript(268454, "ar"), "[null]")
+    @library.rebuild_batch
+    assert_equal [30], @library.search("Knowledge").map { it["start"] }
+    assert_equal 1, @library.saved(268454)["transcript_failed"]
+    refute @library.rebuild_batch
+  end
+
+  def test_one_unreadable_file_does_not_starve_the_rebuild_or_queue
+    save
+    @library.index(268454, "ar", [segment(0, "العلم")], "a")
+    @library.index(268454, "en", [segment(30, "Knowledge")], "e")
+    @library.run("INSERT INTO rebuild SELECT media_id,language FROM transcripts")
+    File.unlink(@library.transcript(268454, "ar"))
+    Dir.mkdir(@library.transcript(268454, "ar"))
+    assert @library.rebuild_batch
+    assert_empty @library.search("العلم")
+    assert_equal [30], @library.search("Knowledge").map { it["start"] }
+    assert_equal 1, @library.saved(268454)["transcript_failed"]
+    refute @library.rebuild_batch
+  end
+
+  def test_restore_200_completions_after_catalog_damage
+    rows = (1..200).map { media(it).merge("position"=>it * 2, "channels"=>[{"id"=>3,"name"=>"Podcast"}]) }
+    @library.store_playlist({"id"=>7,"title"=>"Trip","media"=>rows}, confirm: true)
+    rows.each do |record|
+      save(record)
+      @library.index(record["id"], "en", [segment(56,"Trip #{record["id"]}")], "v1")
+    end
+    assert_raises(RuntimeError) { @library.transaction { @library.run("DELETE FROM media"); raise "interrupted" } }
+    files = Dir.glob(File.join(@library.directory,"media","**","*.*"))
+    hashes = files.map { Digest::SHA256.file(it).hexdigest }
+    id = @library.get("uuid")
+    @profile.set("library_id", id)
+    @library.close
+    File.write(File.join(@library.directory, "library.sqlite3"), "damaged")
+    mount
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    recovered = @storage.library
+    assert_equal 200, recovered.collection("channels").first["saved"]
+    assert_equal 400, recovered.collection("playlists", 7, offset: 199).first["position"]
+    assert_equal "Reading <200>", recovered.saved(200)["title"]
+    deadline = Time.now + 12
+    sleep 0.02 until recovered.rebuild_progress[:done] == 200 || Time.now > deadline
+    assert_equal [56], recovered.search("Trip 200").map { it["start"] }
+    assert_equal hashes, files.map { Digest::SHA256.file(it).hexdigest }
+  end
+end
