@@ -1,0 +1,217 @@
+require "fileutils"
+require "open3"
+require "net/http"
+require_relative "release"
+require_relative "device"
+
+module Faqieh
+  class Updates
+    Interrupted = Class.new(StandardError)
+    HOSTS = %w[github.com release-assets.githubusercontent.com objects.githubusercontent.com].freeze
+    KEY = File.expand_path("../../update.pem", __dir__)
+
+    def self.platform
+      return "windows-x86_64" if Gem.win_platform?
+      return RUBY_PLATFORM.include?("arm64") ? "macos-arm64" : "macos-x86_64" if RUBY_PLATFORM.include?("darwin")
+      "apt"
+    end
+
+    def initialize(profile, online:, platform: Updates.platform, current: ENV.fetch("WERB_VERSION", "0.0.1"), key: nil)
+      @profile, @online, @platform, @current = profile, online, platform, current
+      @key = key || (OpenSSL::PKey.read(File.read(KEY)) if File.file?(KEY))
+      @dir = File.join(profile.directory, "updates")
+      @startup = ENV.delete("FAQIEH_UPDATE_START")
+      @lock = Mutex.new
+      @status = @platform == "apt" ? :apt : @key ? :current : :development
+      @retry_at = 0
+      load_pending if @key && @platform != "apt"
+    end
+
+    def restart?(root = ENV["WERB_ROOT"])
+      return false unless @platform == "apt" && root
+      !File.readlines(File.join(root, "desktop.conf"), chomp: true).include?("version=#{@current}")
+    rescue SystemCallError
+      true
+    end
+
+    def state
+      @lock.synchronize do
+        @status = :install_failed if @status == :installing && Time.now > @deadline
+        {status: @status, version: @current, available: @pending&.fetch("version") || @candidate}
+      end
+    end
+
+    def poll(manual: false)
+      @lock.synchronize do
+        return if @stopping || @startup || @thread&.alive? || !@online.call || [:development, :installing].include?(@status)
+        now = Time.now.to_i
+        return if !manual && (now < @retry_at || now - @profile.get("updates_at").to_i < 86_400)
+        @status = :checking
+        @thread = Thread.new { check }
+      end
+    end
+
+    def stop
+      @stopping = true
+      @thread&.join
+    end
+
+    # The native updater retains the previous installation until the new
+    # web view has launched, loaded boot.js and read the local app state.
+    def confirm_start
+      @lock.synchronize do
+        return unless @startup
+        if /\A[0-9a-f]{32}\z/.match?(@startup)
+          File.write(File.join(@profile.directory, "tmp", "started-#{@startup}"), "")
+          clear_receipt(@installed_package) if @installed_package
+        end
+        @startup = nil
+      end
+    end
+
+    def install
+      @lock.synchronize do
+        return if @status == :installing
+        return if @status == :checking
+        raise Release::Invalid unless [:ready, :install_failed].include?(@status) && @pending
+        entry = Release.read(File.binread(receipt), @key, @platform)
+        raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
+        package = File.join(@dir, entry["name"])
+        Release.verify!(package, entry, @key)
+        @profile.set("install_target", entry["version"])
+        launch(package, entry)
+        @deadline = Time.now + 90
+        @status = :installing
+      rescue Release::Invalid, SystemCallError, KeyError, ArgumentError
+        @pending = nil
+        @status = :error
+        @profile.set("install_target", nil)
+        FileUtils.rm_f(receipt)
+        raise Release::Invalid
+      end
+    end
+
+    private
+
+    def receipt = File.join(@dir, "verified.json")
+
+    def pending_status
+      if @platform.start_with?("macos") && ENV["WERB_ROOT"]
+        app = File.expand_path("../..", ENV["WERB_ROOT"])
+        return :move_app unless File.writable?(app) && File.writable?(File.dirname(app))
+      elsif @platform.start_with?("windows") && ENV["WERB_ROOT"] && ENV["LOCALAPPDATA"]
+        target = File.expand_path("Programs/Faqieh", ENV["LOCALAPPDATA"])
+        return :reinstall unless target.casecmp?(File.expand_path(ENV["WERB_ROOT"]))
+      end
+      @profile.get("install_target") == @pending["version"] ? :install_failed : :ready
+    end
+
+    def load_pending
+      return unless File.file?(receipt)
+      entry = Release.read(File.binread(receipt), @key, @platform)
+      package = File.join(@dir, entry["name"])
+      if Release.newer?(entry["version"], @current)
+        Release.verify!(package, entry, @key)
+        @pending = entry
+        @status = pending_status
+      elsif @startup
+        @installed_package = package
+      else
+        clear_receipt(package)
+      end
+    rescue Release::Invalid, SystemCallError
+      @profile.set("install_target", nil)
+      FileUtils.rm_f(receipt)
+      @status = :error
+    end
+
+    def clear_receipt(package)
+      @profile.set("install_target", nil)
+      FileUtils.rm_f([receipt, package])
+    end
+
+    def check
+      if @platform == "apt"
+        policy, status = Open3.capture2(Device::HOST_ENV.merge("LC_ALL" => "C"), "apt-cache", "policy", "faqieh", err: File::NULL)
+        candidate = policy[/Candidate: (\d+\.\d+\.\d+)\s*$/, 1]
+        @candidate = nil
+        @candidate = candidate if status.success? && Release.newer?(candidate, @current)
+        @status = :apt
+      else
+        envelope = +"".b
+        fetch(URI("#{Release::BASE}/latest/download/updates.json"), 64 * 1024) { |chunk| envelope << chunk }
+        entry = Release.read(envelope, @key, @platform)
+        if Release.newer?(entry["version"], @pending&.fetch("version") || @current)
+          download(envelope, entry)
+        else
+          @status = @pending ? pending_status : :current
+        end
+      end
+      @profile.set("updates_at", Time.now.to_i)
+    rescue Interrupted
+      @status = @pending ? pending_status : :current
+    rescue Release::Invalid, OpenSSL::OpenSSLError, Net::HTTPBadResponse, SocketError, SystemCallError, Timeout::Error, IOError, URI::InvalidURIError
+      @status = @pending ? pending_status : :error
+      @retry_at = Time.now.to_i + 3600
+    end
+
+    def download(envelope, entry)
+      FileUtils.mkdir_p(@dir, mode: 0o700)
+      package = File.join(@dir, entry["name"])
+      uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
+      File.open(package + ".part", "wb") do |output|
+        fetch(uri, entry["bytes"]) { |chunk| output.write(chunk) }
+      end
+      Release.verify!(package + ".part", entry, @key)
+      File.rename(package + ".part", package)
+      File.binwrite(receipt + ".part", envelope)
+      File.rename(receipt + ".part", receipt)
+      FileUtils.rm_f(File.join(@dir, @pending["name"])) if @pending
+      @pending = entry
+      @status = pending_status
+    ensure
+      FileUtils.rm_f([package + ".part", receipt + ".part"]) if package
+    end
+
+    def fetch(uri, limit, redirects = 4, &write)
+      raise Interrupted if @stopping || !@online.call
+      raise Release::Invalid unless uri.is_a?(URI::HTTPS) && !uri.userinfo && HOSTS.include?(uri.host) && uri.port == 443
+      target = nil
+      Net::HTTP.start(uri.host, uri.port, **Device.https, max_retries: 0,
+                      open_timeout: 4, read_timeout: 10) do |http|
+        raise Interrupted if @stopping || !@online.call
+        http.request(Net::HTTP::Get.new(uri, "Accept-Encoding" => "identity")) do |response|
+          if response.is_a?(Net::HTTPRedirection) && redirects.positive? && response["Location"]
+            target = uri + response["Location"]
+          else
+            raise Release::Invalid unless response.code == "200"
+            response.read_body do |chunk|
+              raise Interrupted if @stopping || !@online.call
+              limit -= chunk.bytesize
+              raise Release::Invalid if limit.negative?
+              write.call(chunk)
+            end
+          end
+        end
+      end
+      fetch(target, limit, redirects-1, &write) if target
+    end
+
+    def launch(package, entry)
+      root = ENV.fetch("WERB_ROOT")
+      window = Integer(ENV.fetch("FAQIEH_WINDOW_PID"))
+      raise Release::Invalid unless window.positive?
+      if @platform.start_with?("macos")
+        helper = File.expand_path("../MacOS/FaqiehUpdate", root)
+        app = File.expand_path("../..", root)
+        Process.detach(Process.spawn(helper, app, package, entry["version"], entry["signature"], window.to_s, Process.pid.to_s, pgroup: true))
+      else
+        helper = File.join(@dir, "FaqiehUpdate.exe")
+        FileUtils.cp(File.join(root, "app", "runtime", "FaqiehUpdate.exe"), helper)
+        marker = File.join(@profile.directory, "tmp", "update-#{window}-#{ENV.fetch("WERB_PORT")}")
+        File.write(marker + ".part", [entry["version"], entry["sha256"], Process.pid].join("|"))
+        File.rename(marker + ".part", marker)
+      end
+    end
+  end
+end
