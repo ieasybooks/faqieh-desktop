@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {installAccount} from '../public/account.js';
+
+function signIn(t, path, {restricted = false, input, controls} = {}) {
+  const listeners = {};
+  const store = new Map();
+  const link = {hasAttribute: key => key === 'data-signin', removeAttribute() {}};
+  let restored;
+  const location = new URL(path, 'http://localhost');
+  location.replace = path => restored = path;
+  const document = {
+    addEventListener: (name, fn) => listeners[name] = fn,
+    createElement: () => new URL(location),
+    querySelector: selector => selector === '#search-page' ? controls : input,
+    querySelectorAll: selector => selector === '[data-signin]' ? [link] : []
+  };
+  const window = {Stimulus:{getControllerForElementAndIdentifier: () => controls}};
+  Object.assign(globalThis, {document, location, window, sessionStorage: {
+    getItem(key) {
+      if (restricted) throw new DOMException('Blocked', 'SecurityError');
+      return store.get(key);
+    },
+    setItem: (key, value) => store.set(key, value),
+    removeItem: key => store.delete(key)
+  }});
+  t.after(() => {
+    for (const key of ['document', 'location', 'window', 'sessionStorage']) delete globalThis[key];
+  });
+  installAccount({})({online:true, signedIn:false, lang:'en'});
+  listeners.click({target:{closest:() => link}, button:0});
+  const next = new URL(link.href, location).searchParams.get('return_to');
+  assert.equal(next, '/_desktop/search?resume=1');
+  location.href = new URL(next, location).href;
+  listeners['turbo:load']();
+  assert.equal(store.size, 0);
+  return restored;
+}
+
+for (const page of ['search', 'speakers', 'channels', 'playlists']) {
+  test('sign-in from local ' + page + ' keeps queries and filters out of the return address', t => {
+    const filters = page === 'search' ? 'speaker_ids%5B%5D=9' : 'id=9&tab=media';
+    const pageURL = '/_desktop/' + page + '?' + filters + '&q=private+phrase';
+    assert.equal(signIn(t, pageURL), pageURL);
+  });
+}
+
+test('restore the search controls as they were at the click, before a debounced request', t => {
+  const controls = {prepareLink({currentTarget}) {
+    currentTarget.search = '?tab=media&q=current&speaker_ids%5B%5D=7';
+  }};
+  assert.equal(signIn(t, '/_desktop/search?q=old', {controls}), '/_desktop/search?tab=media&q=current&speaker_ids%5B%5D=7');
+});
+
+test('a freshly typed local catalog query survives sign-in', t => {
+  const input = {value:'local draft'};
+  assert.equal(signIn(t, '/_desktop/speakers?id=9', {input}), '/_desktop/speakers?id=9&q=local+draft');
+});
+
+test('blocked storage still keeps the query out of the return address', t => {
+  assert.equal(signIn(t, '/_desktop/search?q=private', {restricted:true}), undefined);
+});

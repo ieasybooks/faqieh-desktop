@@ -1,0 +1,132 @@
+export function installAccount({send, text, toast, warn, showDialog}) {
+  const signout = /\/users\/sign_out$/;
+  const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
+
+  // Keep the search and its filters in this window, out of the Rails return URL.
+  const resume = '/_desktop/search?resume=1';
+  const searchKey = 'faqieh-sign-in-search';
+  function localSearch() {
+    return location.pathname.startsWith('/_desktop/') &&
+      (location.pathname === '/_desktop/search' || new URLSearchParams(location.search).has('q') ||
+        document.querySelector('form[data-turbo-frame="catalog-results"] [name=q]'));
+  }
+
+  function searchDestination() {
+    const page = document.querySelector('#search-page');
+    if (page) {
+      // The standalone page keeps the current tab, filters and draft in its
+      // controls. Use the same link builder as the search results.
+      const controller = window.Stimulus?.getControllerForElementAndIdentifier(page, 'global-search');
+      if (controller) {
+        const target = document.createElement('a');
+        target.href = location.href;
+        controller.prepareLink({currentTarget:target});
+        return target.pathname + target.search;
+      }
+    }
+    const params = new URLSearchParams(location.search);
+    const input = document.querySelector('form[data-turbo-frame="catalog-results"] [name=q], #search-page [data-global-search-target=input]');
+    if (input) params.set('q', input.value.trim());
+    return location.pathname + (params.size ? '?' + params : '');
+  }
+
+  function storedSearch(path) {
+    try {
+      const previous = sessionStorage.getItem(searchKey);
+      sessionStorage.removeItem(searchKey);
+      if (path) sessionStorage.setItem(searchKey, path);
+      return previous;
+    } catch {
+      // In a restricted web view, return to an empty local search.
+    }
+  }
+
+  function restoreSearch() {
+    if (location.pathname + location.search !== resume) return;
+    const path = storedSearch();
+    if (!path || path === resume) return;
+    const page = new URL(path, location.origin);
+    if (page.origin === location.origin && page.pathname.startsWith('/_desktop/')) location.replace(page.pathname + page.search);
+  }
+  document.addEventListener('turbo:load', restoreSearch);
+  restoreSearch();
+
+  async function leave() {
+    storedSearch();
+    await send('signout');
+    window.Turbo?.cache.clear();
+    location.replace('/_desktop/home');
+  }
+
+  function follow(event) {
+    const link = event.target.closest('a[href],[data-signout]');
+    if (!link || event.button > 1) return;
+    if (link.hasAttribute('data-signin') && localSearch()) storedSearch(searchDestination());
+    if (link.hasAttribute('data-signout') || (link.origin === location.origin && signout.test(link.pathname))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.button === 0) leave().catch(warn);
+    } else if (link.origin !== location.origin && /^https?:$/.test(link.protocol)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      send('external', {url:link.href}).catch(warn);
+    }
+  }
+
+  async function authorize(name) {
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.content;
+    if (!csrf) throw new Error('Missing form token');
+    const {attempt} = await send('oauth/start', {provider:name === 'apple' ? name : 'google'});
+    const dialog = await showDialog({
+      title: text('تسجيل الدخول','Sign in'),
+      message: text('أكمل تسجيل الدخول في المتصفح ثم عُد إلى فقيه.','Sign in using your browser, then return to Faqieh.')
+    });
+    const cancel = () => send('oauth/cancel', {attempt}).catch(warn);
+    dialog.addEventListener('close', cancel, {once:true});
+    try {
+      while (dialog.open && dialog.isConnected) {
+        await new Promise(resolve => setTimeout(resolve, 800));
+        if (!dialog.open || !dialog.isConnected) return;
+        const {status} = await send('oauth/status', {attempt});
+        if (status === 'waiting') continue;
+        if (!dialog.open || !dialog.isConnected) return;
+        dialog.removeEventListener('close', cancel);
+        dialog.close();
+        const result = status === 'ready' ? await send('oauth/exchange', {attempt}, {'X-CSRF-Token':csrf}) : {failed:true};
+        if (result.failed) return toast(text('تعذّر تسجيل الدخول. أعد المحاولة.','Sign-in failed. Try again.'));
+        const page = new URL(result.location, location.origin);
+        if (page.origin !== location.origin) throw new Error('Invalid destination');
+        location.replace(page);
+        return;
+      }
+    } finally {
+      dialog.close();
+    }
+  }
+
+  document.addEventListener('click', follow, true);
+  document.addEventListener('auxclick', follow, true);
+  document.addEventListener('submit', event => {
+    const url = new URL(event.target.action);
+    if (url.origin !== location.origin) return;
+    const match = url.pathname.match(provider);
+    if (!match && !signout.test(url.pathname)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    (match ? authorize(match[1]) : leave()).catch(warn);
+  }, true);
+
+  return state => {
+    for (const [selector, show] of [['[data-manage]',state.online && state.signedIn],
+      ['[data-signout]',state.signedIn], ['[data-signin]',state.online && !state.signedIn]]) {
+      for (const link of document.querySelectorAll(selector)) {
+        link.hidden = !show;
+        if (show && link.hasAttribute('data-signin')) {
+          link.removeAttribute('data-sign-in-return');
+          const destination = localSearch() ? resume : location.pathname + location.search;
+          link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(destination);
+        }
+      }
+    }
+  };
+}
