@@ -1,0 +1,218 @@
+require "fileutils"
+require "werb"
+
+module Shell
+  def self.windows_setup(source)
+    file = File.join(source, "setup_windows.rb")
+    code = File.read(file)
+    raise "Check the Werb setup bindings" unless code.sub!('  ffi_lib "advapi32"') { <<~'SPINEL'.rstrip }
+      ffi_lib "advapi32"
+        ffi_func :CreateMutexW, [:ptr, :int, :ptr], :ptr
+        ffi_func :GetExitCodeProcess, [:ptr, :ptr], :bool
+        ffi_func :CloseHandle, [:ptr], :bool
+        ffi_func :MoveFileW, [:ptr, :ptr], :bool
+        ffi_read_u32 :exit_code, 0
+    SPINEL
+    raise "Check the Werb setup entry" unless code.sub!("  def self.install(silent)") { <<~'SPINEL'.rstrip }
+      def self.remove_setup_folder(folder)
+        process = start_program("cmd.exe /c rmdir /s /q \"#{folder}\"", true)
+        return if process == nil
+        WinSetup.WaitForSingleObject(process, 0xffff_ffff)
+        WinSetup.CloseHandle(process)
+      end
+
+      def self.install(silent)
+        mutex = WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehSetup"))
+        exit 1 if mutex == nil
+        result = WinSetup.WaitForSingleObject(mutex, 0)
+        if result != 0 && result != 128
+          Desktop.alert("Faqieh", "Setup is already running.") unless silent
+          exit 1
+        end
+    SPINEL
+    # A manually launched installer can run over an existing installation.
+    # Extract beside it so a failed write cannot leave a mixture of versions.
+    raise "Check the Werb setup destination" unless code.sub!("    WinSetup.CreateDirectoryW(wide(home), nil)") { <<~'SPINEL'.rstrip }
+        destination = home
+        home = "#{destination}.setup-#{Process.pid}"
+        if !WinSetup.CreateDirectoryW(wide(home), nil)
+          Desktop.alert(name, "Could not create the installation folder.") unless silent
+          exit 1
+        end
+    SPINEL
+    raise "Check the Werb shortcut setup" unless code.sub!('    icon = app if icon.empty?') { <<~'SPINEL'.rstrip }
+        unless File.exist?("#{home}\\runtime\\bin\\ruby.exe") && File.exist?("#{home}\\app\\server.rb") && File.exist?(app)
+          Setup.remove_setup_folder(home)
+          Desktop.alert(name, "Installation was incomplete.") unless silent
+          exit 1
+        end
+        previous = "#{destination}.old-#{Process.pid}"
+        replacing = File.exist?(destination)
+        if replacing && (!File.exist?("#{destination}\\installed.txt") || !WinSetup.MoveFileW(wide(destination), wide(previous)))
+          Setup.remove_setup_folder(home)
+          Desktop.alert(name, "Close Faqieh and run Setup again.") unless silent
+          exit 1
+        end
+        unless WinSetup.MoveFileW(wide(home), wide(destination))
+          WinSetup.MoveFileW(wide(previous), wide(destination)) if replacing
+          Setup.remove_setup_folder(home)
+          Desktop.alert(name, "Setup could not replace the installation.") unless silent
+          exit 1
+        end
+        Setup.remove_setup_folder(previous) if replacing
+        home = destination
+        app = "#{home}\\#{files[0].split("|")[0]}"
+        icon = app
+        files.each do |entry|
+          filename = entry.split("|")[0]
+          icon = "#{home}\\#{filename}" if filename.end_with?(".ico")
+        end
+    SPINEL
+    code.gsub!(/^ +Desktop\.alert\("#\{name\} Setup", "#\{parts\[0\]\} could not be (?:written|unpacked).*$/) do |message|
+      '        Setup.remove_setup_folder(home)' + "\n" + message
+    end
+    write = "WinSetup.fwrite(buffer, 1, got, out)"
+    raise "Check the Werb setup writer" unless code.sub!(write, "break if #{write} != got")
+    raise "Check the Werb setup close" unless code.sub!("Win.fclose(out)\n  Win.free(buffer)\n  left == 0",
+      "closed = Win.fclose(out)\n  Win.free(buffer)\n  closed == 0 && left == 0")
+    # Keep tar's exit status. A failed extraction can still leave a directory.
+    raise "Check the Werb setup unpacker" unless code.sub!(/ & del \/q .*?^end$/m) { <<~'SPINEL'.rstrip }
+      "
+        process = start_program(command, true)
+        return false if process == nil
+        status = Win.malloc(4)
+        waited = WinSetup.WaitForSingleObject(process, 0xffff_ffff)
+        success = waited == 0 && WinSetup.GetExitCodeProcess(process, status) && WinSetup.exit_code(status) == 0
+        WinSetup.CloseHandle(process)
+        Win.free(status)
+        WinSetup.DeleteFileW(wide("#{home}\\#{zip}"))
+        success && File.exist?("#{home}\\#{folder}")
+      end
+    SPINEL
+    File.write(file, code)
+  end
+
+  # Werb closes its Windows server job with the window. Launch the installer
+  # from the shell so it can wait for Ruby and the web view to exit.
+  def self.windows_updates(source)
+    file = File.join(source, "desktop_windows.rb")
+    shell = File.read(file)
+    raise "Check the Werb window timer" unless shell.sub!("    if a == 1\n      Win.KillTimer(window, 1) if check_server", <<~'SPINEL'.rstrip)
+      if a == 1
+        Win.KillTimer(window, 1) if check_server
+      elsif a == 3
+        pid = Process.pid.to_s
+        request = "#{$profile}/tmp/update-#{pid}-#{$server_port}"
+        if File.exist?(request)
+          values = File.read(request).split("|")
+          if WinSetup.DeleteFileW(wide(request))
+            folder = "#{$profile}/updates"
+            version = values[0]
+            package = "#{folder}/Faqieh-#{version}-windows-x86_64-setup.exe"
+            Process.spawn("#{folder}/FaqiehUpdate.exe", File.dirname(File.expand_path($0)), package, version, values[1], pid, values[2], chdir: folder, out: File::NULL, err: File::NULL)
+          end
+        end
+    SPINEL
+    raise "Check the Werb Windows run loop" unless shell.sub!("    message = Win.malloc(64)", "    Win.SetTimer($window, 3, 500, nil)\n    message = Win.malloc(64)")
+    File.write(file, shell)
+  end
+
+  # Opening a search match is a navigation. The new document does not inherit
+  # the click that requested playback at the transcript timestamp.
+  def self.configure_webview(source, platform)
+    if platform.start_with?("linux")
+      file = File.join(source, "desktop_linux.rb")
+      code = File.read(file)
+      raise "Check the Werb GTK bindings" unless code.sub!("  ffi_func :webkit_web_view_new, [], :ptr", <<~'SPINEL'.rstrip)
+        ffi_func :webkit_web_view_get_type, [], :size_t
+        ffi_func :webkit_web_view_get_settings, [:ptr], :ptr
+        ffi_func :webkit_settings_get_hardware_acceleration_policy, [:ptr], :int
+        ffi_func :gtk_settings_get_default, [], :ptr
+        ffi_func :g_object_set, [:ptr, :str, :int, :ptr], :void
+        ffi_func :webkit_website_policies_new_with_policies, [:str, :int, :ptr], :ptr
+        ffi_func :g_object_new, [:size_t, :str, :ptr, :ptr], :ptr
+        ffi_func :g_object_unref, [:ptr], :void
+      SPINEL
+      raise "Check the Werb GTK web view" unless code.sub!("    $webview = Gtk.webkit_web_view_new", <<~'SPINEL'.rstrip)
+        policies = Gtk.webkit_website_policies_new_with_policies("autoplay", 0, nil)
+        $webview = Gtk.g_object_new(Gtk.webkit_web_view_get_type, "website-policies", policies, nil)
+        Gtk.g_object_unref(policies)
+        # WebKitGTK 2.52 can enter accelerated compositing during a view
+        # transition even when it reported WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER.
+        settings = Gtk.webkit_web_view_get_settings($webview)
+        if Gtk.webkit_settings_get_hardware_acceleration_policy(settings) == 2
+          Gtk.g_object_set(Gtk.gtk_settings_get_default, "gtk-enable-animations", 0, nil)
+        end
+      SPINEL
+    elsif platform.start_with?("macos")
+      file = File.join(source, "desktop_macos.rb")
+      code = File.read(file)
+      original = '    $webview = make_webview(frame, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))'
+      raise "Check the Werb Mac web view" unless code.sub!(original, <<~'SPINEL'.rstrip)
+        configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
+        ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 2)
+        $webview = make_webview(frame, configuration)
+      SPINEL
+    else
+      file = File.join(source, "desktop_windows.rb")
+      code = File.read(file)
+      raise "Check the Werb WebView2 startup" unless code.sub!('    loader = Win.LoadLibraryW(wide("WebView2Loader.dll"))', <<~'SPINEL'.rstrip)
+        flags = ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] || ""
+        ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "#{flags} --autoplay-policy=no-user-gesture-required".strip
+        loader = Win.LoadLibraryW(wide("WebView2Loader.dll"))
+      SPINEL
+    end
+    File.write(file, code)
+  end
+
+  def self.build
+    root = Gem.loaded_specs.fetch("werb").full_gem_path
+    platform = Werb.platform
+    target = File.expand_path("../build/shells", __dir__)
+    folder = File.join(target, platform)
+    source = File.join(target, "src")
+    FileUtils.mkdir_p([source, folder])
+    FileUtils.cp_r("#{root}/shell/.", source)
+    FileUtils.cp_r("#{root}/shells/#{platform}/.", folder)
+    configure_webview(source, platform)
+    if Gem.win_platform?
+      windows_setup(source)
+      windows_updates(source)
+    end
+    if platform.start_with?("macos")
+      FileUtils.mkdir_p("runtime")
+      system("xcrun", "clang", "-Os", "-fblocks", "-framework", "Network", "packaging/macos-network.c",
+             "-o", "runtime/FaqiehNetwork", exception: true)
+    end
+    desktop = File.join(source, "desktop_core.rb")
+    code = File.read(desktop)
+    original = "Desktop.load_url($app_url)"
+    raise "Check the Werb launch API" unless code.include?(original)
+    # Only the native shell gets the one-use launch form. Never pass a token in a URL.
+    code.sub!(original, <<~'SPINEL')
+      port = $app_url.split(":")[2].to_s.split("/")[0]
+      launch = "#{$profile}/tmp/launch-#{port}.html"
+      if File.exist?(launch)
+        Desktop.load_html(File.read(launch))
+      else
+        Desktop.load_html("<p>Faqieh could not start.</p>")
+      end
+    SPINEL
+    File.write(desktop, code)
+    main = File.join(source, "shell.rb")
+    code = File.read(main)
+    code.sub!("target = ARGV[0]", '$profile = ENV["FAQIEH_DATA"] || ""' + "\n" + "target = ARGV[0]")
+    raise "Check the Werb data folder" unless code.sub!(/    data = data_folder\(identity\.settings.*$/, '\\0' + "\n" + '    $profile = data' + "\n" + '    ENV["FAQIEH_WINDOW_PID"] = Process.pid.to_s')
+    File.write(main, code)
+    shell = Gem.win_platform? ? "werb.exe" : "werb"
+    Dir.chdir(source) do
+      compiler = ENV.fetch("SPINEL", "spinel")
+      system(compiler, "shell.rb", "-O", "z", "--gc=none", "-o", File.join(folder, shell), exception: true)
+      if platform.start_with?("macos")
+        # The precompiled keeper may have been linked for a newer macOS.
+        system(compiler, "serve.rb", "-O", "z", "--gc=none", "-o", File.join(folder, "werb-serve"), exception: true)
+      end
+    end
+    ENV["WERB_SHELLS"] = target
+  end
+end
