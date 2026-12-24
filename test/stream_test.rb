@@ -1,0 +1,118 @@
+require_relative "test_helper"
+
+class StreamTest < Minitest::Test
+  def stream(length: nil, offline: false, interrupt: false, method: "GET")
+    source = Net::HTTPOK.new("1.1", "200", "OK")
+    source["Content-Length"] = length.to_s if length
+    source.define_singleton_method(:read_body) do |&read|
+      read.call("abc")
+      raise EOFError if interrupt
+    end
+    catalog = Object.new
+    catalog.define_singleton_method(:offline?) { offline }
+    catalog.define_singleton_method(:request) { |*, &block| block.call(source) }
+    request = WEBrick::HTTPRequest.new(WEBrick::Config::HTTP)
+    request.parse(StringIO.new("#{method} / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP.merge(Logger: WEBrick::Log.new(File::NULL)))
+    response.request_http_version = request.http_version
+    response.request_method = method
+    Faqieh::Stream.new(catalog).serve(URI("https://files.faqieh.com/test.webm"), request, response)
+    wire = StringIO.new
+    response.send_response(wire)
+    [response.keep_alive?, wire.string.split("\r\n\r\n", 2).last]
+  end
+
+  def test_loopback_keeps_full_and_partial_lengths_and_resets_a_truncated_connection
+    require_relative "../packaging/test_stream"
+    server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+    StreamFixture.mount(server, "a" * 40_000)
+    thread = Thread.new { server.start }
+    http = Net::HTTP.new("127.0.0.1", server.config[:Port], nil)
+    http.max_retries = 0
+    range = http.get("/test-stream", "Range" => "bytes=39000-")
+    assert_equal ["206", 1000, "bytes 39000-39999/40000"], [range.code, range.content_length, range["Content-Range"]]
+    assert_equal "a" * 1000, range.body
+    response = http.get("/test-stream")
+    assert_equal ["200", 40_000, 40_000], [response.code, response.content_length, response.body.bytesize]
+    [{}, {"Range" => "bytes=1000-"}].each do |headers|
+      assert_raises(Errno::ECONNRESET, Errno::ECONNABORTED, EOFError) { http.get("/test-stream?interrupt=1", headers) }
+    end
+  ensure
+    server&.shutdown
+    thread&.join
+  end
+
+  def test_offline_or_shutdown_can_stop_a_paused_stream_without_closing_the_reader
+    [:offline, :shutdown].each do |action|
+      offline = false
+      started, finished = Queue.new, Queue.new
+      upstream = Net::HTTPOK.new("1.1", "200", "OK")
+      upstream["Content-Length"] = (64 * 1024 * 1024).to_s
+      upstream.define_singleton_method(:read_body) do |&write|
+        block = "x" * 65_536
+        1024.times do |i|
+          started << true if i == 2
+          write.call(block)
+        end
+      ensure
+        finished << true
+      end
+      source = Object.new
+      source.define_singleton_method(:offline?) { offline }
+      source.define_singleton_method(:request) { |*, &block| block.call(upstream) }
+      server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+      server.mount_proc("/") do |req, res|
+        Faqieh::Stream.new(source, server:).serve(URI("https://offline.localhost/file"), req, res)
+      end
+      worker = Thread.new { server.start }
+      reader = TCPSocket.new("127.0.0.1", server.config[:Port])
+      reader.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+      assert started.pop(timeout: 5)
+      refute finished.pop(timeout: 0.4)
+      if action == :offline
+        offline = true
+      else
+        server.shutdown
+      end
+      assert finished.pop(timeout: 4), action
+      server.shutdown
+      assert worker.join(4), action
+    ensure
+      reader&.close
+      server&.shutdown
+      worker&.join(3)
+    end
+  end
+
+  def test_a_reader_lost_before_headers_releases_the_waiting_producer
+    done = Queue.new
+    source = Object.new
+    source.define_singleton_method(:request) do |*, &block|
+      block.call(Net::HTTPOK.new("1.1", "200", "OK"))
+    ensure
+      done << true
+    end
+    request = WEBrick::HTTPRequest.new(WEBrick::Config::HTTP)
+    request.parse(StringIO.new("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP.merge(Logger: WEBrick::Log.new(File::NULL)))
+    response.request_http_version = request.http_version
+    response.request_method = "GET"
+    Faqieh::Stream.new(source).serve(URI("https://offline.localhost/audio"), request, response)
+    socket = StringIO.new
+    socket.define_singleton_method(:write) { |*| raise Errno::EPIPE }
+    response.send_response(socket)
+    assert done.pop(timeout: 2)
+  end
+
+  def test_an_incomplete_body_closes_the_connection_without_a_final_chunk
+    assert_equal [false, "abc"], stream(length: 8)
+    assert_equal [false, "3\r\nabc\r\n"], stream(interrupt: true)
+    assert_equal [false, ""], stream(offline: true)
+  end
+
+  def test_a_complete_stream_can_reuse_the_connection
+    assert_equal [true, "abc"], stream(length: 3)
+    assert_equal [true, "3\r\nabc\r\n0\r\n\r\n"], stream
+    assert_equal [true, ""], stream(length: 3, method: "HEAD")
+  end
+end
