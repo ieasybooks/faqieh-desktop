@@ -27,7 +27,7 @@ module Faqieh
         raise ArgumentError unless db.get_first_value("PRAGMA recovery.quick_check") == "ok"
         raise ArgumentError unless db.get_first_value("SELECT value FROM recovery.copy_settings WHERE key='uuid'") == uuid
         db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
-        db.execute_batch(File.read(File.join(__dir__, "schema.sql")))
+        db.execute_batch(Library::SCHEMA)
         db.transaction do
           TABLES.each { |table| db.execute("INSERT OR REPLACE INTO main.#{table} SELECT * FROM recovery.copy_#{table}") }
           db.execute("DELETE FROM settings WHERE key='titles'")
@@ -56,6 +56,9 @@ module Faqieh
     end
 
     def rebuild_batch
+      # A failed legacy file migration is retried on writable reopen.
+      # Its missing versioned path is not evidence of a lost transcript.
+      return false if @migration_interrupted
       rows = run("SELECT * FROM rebuild LIMIT 4")
       return false if rows.empty?
       transaction do
@@ -102,7 +105,7 @@ module Faqieh
       end
       set("versioned_text", "1")
     rescue SystemCallError, IOError
-      # Keep the library usable and retry the upgrade on the next writable open.
+      @migration_interrupted = true
     end
 
     def mirror(table)

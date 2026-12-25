@@ -215,6 +215,10 @@
     "يحتوي هذا المجلد على مكتبة فقيه. افتحها أو اختر مجلدًا آخر.",
     "A Faqieh Library folder already exists here. Open it or choose another folder."
   ],
+  "move_partial": [
+    "بقيت ملفات من محاولة نقل سابقة. تحقّق منها قبل حذفها.",
+    "Files remain from a previous move attempt. Check them before deleting them."
+  ],
   "move_leftover": [
     "نُقلت المكتبة، لكن قد تبقى ملفات في المجلد السابق. تحقّق منها قبل حذفها.",
     "The library moved. Some files may remain in the old folder. Check them before deleting them."

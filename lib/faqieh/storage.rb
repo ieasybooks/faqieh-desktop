@@ -29,9 +29,12 @@ module Faqieh
     def poll
       use do
         return if moving?
+        return damaged if downloads.damaged
         path = @profile.library_path
         file = File.join(path, "library.sqlite3")
-        if %w[missing library_busy journal_path journal_readonly].include?(issue)
+        if !issue && File.file?(file) && @identity == identity(file) && File.zero?(file)
+          damaged
+        elsif %w[missing library_busy journal_path journal_readonly].include?(issue)
           connect if File.file?(file)
         elsif !issue && (!File.file?(file) || writable?(path) == library.read_only? || @identity != identity(file))
           connect
@@ -47,8 +50,11 @@ module Faqieh
         path = File.realpath(folder)
         return if !issue && library.mounted? && File.identical?(path, library.directory)
         pending = pending_move
+        leftover = @profile.get("move_partial")
+        raise Blocked, "move_incomplete" if leftover && File.identical?(path, leftover)
         if File.basename(path).match?(/\AFaqieh Library\.[0-9a-f]+\.part\z/i) ||
-            (pending && File.identical?(path, pending["staging"]))
+            (pending && (File.identical?(path, pending["staging"]) ||
+              (identity(path) == pending["identity"] && !File.identical?(path, pending["target"]))))
           raise Blocked, "move_incomplete"
         end
         if pending && File.identical?(path, pending["target"]) &&
@@ -115,6 +121,10 @@ module Faqieh
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
           Dir.mkdir(staging, 0o700)
           staged = identity(staging)
+          if pending && pending["target"] != target
+            previous = [pending["staging"], pending["target"]].find { File.directory?(it) && identity(it) == pending["identity"] }
+            @profile.set("move_partial", previous) if previous
+          end
           @profile.set("move_copy", JSON.generate(from:, target:, staging:, identity: staged, id:))
           copy_files(from, staging)
           raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
@@ -169,6 +179,16 @@ module Faqieh
           path, id = @profile.library_path, @profile.get("library_id")
           lease = lock_library(path)
           check_journal_paths(path)
+          # A first launch can find a damaged default library before the
+          # profile has ever registered it. Use only its own backup identity.
+          if !id && path == File.join(@profile.directory, "Library")
+            backup = File.join(path, Recovery::FILE)
+            raise ArgumentError unless File.file?(backup) && !File.symlink?(backup)
+            SQLite3::Database.new(backup, readonly: true) do |db|
+              id = db.get_first_value("SELECT value FROM copy_settings WHERE key='uuid'")
+            end
+            raise ArgumentError if id.to_s.empty?
+          end
           # The write may have failed in the attached recovery database.
           # Reopen a sound primary to repair it without rebuilding the index.
           if healthy_catalog?(path, id)
@@ -404,7 +424,9 @@ module Faqieh
     end
 
     def copy_files(from, target)
-      %w[library.sqlite3 recovery.sqlite3 media images queue.paused queue.reserve].each do |name|
+      # A staging folder must not have an openable catalog until the media
+      # and recovery files have been copied, even if the folder is renamed.
+      %w[media images queue.paused queue.reserve recovery.sqlite3 library.sqlite3].each do |name|
         original = File.join(from, name)
         next unless File.exist?(original)
         raise ArgumentError if File.symlink?(original)
@@ -454,6 +476,15 @@ module Faqieh
 
     def clear_source(from, target)
       drives = [identity(from), identity(target)]
+      # Retire the old catalog before deleting any audio it lists. A lock
+      # must leave a complete library or a folder that cannot be opened.
+      catalog = File.join(from, "library.sqlite3")
+      if File.exist?(catalog)
+        copy = File.join(target, "library.sqlite3")
+        return if File.symlink?(catalog) || File.symlink?(copy) || !FileUtils.compare_file(catalog, copy)
+        return unless drives == [identity(from), identity(target)]
+        File.delete(catalog)
+      end
       each_copy(from, target) do |source, copy|
         break unless drives == [identity(from), identity(target)]
         next if File.symlink?(source) || !File.file?(source)

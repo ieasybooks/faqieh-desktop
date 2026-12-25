@@ -1,3 +1,5 @@
+require "digest"
+
 module Faqieh
   module ArabicIndex
     # The exact tokenizer revision also identifies its on-disk index format.
@@ -8,6 +10,16 @@ module Faqieh
     else "so"
     end
     EXTENSION = File.expand_path("../../native/sqlite_tokenizer_ar.#{SUFFIX}", __dir__)
+    INDEX_SCHEMA = File.read(File.join(__dir__, "arabic_index.sql")).freeze
+    # An APT upgrade can replace the extension before this process reopens
+    # a library. Keep using standard search until a restart in that case.
+    if RUBY_PLATFORM.include?("linux") && ENV["WERB_ROOT"]
+      EXTENSION_DIGEST = begin
+        Digest::SHA256.file(EXTENSION).hexdigest
+      rescue SystemCallError
+        nil
+      end
+    end
     BATCH = 512
 
     def arabic_index?
@@ -42,6 +54,9 @@ module Faqieh
     private
 
     def load_tokenizer
+      if defined?(EXTENSION_DIGEST)
+        return false unless EXTENSION_DIGEST && Digest::SHA256.file(EXTENSION).hexdigest == EXTENSION_DIGEST
+      end
       @db.enable_load_extension(true)
       begin
         @db.load_extension(EXTENSION)
@@ -49,7 +64,7 @@ module Faqieh
         @db.enable_load_extension(false)
       end
       true
-    rescue SQLite3::SQLException, NotImplementedError => error
+    rescue SQLite3::SQLException, NotImplementedError, SystemCallError => error
       warn "Arabic tokenizer unavailable (#{error.class}), using standard search"
       false
     end
@@ -69,7 +84,7 @@ module Faqieh
 
       transaction do
         resume = index_tables? && current_index?
-        @db.execute_batch(File.read(File.join(__dir__, "arabic_index.sql")))
+        @db.execute_batch(INDEX_SCHEMA)
         unless resume
           run("INSERT INTO arabic_search(arabic_search) VALUES('delete-all')")
           run("DELETE FROM arabic_index")

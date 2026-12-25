@@ -10,7 +10,7 @@
 <% %w[move_partial move_leftover].each do |key| %>
   <% next unless (leftover = @profile.get(key)) && File.directory?(leftover) %>
   <% next if File.identical?(leftover, @profile.library_path) %>
-  <p role="status"><%= t(:move_leftover) %> <bdi dir="ltr"><%= h(leftover) %></bdi></p>
+  <p role="status"><%= t(key) %> <bdi dir="ltr"><%= h(leftover) %></bdi></p>
 <% end %>
 <% if (pending = @profile.get("move_copy")) %>
   <% target, staging, from = JSON.parse(pending).values_at("target", "staging", "from") %>

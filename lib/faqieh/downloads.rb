@@ -16,7 +16,7 @@ module Faqieh
       end
     end
 
-    attr_reader :library, :feed
+    attr_reader :library, :feed, :damaged
 
     def initialize(library, catalog, active:, device: Device)
       @library, @catalog, @active = library, catalog, active
@@ -56,6 +56,11 @@ module Faqieh
         rescue *DownloadSpace::FULL
           @guard.synchronize { @space.pause }
           wait_for_work
+        rescue SQLite3::CorruptException, SQLite3::NotADatabaseException
+          # Storage polls from outside this worker, so it can safely join us
+          # before closing the catalog and offering recovery.
+          @damaged = true
+          break
         rescue SQLite3::Exception, SystemCallError => error
           warn "Library unavailable: #{error.class}"
           wait_for_work
@@ -71,6 +76,11 @@ module Faqieh
       @stopping = true
       wake
       Catalog.stop(@thread)
+    rescue StandardError => error
+      # Thread#join re-raises the worker's original exception. A failed,
+      # already terminated worker cannot prevent a committed library switch.
+      raise unless @thread && @thread.status.nil?
+      warn "Download worker stopped: #{error.class}"
     end
 
     def wake = @guard.synchronize { @idle.broadcast }

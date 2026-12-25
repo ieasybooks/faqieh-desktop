@@ -9,13 +9,14 @@ module Faqieh
     include Collections
     include Recovery
     include ArabicIndex
+    SCHEMA = File.read(File.join(__dir__, "schema.sql")).freeze
     TYPES = { "audio/webm" => "webm", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
               "audio/ogg" => "ogg", "audio/wav" => "wav", "audio/x-wav" => "wav", "audio/flac" => "flac" }.freeze
 
     def initialize(directory, readonly: false, lease: nil)
       @lease = lease
       super(directory, "library.sqlite3", readonly:)
-      @db.execute_batch(File.read(File.join(__dir__, "schema.sql"))) unless readonly
+      @db.execute_batch(SCHEMA) unless readonly
       set("uuid", SecureRandom.uuid) unless readonly || get("uuid")
       raise ArgumentError unless get("format") == "1" && get("uuid")
       @db.create_function("normalized", 1) { |fn, text| fn.result = Library.normalize(text.to_s) }

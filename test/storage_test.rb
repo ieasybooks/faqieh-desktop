@@ -143,6 +143,52 @@ class StorageTest < DesktopTest
     assert_equal 1, Dir["#{file}.damaged-*"].size
   end
 
+  def test_catalog_truncation_is_reported_while_the_session_is_open
+    save
+    mount
+    File.truncate(File.join(@profile.library_path, "library.sqlite3"), 0)
+    @storage.poll
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert @storage.library.saved(268454)
+  end
+
+  def test_an_already_failed_worker_cannot_split_the_profile_and_active_library
+    mount
+    @storage.downloads.stop
+    worker = Thread.new do
+      Thread.current.report_on_exception = false
+      raise TypeError, "stopped unexpectedly"
+    end
+    assert_raises(TypeError) { worker.join }
+    @storage.downloads.instance_variable_set(:@thread, worker)
+    external = File.join(@dir, "external")
+    Faqieh::Library.new(external).close
+    _, warnings = capture_io { @storage.open(external) }
+    assert_match(/TypeError/, warnings)
+    assert_equal @profile.library_path, @storage.library.directory
+    assert_equal @profile.get("library_id"), @storage.library.get("uuid")
+  end
+
+  def test_the_worker_reports_corruption_and_stops_before_repeating_a_transfer
+    mount
+    worker = @storage.downloads
+    attempts = Queue.new
+    worker.define_singleton_method(:next_job) { {"id"=>1} }
+    worker.define_singleton_method(:transfer) do |_|
+      attempts << true
+      raise SQLite3::CorruptException
+    end
+    worker.define_singleton_method(:ready?) { true }
+    worker.wake
+    assert attempts.pop(timeout: 3)
+    refute attempts.pop(timeout: 1.5)
+    @storage.poll
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert_nil @storage.issue
+  end
+
   def test_restore_keeps_a_healthy_catalog_when_only_the_attached_backup_failed
     save
     mount
@@ -248,6 +294,24 @@ class StorageTest < DesktopTest
     generation = @storage.generation
     @storage.open(@profile.library_path)
     assert_equal generation, @storage.generation
+  end
+
+  def test_a_partly_cleaned_source_cannot_be_opened_as_a_complete_library
+    save
+    mount
+    previous = @profile.library_path
+    @storage.define_singleton_method(:each_copy) do |from, target, sync: false, &block|
+      if moving == "finish"
+        yield_path = File.join(Faqieh::Library.media_path(268454), "audio.webm")
+        block.call(File.join(from, yield_path), File.join(target, yield_path))
+        raise Errno::EACCES
+      end
+      super(from, target, sync:, &block)
+    end
+    @storage.move(@dir)
+    refute File.exist?(File.join(previous, "library.sqlite3"))
+    assert_raises(ArgumentError) { @storage.open(previous) }
+    assert @storage.library.saved(268454)
   end
 
   def test_retry_preserves_and_identifies_unverified_files_in_interrupted_copies
@@ -443,6 +507,55 @@ class StorageTest < DesktopTest
     assert_raises(SQLite3::Exception) { @storage.open(path) }
     assert_nil @storage.issue
     assert @storage.library.saved(268454)
+  end
+
+  def test_renaming_an_interrupted_copy_does_not_make_it_a_library
+    save
+    mount
+    staging = File.join(@dir, "stage")
+    Dir.mkdir(staging)
+    @storage.send(:copy_files, @profile.library_path, staging)
+    @profile.set("move_copy", JSON.generate(from: @profile.library_path, target: File.join(@dir, "other"),
+      identity: @storage.send(:identity, staging), staging:))
+    renamed = File.join(@dir, "formerly-partial")
+    File.rename(staging, renamed)
+    @storage.stop
+    mount
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(renamed) }.message
+  end
+
+  def test_restore_with_a_valid_backup_before_the_first_profile_registration
+    save
+    @library.close
+    File.write(File.join(@profile.library_path, "library.sqlite3"), "corrupt")
+    assert_nil @profile.get("library_id")
+    mount
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+  end
+
+  def test_legacy_restore_retries_a_failed_revision_write_without_discarding_the_row
+    save
+    id = 268454
+    @library.index(id, "en", [segment(2, "original")], "r1")
+    path = @library.transcript(id, "en")
+    File.rename(path, @library.transcript(id, "en", nil))
+    @library.run("DELETE FROM settings WHERE key='versioned_text'")
+    uuid = @library.get("uuid")
+    @library.close
+    Faqieh::Recovery.restore(@profile.library_path, uuid)
+    Dir.mkdir("#{path}.part")
+    @library = Faqieh::Library.new(@profile.library_path)
+    @library.rebuild_batch
+    assert_equal "r1", @library.transcript_revision(id, "en")
+    Dir.rmdir("#{path}.part")
+    @library.close
+    @library = Faqieh::Library.new(@profile.library_path)
+    @library.rebuild_batch
+    assert_equal [2], @library.search("original").map { it["start"] }
+    assert File.file?(path)
   end
 
   def test_legacy_library_upgrades_recovery_files_from_committed_passages
