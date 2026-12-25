@@ -356,3 +356,59 @@ test('a saved search match starts loading before WebKit has provided metadata', 
   assert.equal(audio.currentTime, 164);
   assert.equal(audio.plays, 1);
 });
+
+test('WebKit draining a failed stream to its end preserves the last position and play intent', () => {
+  const {audio, listening, update, tick} = setup();
+  try {
+    update(false, false);
+    audio.currentTime = 42;
+    audio.dispatchEvent(new Event('timeupdate'));
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    tick(3);
+    audio.currentTime = audio.duration = 180;
+    audio.ended = true;
+    for (const event of ['timeupdate','pause','ended']) audio.dispatchEvent(new Event(event));
+    tick(5);
+    update(true, false);
+    assert.equal(audio.plays, 1);
+    assert.equal(audio.currentTime, 42);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('manual play after a failed end retries at the last good position', () => {
+  const {audio, listening} = setup();
+  try {
+    audio.pause();
+    audio.error = {code:2};
+    audio.ended = true;
+    audio.currentTime = 1800;
+    audio.play();
+    assert.match(audio.src, /source=stream/);
+    assert.equal(audio.currentTime, 1450);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a failed seek after waiting retries immediately and resets the pending seek', () => {
+  const {audio, listening, stop, tick} = setup();
+  try {
+    audio.currentTime = 40;
+    audio.dispatchEvent(new Event('seeking'));
+    stop();
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    assert.equal(audio.plays, 1);
+    assert.equal(audio.currentTime, 40);
+    audio.error = null;
+    tick(3);
+    audio.currentTime = 43;
+    audio.dispatchEvent(new Event('timeupdate'));
+    assert.equal(listening.stop, null);
+  } finally {
+    listening.disconnect();
+  }
+});

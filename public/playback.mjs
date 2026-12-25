@@ -42,7 +42,8 @@ export class Listening {
   constructor(player, id, {confirm,now = () => performance.now()}) {
     this.audio = player;
     const source = player.querySelector?.('source');
-    this.version = source?.src && new URL(source.src).searchParams.get('v');
+    const url = source?.src || player.src;
+    this.version = url && new URL(url).searchParams.get('v');
     this.id = id;
     this.now = now;
     this.confirm = confirm;
@@ -63,12 +64,12 @@ export class Listening {
     on('playing', () => {
       // A range request may fail again just after "playing". Keep both
       // the backoff and the original deadline until playback makes progress.
-      if (!this.retryAt) this.clearStop();
+      if (!this.failed() && !this.retryAt) this.clearStop();
     });
     on('seeking', () => { this.seeking = true; });
     on('seeked', () => {
       this.seeking = false;
-      if (this.stop) this.stop.position = this.retryStart = player.currentTime;
+      if (this.stop && !this.failed()) this.stop.position = this.retryStart = player.currentTime;
     });
     on('timeupdate', () => {
       if (!player.readyState || this.replacing || player.error || player.seeking || this.seeking) return;
@@ -86,6 +87,8 @@ export class Listening {
       if (!this.replacing && this.saved && !this.disk && !player.ended) this.replace(false);
     });
     on('ended', () => {
+      // WebKit drains buffered audio after a network error, then jumps to duration.
+      if (this.failed()) return;
       this.wantsPlay = false;
       this.clearStop();
     });
@@ -110,8 +113,11 @@ export class Listening {
   }
 
   interrupted() {
-    if (!this.wantsPlay || this.replacing || this.stop || this.audio.ended) return;
-    this.stop = {at:this.now(), position:this.expired ? this.position : this.audio.currentTime || this.position};
+    if (!this.wantsPlay || this.replacing || (this.audio.ended && !this.failed())) return;
+    // A seek may have fired waiting before the range request failed.
+    if (this.stop) return this.resume();
+    const position = this.expired || this.audio.ended ? this.position : this.audio.currentTime || this.position;
+    this.stop = {at:this.now(), position};
     this.deadline = setTimeout(() => this.expire(), 30001);
     this.resume();
   }
@@ -169,6 +175,7 @@ export class Listening {
     const rate = a.playbackRate;
     cancelSeek(a);
     this.replacing = true;
+    this.seeking = false;
     this.position = position;
     this.disk = this.saved;
     this.expired = false;

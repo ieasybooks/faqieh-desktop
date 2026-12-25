@@ -95,6 +95,8 @@ async function testWindow(nativeClicks, stream) {
 }
 
 async function testStreaming() {
+  const {Listening} = await import('/_desktop/playback.mjs');
+  let interrupted;
   const audio = document.createElement('audio');
   audio.muted = true;
   document.body.append(audio);
@@ -115,19 +117,27 @@ async function testStreaming() {
     await until(() => !audio.seeking && audio.currentTime > 135.1, 'Forward seek');
     audio.currentTime = 2;
     await until(() => !audio.seeking && audio.currentTime > 2.1 && audio.currentTime < 5, 'Backward seek');
-    audio.src = '/test-stream?interrupt=armed';
+    audio.src = '/test-stream?interrupt=armed&v=test-version';
+    interrupted = new Listening(audio, '99001', {});
+    interrupted.update({cards:{}, online:true});
     audio.play().catch(() => {});
     await until(() => audio.readyState >= 2 && audio.currentTime > 0.1, 'Startup before interruption');
+    interrupted.update({cards:{}, online:false});
     if (!(await fetch('/test-stream-cut')).ok) throw Error('No active stream to interrupt');
     await until(() => audio.error, 'Truncated stream');
     if (audio.error.code !== MediaError.MEDIA_ERR_NETWORK) throw Error('Expected a network interruption');
+    // Let WebKit drain the buffer and potentially emit a spurious ended event.
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    interrupted.update({cards:{}, online:true});
+    await until(() => audio.currentSrc.includes('source=stream&v=test-version') &&
+      !audio.paused && audio.currentTime > 0.5 && audio.currentTime < 20, 'Resume after interruption');
   } finally {
+    interrupted?.disconnect();
     audio.pause();
     audio.remove();
   }
 
   // Failed <source> loads can leave WebKit without an audio.error.
-  const {Listening} = await import('/_desktop/playback.mjs');
   const player = document.createElement('audio');
   player.muted = true;
   player.preload = 'metadata';

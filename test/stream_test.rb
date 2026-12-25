@@ -84,6 +84,35 @@ class StreamTest < Minitest::Test
     end
   end
 
+  def test_offline_and_shutdown_cancel_a_stalled_header_read
+    [:offline, :shutdown].each do |action|
+      started, done = Queue.new, Queue.new
+      offline = false
+      server = Struct.new(:status).new(:Running)
+      source = Object.new
+      source.define_singleton_method(:offline?) { offline }
+      source.define_singleton_method(:request) do |*|
+        started << true
+        Thread.handle_interrupt(Faqieh::Catalog::Cancelled => :on_blocking) { sleep 5 }
+      ensure
+        done << true
+      end
+      request = WEBrick::HTTPRequest.new(WEBrick::Config::HTTP)
+      request.parse(StringIO.new("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+      worker = Thread.new do
+        Faqieh::Stream.new(source, server:).serve(URI("https://offline.localhost/audio"), request, nil)
+      rescue Faqieh::Catalog::Failure
+        :interrupted
+      end
+      assert started.pop(timeout: 2)
+      action == :offline ? offline = true : server.status = :Shutdown
+      assert done.pop(timeout: 2), action
+      assert_equal :interrupted, worker.value
+    ensure
+      worker&.join
+    end
+  end
+
   def test_a_reader_lost_before_headers_releases_the_waiting_producer
     done = Queue.new
     source = Object.new

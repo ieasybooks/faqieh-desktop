@@ -41,7 +41,18 @@ module Faqieh
       ensure
         headers.close
       end
-      upstream = headers.pop
+      upstream = nil
+      loop do
+        upstream = headers.pop(timeout: 0.25)
+        break if upstream || headers.closed?
+        next unless stopping?
+
+        # The producer may have received headers and started waiting for
+        # the client between the timeout and cancellation.
+        client.close
+        Catalog.stop(thread)
+        raise Catalog::Failure
+      end
       raise Catalog::Failure unless upstream.is_a?(Net::HTTPResponse)
       response.status = upstream.code.to_i
       %w[Content-Type Content-Range Content-Length Accept-Ranges].each do |name|
@@ -62,7 +73,7 @@ module Faqieh
         # A paused reader may fill the socket indefinitely. Interrupt only
         # blocking I/O when the user disconnects or the server is stopping.
         until thread.join(0.25)
-          if @catalog.offline? || @server&.status == :Shutdown
+          if stopping?
             Catalog.stop(thread)
             break
           end
@@ -85,5 +96,9 @@ module Faqieh
     end
 
     Disconnected = Class.new(StandardError)
+
+    private
+
+    def stopping? = @catalog.offline? || @server&.status == :Shutdown
   end
 end
