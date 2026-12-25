@@ -6,7 +6,8 @@ export function installAccount({send, text, toast, warn, showDialog}) {
   const resume = '/_desktop/search?resume=1';
   const searchKey = 'faqieh-sign-in-search';
   function localSearch() {
-    return location.pathname.startsWith('/_desktop/') &&
+    return document.querySelector('#search-page[data-global-search-url-value^="/_desktop/"]') ||
+      location.pathname.startsWith('/_desktop/') &&
       (location.pathname === '/_desktop/search' || new URLSearchParams(location.search).has('q') ||
         document.querySelector('form[data-turbo-frame="catalog-results"] [name=q]'));
   }
@@ -19,7 +20,7 @@ export function installAccount({send, text, toast, warn, showDialog}) {
       const controller = window.Stimulus?.getControllerForElementAndIdentifier(page, 'global-search');
       if (controller) {
         const target = document.createElement('a');
-        target.href = location.href;
+        target.href = new URL('/_desktop/search', location.origin).href;
         controller.prepareLink({currentTarget:target});
         return target.pathname + target.search;
       }
@@ -27,7 +28,7 @@ export function installAccount({send, text, toast, warn, showDialog}) {
     const params = new URLSearchParams(location.search);
     const input = document.querySelector('form[data-turbo-frame="catalog-results"] [name=q], #search-page [data-global-search-target=input]');
     if (input) params.set('q', input.value.trim());
-    return location.pathname + (params.size ? '?' + params : '');
+    return (page ? '/_desktop/search' : location.pathname) + (params.size ? '?' + params : '');
   }
 
   function storedSearch(path) {
@@ -61,12 +62,18 @@ export function installAccount({send, text, toast, warn, showDialog}) {
   function follow(event) {
     const link = event.target.closest('a[href],[data-signout]');
     if (!link || event.button > 1) return;
-    if (link.hasAttribute('data-signin') && localSearch()) storedSearch(searchDestination());
+    if ((link.hasAttribute('data-signin') || link.hasAttribute('data-sign-in-return')) && localSearch()) {
+      storedSearch(searchDestination());
+      const url = new URL(link.href, location.origin);
+      url.searchParams.set('return_to', resume);
+      link.removeAttribute('data-sign-in-return');
+      link.href = url.href;
+    }
     if (link.hasAttribute('data-signout') || (link.origin === location.origin && signout.test(link.pathname))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.button === 0) leave().catch(warn);
-    } else if (link.origin !== location.origin && /^https?:$/.test(link.protocol)) {
+    } else if (link.href === 'mailto:easybooksdev@gmail.com' || (link.origin !== location.origin && /^https?:$/.test(link.protocol))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       send('external', {url:link.href}).catch(warn);

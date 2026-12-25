@@ -1,4 +1,5 @@
 require "tempfile"
+require "digest"
 require_relative "dialog"
 
 module Faqieh
@@ -103,7 +104,16 @@ module Faqieh
     end
 
     def audio(row, meta)
-      return yield @library.audio(row) if row
+      if row
+        # A removal and re-download can reuse the filename during Save As or
+        # encoding. Give FFmpeg a private copy matching the selected recording.
+        return Tempfile.create(["faqieh", File.extname(@library.audio(row))], binmode: true) do |file|
+          IO.copy_stream(@library.audio(row), file)
+          file.close
+          raise Catalog::VersionChanged unless Digest::SHA256.file(file.path).hexdigest == row["digest"]
+          yield file.path
+        end
+      end
       source = meta.fetch("audio") || raise(ArgumentError)
       uri = URI(source.fetch("url"))
       Tempfile.create(["faqieh", ".webm"], binmode: true) do |file|

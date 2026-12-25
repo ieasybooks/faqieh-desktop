@@ -20,6 +20,22 @@ class ExportsTest < DesktopTest
     @exports = Faqieh::Exports.new(@library, nil, id: 268454, dialog:)
   end
 
+  def test_clip_rejects_a_replaced_source_even_if_the_saved_filename_is_reused
+    output = File.join(@dir, "existing.mp3")
+    File.write(output, "original")
+    source = @library.audio(@library.saved(268454))
+    dialog = Object.new
+    dialog.define_singleton_method(:save) do |_|
+      File.write(source, "replaced")
+      output
+    end
+    export = Faqieh::Exports.new(@library, nil, id: 268454, dialog:)
+    export.define_singleton_method(:clip) { |input, path, *| FileUtils.cp(input, path) }
+    data = {"format"=>"mp3", "audio_version"=>"audio-268454", "start"=>1, "end"=>3}
+    assert_raises(Faqieh::Catalog::VersionChanged) { export.save(data) }
+    assert_equal "original", File.read(output)
+  end
+
   def test_remote_export_requires_the_displayed_revision_and_recording
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
     requests = []

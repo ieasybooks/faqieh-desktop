@@ -97,6 +97,12 @@ class AccountTest < DesktopTest
     assert_equal page.body, response.body
   end
 
+  def test_support_mail_only_allows_the_site_address_without_headers
+    assert Faqieh::Browser.allowed?(URI("mailto:easybooksdev@gmail.com"))
+    refute Faqieh::Browser.allowed?(URI("mailto:easybooksdev@gmail.com?bcc=other@example.test"))
+    refute Faqieh::Browser.allowed?(URI("mailto:other@example.test"))
+  end
+
   def test_email_sharing_opens_only_an_unaddressed_draft
     assert Faqieh::Browser.allowed?(URI("mailto:?subject=Lesson&body=Lesson%0A%0Ahttps%3A%2F%2Fexample.test"))
     %w[mailto:person@example.test?subject=Test&body=Hi mailto:?subject=Hello&bcc=other@example.test&body=Text

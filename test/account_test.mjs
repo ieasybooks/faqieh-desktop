@@ -2,18 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installAccount} from '../public/account.js';
 
-function signIn(t, path, {restricted = false, input, controls} = {}) {
+function signIn(t, path, {restricted = false, input, controls, live = false} = {}) {
   const listeners = {};
   const store = new Map();
-  const link = {hasAttribute: key => key === 'data-signin', removeAttribute() {}};
+  const link = {
+    href:'/en/users/sign_in?return_to=old',
+    hasAttribute: key => key === (live ? 'data-sign-in-return' : 'data-signin'),
+    removeAttribute() {}
+  };
   let restored;
   const location = new URL(path, 'http://localhost');
   location.replace = path => restored = path;
   const document = {
     addEventListener: (name, fn) => listeners[name] = fn,
     createElement: () => new URL(location),
-    querySelector: selector => selector === '#search-page' ? controls : input,
-    querySelectorAll: selector => selector === '[data-signin]' ? [link] : []
+    querySelector: selector => selector.startsWith('#search-page') ? controls : input,
+    querySelectorAll: selector => !live && selector === '[data-signin]' ? [link] : []
   };
   const window = {Stimulus:{getControllerForElementAndIdentifier: () => controls}};
   Object.assign(globalThis, {document, location, window, sessionStorage: {
@@ -55,6 +59,14 @@ test('restore the search controls as they were at the click, before a debounced 
 test('a freshly typed local catalog query survives sign-in', t => {
   const input = {value:'local draft'};
   assert.equal(signIn(t, '/_desktop/speakers?id=9', {input}), '/_desktop/speakers?id=9&q=local+draft');
+});
+
+test('sign-in after an in-place switch to Downloads keeps the active filters and draft', t => {
+  const controls = {prepareLink({currentTarget}) {
+    currentTarget.search = '?q=draft&tab=media&channel_ids%5B%5D=7';
+  }};
+  assert.equal(signIn(t, '/en/search/page?q=old', {controls, live:true}),
+    '/_desktop/search?q=draft&tab=media&channel_ids%5B%5D=7');
 });
 
 test('blocked storage still keeps the query out of the return address', t => {

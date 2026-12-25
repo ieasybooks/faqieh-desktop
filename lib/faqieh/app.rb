@@ -12,6 +12,7 @@ require_relative "view"
 module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
+    SPLASH = File.read(File.join(PUBLIC, "splash.html")).freeze
     ROOT = "/_desktop"
     ASSETS = %w[playback.mjs study.js desktop.js chrome.js account.js privacy.js desktop.css boot.js].freeze
     # Serve one consistent set of controls and styles until the next launch.
@@ -223,7 +224,7 @@ module Faqieh
     end
 
     def splash(extra)
-      File.read(File.join(PUBLIC, "splash.html")).sub("</body>") { "#{extra}</body>" }
+      SPLASH.sub("</body>") { "#{extra}</body>" }
     end
 
     def browser_return(req, res)
@@ -393,6 +394,10 @@ module Faqieh
         return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
       end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
+      if frame.match?(%r{\A/(speakers|channels|playlists)\z})
+        query = req.query["q"]
+        return redirect(res, "#{ROOT}/downloads" + (query ? "?" + URI.encode_www_form(q: query) : ""))
+      end
       if (list = req.path[%r{\A/(?:ar|en)/playlists/(\d+)\z}, 1])
         saved = @storage.use { library.available("playlists", [list.to_i]).any? }
         return redirect(res, saved ? "#{ROOT}/playlists?id=#{list}" : "#{ROOT}/downloads")
@@ -442,7 +447,7 @@ module Faqieh
       json(res, {error: "changed"}, 409)
     rescue Catalog::Offline, EOFError, Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ENETUNREACH, Errno::EHOSTUNREACH
       raise
-    rescue IOError, SystemCallError
+    rescue Catalog::Failure, IOError, SystemCallError
       json(res, {error: "export"}, 409)
     end
 

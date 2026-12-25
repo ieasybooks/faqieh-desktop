@@ -7,6 +7,7 @@ require_relative "device"
 module Faqieh
   module Browser
     def self.allowed?(uri)
+      return true if uri.to_s == "mailto:easybooksdev@gmail.com"
       # The share sheet opens a draft. Only the user chooses recipients.
       if uri.is_a?(URI::MailTo)
         return uri.to.empty? && !uri.fragment && uri.headers.map(&:first) == %w[subject body] &&

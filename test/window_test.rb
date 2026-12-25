@@ -46,6 +46,26 @@ class WindowTest < DesktopTest
     end
   end
 
+  def test_a_rejected_search_export_is_not_an_outage
+    @profile.set("offline", "0")
+    @app.instance_variable_set(:@home, :ready)
+    @app.instance_variable_set(:@online, true)
+    @catalog.define_singleton_method(:request) { |*| raise Faqieh::Catalog::Failure }
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    data = JSON.generate(format: "xlsx", path: "/en/search/export.xlsx?q=lesson")
+    response = Net::HTTP.post(URI("#{@origin}/_desktop/export"), data, headers)
+    assert_equal "export", JSON.parse(response.body)["error"]
+  end
+
+  def test_fallback_from_a_live_index_uses_a_local_address_for_saved_searches
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    %w[speakers channels playlists].each do |section|
+      response = Net::HTTP.get_response(URI("#{@origin}/en/#{section}?q=draft"), headers)
+      assert_equal "302", response.code
+      assert_equal "/_desktop/downloads?q=draft", URI(response.fetch("Location")).request_uri
+    end
+  end
+
   def test_search_export_reports_an_outage_before_opening_a_dialog
     headers = {"Cookie" => @cookie, "Origin" => @origin}
     data = JSON.generate(format: "xlsx", path: "/en/search/export.xlsx?q=lesson")
