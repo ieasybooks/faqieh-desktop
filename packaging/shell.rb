@@ -46,11 +46,12 @@ module Shell
     SPINEL
     # del and rmdir may fail while an executable is locked. Leave the
     # installation marker for a later reinstall if any tracked item remains.
+    # Werb runs a dedicated cmd.exe /c, so exit that process on a lock.
     raise "Check the Werb uninstall cleanup" unless code.sub!(/^    command \+= .*#\{list\}.*$/) { |last| <<~'SPINEL' + last }
         File.read(list).each_line do |file|
           item = file.chomp
           item = item[0, item.size - 1] if item.end_with?("/")
-          command += " & (if exist \"#{home}\\#{item}\" exit /b 1)"
+          command += " & (if exist \"#{home}\\#{item}\" exit 1)"
         end
     SPINEL
     # A manually launched installer can run over an existing installation.
