@@ -119,7 +119,7 @@ if ARGV.first == "--inside"
       puts "Native window on #{RUBY_PLATFORM}: #{status.join(", ")}"
       exit
     end
-    form = File.read(File.join(profile.directory, "tmp", "launch-#{port}.html"))
+    form = File.binread(File.join(profile.directory, "tmp", "launch-#{port}.html"))
     launch = Net::HTTP.post_form(origin + "launch", "launch" => form[/name="launch" value="(\w+)"/, 1])
     cookie = launch.fetch("Set-Cookie").split(";").first
     ["downloads", "settings", "queue", "search?q=paper%26ink&speaker_ids%5B%5D=1&speaker_ids%5B%5D=2"].each do |page|

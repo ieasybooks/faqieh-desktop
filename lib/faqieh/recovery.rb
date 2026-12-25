@@ -65,7 +65,7 @@ module Faqieh
         rows.each do |row|
           id, lang = row.values_at("media_id", "language")
           begin
-            index_passages(id, lang, JSON.parse(File.read(transcript(id, lang))))
+            index_passages(id, lang, JSON.parse(File.binread(transcript(id, lang))))
           rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES, Errno::EPERM, Errno::EISDIR, ArgumentError
             raise unless mounted?
             run("DELETE FROM passages WHERE media_id=? AND language=?", id, lang)
@@ -96,7 +96,7 @@ module Faqieh
         SQL
         if rows.empty?
           next unless first("SELECT 1 FROM rebuild WHERE media_id=? AND language=?", id, lang)
-          rows = JSON.parse(File.read(old))
+          rows = JSON.parse(File.binread(old))
         end
         write_transcript(path, rows)
         FileUtils.rm_f(old)

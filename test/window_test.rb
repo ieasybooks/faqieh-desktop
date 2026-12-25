@@ -16,7 +16,7 @@ class WindowTest < DesktopTest
     @thread = Thread.new { @server.start }
     @origin = "http://127.0.0.1:#{@port}"
     path = File.join(@dir, "tmp", "launch-#{@port}.html")
-    @form = {"launch" => File.read(path)[/name="launch" value="(\w+)"/, 1]}
+    @form = {"launch" => File.binread(path)[/name="launch" value="(\w+)"/, 1]}
     @launch = URI("#{@origin}/_desktop/launch")
     response = Net::HTTP.post_form(@launch, @form)
     @cookie = response.fetch("Set-Cookie").split(";").first

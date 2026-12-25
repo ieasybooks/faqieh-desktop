@@ -4,8 +4,8 @@ require "digest"
 
 module Faqieh
   module Components
-    TEMPLATES = JSON.parse(File.read(File.expand_path("../../public/ui/components.json", __dir__)), freeze: true)
-    PORTRAITS = JSON.parse(File.read(File.expand_path("../../public/ui/portraits.json", __dir__)), freeze: true)
+    TEMPLATES = JSON.parse(File.binread(File.expand_path("../../public/ui/components.json", __dir__)), freeze: true)
+    PORTRAITS = JSON.parse(File.binread(File.expand_path("../../public/ui/portraits.json", __dir__)), freeze: true)
     SLOTS = /\{\{\{(\w+)\}\}\}|\{\{(\w+)\}\}/
 
     # Only complete, rendered children go into triple braces. Inserting text once

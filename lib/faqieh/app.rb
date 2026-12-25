@@ -12,7 +12,7 @@ require_relative "view"
 module Faqieh
   class App < WEBrick::HTTPServlet::AbstractServlet
     PUBLIC = File.expand_path("../../public", __dir__)
-    SPLASH = File.read(File.join(PUBLIC, "splash.html")).freeze
+    SPLASH = File.read(File.join(PUBLIC, "splash.html"), encoding: "UTF-8").freeze
     ROOT = "/_desktop"
     ASSETS = %w[playback.mjs study.js desktop.js chrome.js account.js privacy.js desktop.css boot.js].freeze
     # Serve one consistent set of controls and styles until the next launch.

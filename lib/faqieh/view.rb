@@ -14,13 +14,15 @@ module Faqieh
     DIRECTORY = File.expand_path("../../views", __dir__)
     UI = File.expand_path("../../public/ui", __dir__)
     # APT can replace the installed files while this window is running.
-    PAGES = Dir.glob("*.html", base: UI).to_h { |name| [name, File.read(File.join(UI, name)).freeze] }.freeze
+    PAGES = Dir.glob("*.html", base: UI).to_h do |name|
+      [name, File.read(File.join(UI, name), encoding: "UTF-8").freeze]
+    end.freeze
     PARTIALS = Dir.glob("*.erb", base: DIRECTORY).to_h do |file|
       name = File.basename(file, ".erb")
-      [name, ERB.new(File.read(File.join(DIRECTORY, file)), eoutvar: "_#{name}")]
+      [name, ERB.new(File.read(File.join(DIRECTORY, file), encoding: "UTF-8"), eoutvar: "_#{name}")]
     end.freeze
-    ICONS = JSON.parse(File.read(File.join(UI, "icons.json"))).freeze
-    LABELS = JSON.parse(File.read(File.join(DIRECTORY, "labels.json"))).freeze
+    ICONS = JSON.parse(File.binread(File.join(UI, "icons.json"))).freeze
+    LABELS = JSON.parse(File.binread(File.join(DIRECTORY, "labels.json"))).freeze
 
     def initialize(library, profile, online, issue: nil, journal_path: nil, recent: [], version: 0, request_url: nil)
       @recent, @version, @request_url = recent, version, request_url
