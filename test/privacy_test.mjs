@@ -23,7 +23,7 @@ function setup(t) {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
   installPrivacy({text:(_,en) => en, toast:message => toasts.push(message)})({online:true});
-  return {events, actions, toasts, location};
+  return {events, actions, toasts, location, audio};
 }
 
 test('saved frames hide live account actions even before a reconnection', t => {
@@ -41,6 +41,16 @@ test('video navigation carries the recording that supplied the timestamp', t => 
   events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
   assert.equal(location.next.searchParams.get('t'), '42');
   assert.equal(location.next.searchParams.get('v'), 'A');
+});
+
+test('a failed player cannot pass its original unpinned timestamp to another recording', t => {
+  const {events, location, audio} = setup(t);
+  location.href += '?list=7&t=42';
+  audio.error = {code:2};
+  audio.currentTime = 180;
+  events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
+  assert.equal(location.next.searchParams.get('list'), '7');
+  assert.equal(location.next.searchParams.has('t'), false);
 });
 
 test('a reconnected bookmark frame cannot seek a different recording', t => {

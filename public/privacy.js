@@ -276,9 +276,12 @@ export function installPrivacy({text, toast, refresh}) {
       event.preventDefault();
       const url = new URL(location.href);
       const audio = select('[data-media-player-target="audioElement"]');
-      if (audio && !audio.error) {
+      if (audio && !audio.error && Number.isFinite(audio.currentTime)) {
         url.searchParams.set('t', Math.floor(audio.currentTime));
         url.searchParams.set('v', recording(audio) || '');
+      } else {
+        // The original URL may have a timestamp without a recording version.
+        url.searchParams.delete('t');
       }
       location.replace(url);
     }
