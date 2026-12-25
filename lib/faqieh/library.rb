@@ -13,7 +13,7 @@ module Faqieh
     TYPES = { "audio/webm" => "webm", "audio/mpeg" => "mp3", "audio/mp4" => "m4a",
               "audio/ogg" => "ogg", "audio/wav" => "wav", "audio/x-wav" => "wav", "audio/flac" => "flac" }.freeze
 
-    def initialize(directory, readonly: false, lease: nil)
+    def initialize(directory, readonly: false, lease: nil, defer_backfill: false)
       @lease = lease
       super(directory, "library.sqlite3", readonly:)
       @db.execute_batch(SCHEMA) unless readonly
@@ -26,7 +26,7 @@ module Faqieh
           set("titles", "1")
         end
       end
-      prepare_arabic_index
+      prepare_arabic_index(defer_backfill:)
       @file = File.join(directory, "library.sqlite3") if directory
       @identity = File.stat(@file) if @file
       if directory && !readonly

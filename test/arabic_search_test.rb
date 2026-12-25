@@ -256,7 +256,7 @@ class ArabicSearchTest < DesktopTest
 
   def test_full_drive_during_migration_keeps_previous_search_usable
     limited = Class.new(Faqieh::Library) do
-      def prepare_arabic_index
+      def prepare_arabic_index(...)
         run("PRAGMA max_page_count=#{first('PRAGMA page_count').values.first}")
         super
       end

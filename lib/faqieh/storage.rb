@@ -50,18 +50,26 @@ module Faqieh
         path = File.realpath(folder)
         return if !issue && library.mounted? && File.identical?(path, library.directory)
         pending = pending_move
-        leftover = @profile.get("move_partial")
-        raise Blocked, "move_incomplete" if leftover && File.identical?(path, leftover)
+        retired = retired_copies
+        # Profiles created before copy identities were recorded have only a path.
+        leftover = @profile.get("move_partial") if retired.empty?
         if File.basename(path).match?(/\AFaqieh Library\.[0-9a-f]+\.part\z/i) ||
-            (pending && (File.identical?(path, pending["staging"]) ||
-              (identity(path) == pending["identity"] && !File.identical?(path, pending["target"]))))
+            (leftover && File.identical?(path, leftover)) || (pending && File.identical?(path, pending["staging"]))
           raise Blocked, "move_incomplete"
         end
         if pending && File.identical?(path, pending["target"]) &&
             File.identical?(@profile.library_path, pending["from"]) && library.mounted?
           verify_existing(pending["from"], path)
         end
-        candidate = load_existing(path)
+        retired << [pending["identity"], pending["id"]] if pending && !File.identical?(path, pending["target"])
+        candidate = load_existing(path) do |uuid|
+          # An interrupted copy can be renamed and outlive a later move.
+          # An inode alone can also be reused by an unrelated library.
+          folder_id = identity(path)
+          if retired.any? { |folder, id| folder == folder_id && (!id || uuid == id) }
+            raise Blocked, "move_incomplete"
+          end
+        end
         replace(candidate)
       ensure
         candidate&.close unless library.equal?(candidate)
@@ -112,8 +120,9 @@ module Faqieh
             raise Blocked, "move_changed" unless identity(target) == pending["identity"]
             verify_existing(from, target)
             resumed = true
-          elsif File.directory?(previous)
-            clean_staging(previous, from, pending["identity"])
+          elsif File.directory?(previous) && clean_staging(previous, from, pending["identity"])
+            @profile.set("move_copy", nil)
+            pending = nil
           end
         end
         unless resumed
@@ -121,10 +130,7 @@ module Faqieh
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
           Dir.mkdir(staging, 0o700)
           staged = identity(staging)
-          if pending && pending["target"] != target
-            previous = [pending["staging"], pending["target"]].find { File.directory?(it) && identity(it) == pending["identity"] }
-            @profile.set("move_partial", previous) if previous
-          end
+          retire_copy(pending) if pending
           @profile.set("move_copy", JSON.generate(from:, target:, staging:, identity: staged, id:))
           copy_files(from, staging)
           raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
@@ -154,12 +160,17 @@ module Faqieh
           lease&.close
         end
       ensure
-        candidate&.close unless candidate.equal?(library)
-        discard_copy(staging, staged) if staged && library.equal?(source)
-        use do
-          @moving = nil
-          activate if source.equal?(library)
-          downloads.start unless library.read_only?
+        begin
+          candidate&.close unless candidate.equal?(library)
+          if staged && library.equal?(source) && discard_copy(staging, staged)
+            @profile.set("move_copy", nil) if pending_move&.dig("identity") == staged
+          end
+        ensure
+          use do
+            @moving = nil
+            activate if source.equal?(library)
+            downloads.start unless library.read_only?
+          end
         end
       end
     end
@@ -212,15 +223,36 @@ module Faqieh
 
     def pending_move = JSON.parse(@profile.get("move_copy") || "null")
 
+    def retired_copies = JSON.parse(@profile.get("move_retired") || "[]")
+
+    def retire_copy(pending)
+      previous = [pending["staging"], pending["target"]].find { File.directory?(it) && identity(it) == pending["identity"] }
+      @profile.set("move_partial", previous) if previous
+      copy = [pending["identity"], pending["id"]]
+      @profile.set("move_retired", JSON.generate(retired_copies | [copy]))
+    end
+
     def clean_staging(previous, from, expected)
-      if !File.symlink?(previous) && identity(previous) == expected
-        clear_source(previous, from)
-        Dir.rmdir(previous) if Dir.empty?(previous)
+      return false if File.symlink?(previous) || identity(previous) != expected
+      lock = File.join(previous, "library.lock")
+      lease = lock_library(previous) if File.exist?(lock)
+      # The source may have changed since the interrupted copy. Preserve a
+      # different staged catalog under a non-openable name before reclaiming
+      # the space occupied by byte-identical media. Never do this to a source.
+      catalog = File.join(previous, "library.sqlite3")
+      if File.file?(catalog) && !File.symlink?(catalog) && !FileUtils.compare_file(catalog, File.join(from, "library.sqlite3"))
+        return false unless identity(previous) == expected
+        preserve_database(catalog)
       end
-    rescue SystemCallError, IOError
+      clear_source(previous, from)
+      return false unless identity(previous) == expected && Dir.empty?(previous)
+      Dir.rmdir(previous)
+      true
+    rescue Blocked, SystemCallError, IOError
       # A locked or unplugged copy must not block a fresh move.
+      false
     ensure
-      @profile.set("move_partial", previous) if File.directory?(previous)
+      lease&.close
     end
 
     def healthy_catalog?(path, expected)
@@ -277,7 +309,7 @@ module Faqieh
           db&.close
         end
       end
-      return load_existing(path, lease:) if initialized
+      return load_existing(path, lease:, initial: true) if initialized
 
       files.each_key { |name| preserve_database(File.join(path, name)) }
       Library.new(path, lease:)
@@ -293,9 +325,13 @@ module Faqieh
       end
     end
 
-    def load_existing(path, expected = nil, lease: nil)
+    def load_existing(path, expected = nil, lease: nil, initial: false)
       file = File.join(path, "library.sqlite3")
-      raise ArgumentError unless File.file?(file) && !File.symlink?(file)
+      backup = File.join(path, Recovery::FILE)
+      recoverable = (initial || expected) && File.file?(backup) && !File.symlink?(backup)
+      raise ArgumentError if File.symlink?(file)
+      raise SQLite3::CorruptException if recoverable && !File.exist?(file)
+      raise ArgumentError unless File.file?(file)
       writable = writable?(path)
       lease ||= lock_library(path) if writable
       check_journal_paths(path)
@@ -303,7 +339,7 @@ module Faqieh
       if writable && File.file?("#{file}-journal")
         SQLite3::Database.new(file, readwrite: true) { |db| db.get_first_value("PRAGMA schema_version") }
       end
-      if expected && File.file?(File.join(path, Recovery::FILE))
+      if recoverable
         # A zero-length SQLite database opens successfully but has no catalog.
         SQLite3::Database.new(file, readonly: true) do |db|
           if !db.get_first_value("SELECT 1 FROM sqlite_schema WHERE name='settings'") ||
@@ -315,9 +351,9 @@ module Faqieh
       probe = Library.new(path, readonly: true)
       uuid = probe.get("uuid")
       raise ArgumentError if uuid.to_s.empty? || (expected && uuid != expected)
+      yield uuid if block_given?
       probe.run("SELECT id,title,saved_at FROM media LIMIT 1")
       return probe unless writable
-      backup = File.join(path, Recovery::FILE)
       if File.file?(backup) && !File.symlink?(backup)
         begin
           db = SQLite3::Database.new(backup, readwrite: true)
@@ -334,7 +370,8 @@ module Faqieh
         end
       end
       probe.close
-      Library.new(path, lease:)
+      # The download worker resumes indexing after source verification.
+      Library.new(path, lease:, defer_backfill: moving?)
     rescue SQLite3::ReadOnlyException
       lease&.close
       probe&.close
@@ -469,7 +506,9 @@ module Faqieh
     end
 
     def discard_copy(path, staged)
-      FileUtils.rm_rf(path) if !File.symlink?(path) && identity(path) == staged
+      return false if File.symlink?(path) || identity(path) != staged
+      FileUtils.remove_entry(path)
+      true
     rescue SystemCallError
       # The destination may have been unplugged during the copy.
     end

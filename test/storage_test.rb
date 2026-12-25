@@ -378,6 +378,13 @@ class StorageTest < DesktopTest
     assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.open(target) }.message
     assert_equal "new", @storage.library.get("example")
     assert File.directory?(target)
+    elsewhere = File.join(@dir, "elsewhere")
+    Dir.mkdir(elsewhere)
+    @storage.move(elsewhere)
+    retired = File.join(@dir, "retired")
+    File.rename(target, retired)
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(retired) }.message
+    assert_equal "new", @storage.library.get("example")
   end
 
   def test_retry_recognizes_a_verified_copy_after_the_final_rename
@@ -424,6 +431,7 @@ class StorageTest < DesktopTest
     end
     finish.close
     assert_equal :full, move.value
+    assert_nil @profile.get("move_copy")
     refute @storage.moving?
     assert_equal original, @profile.library_path
     assert @storage.library.any?
@@ -445,6 +453,7 @@ class StorageTest < DesktopTest
       raise Errno::EIO
     end
     assert_raises(Errno::EIO) { @storage.move(target) }
+    refute_nil @profile.get("move_copy")
     assert_equal "unrelated", File.read(Dir.glob(File.join(target, "*.part", "other")).fetch(0))
     assert @storage.library.any?
   end
@@ -464,6 +473,7 @@ class StorageTest < DesktopTest
       super(&change)
     end
     assert_raises(Errno::ENOSPC) { @storage.move(target) }
+    assert_nil @profile.get("move_copy")
     assert_equal original, @profile.library_path
     assert @storage.library.any?
     refute File.exist?(File.join(target, "Faqieh Library"))
@@ -525,18 +535,78 @@ class StorageTest < DesktopTest
     @storage.stop
     mount
     assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(renamed) }.message
+    @storage.move(@dir)
+    @storage.stop
+    mount
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(renamed) }.message
   end
 
-  def test_restore_with_a_valid_backup_before_the_first_profile_registration
+  def test_a_new_library_can_reuse_the_path_and_inode_of_a_retired_copy
     save
-    @library.close
-    File.write(File.join(@profile.library_path, "library.sqlite3"), "corrupt")
-    assert_nil @profile.get("library_id")
     mount
-    assert_equal "damaged", @storage.issue
-    @storage.restore
-    assert_nil @storage.issue
+    path = File.join(@dir, "other")
+    Faqieh::Library.new(path).close
+    uuid = @profile.get("library_id")
+    @profile.set("move_partial", path)
+    @profile.set("move_retired", JSON.generate([[@storage.send(:identity, path), uuid]]))
+    @storage.open(path)
+    refute_equal uuid, @profile.get("library_id")
+    assert_nil @profile.get("move_partial")
+  end
+
+  def test_retry_removes_only_verified_media_when_the_staging_catalog_is_stale
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    staging = "#{target}.123.part"
+    Dir.mkdir(staging)
+    @storage.send(:copy_files, from, staging)
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, staging), staging:))
+    catalog = File.join(staging, "library.sqlite3")
+    before = Digest::SHA256.file(catalog).hexdigest
+    @storage.stop
+    mount
+    @storage.library.set("example", "new")
+    @storage.move(@dir)
+    assert_equal "new", @storage.library.get("example")
+    refute File.exist?(File.join(staging, "media"))
+    refute File.exist?(catalog)
+    assert_equal before, Digest::SHA256.file(Dir["#{catalog}.*"].fetch(0)).hexdigest
+    assert_equal staging, @profile.get("move_partial")
+  end
+
+  def test_pending_arabic_backfill_does_not_prevent_old_library_cleanup
+    save
+    mount
+    @storage.downloads.stop
+    from = @profile.library_path
+    @storage.library.run("UPDATE arabic_index SET through=0")
+    @storage.move(@dir)
+    assert_nil @profile.get("move_leftover")
+    refute File.exist?(File.join(from, "library.sqlite3"))
     assert @storage.library.saved(268454)
+    Timeout.timeout(5) { sleep 0.01 until @storage.library.arabic_index? }
+  end
+
+  %w[corrupt empty missing].each do |state|
+    define_method("test_restore_#{state}_catalog_with_a_valid_backup_before_the_first_profile_registration") do
+      save
+      @library.close
+      catalog = File.join(@profile.library_path, "library.sqlite3")
+      case state
+      when "corrupt" then File.write(catalog, "corrupt")
+      when "empty" then File.truncate(catalog, 0)
+      when "missing" then File.delete(catalog)
+      end
+      assert_nil @profile.get("library_id")
+      mount
+      assert_equal "damaged", @storage.issue
+      @storage.restore
+      assert_nil @storage.issue
+      assert @storage.library.saved(268454)
+    end
   end
 
   def test_legacy_restore_retries_a_failed_revision_write_without_discarding_the_row

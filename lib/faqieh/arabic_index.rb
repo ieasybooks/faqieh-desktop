@@ -75,7 +75,7 @@ module Faqieh
       state && state["version"] == REVISION && state["missed"].zero?
     end
 
-    def prepare_arabic_index
+    def prepare_arabic_index(defer_backfill:)
       return unless load_tokenizer
       if read_only?
         @arabic = index_tables? && current_index?
@@ -93,7 +93,7 @@ module Faqieh
         @backfill = !index_state["through"].nil?
       end
       @arabic = true
-      backfill_arabic_index
+      backfill_arabic_index unless defer_backfill
     rescue SQLite3::FullException
       # The standard index stays usable. If setup committed, the download
       # worker can retry this batch under the usual disk-space pause.
