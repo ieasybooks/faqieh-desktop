@@ -143,9 +143,12 @@ class StorageTest < DesktopTest
     assert_equal 1, Dir["#{file}.damaged-*"].size
   end
 
-  def test_catalog_truncation_is_reported_while_the_session_is_open
+  def test_catalog_truncation_is_reported_on_the_next_poll
     save
     mount
+    # Windows denies external truncation of an open SQLite file. Release
+    # the handles there, retaining the mounted identity for the same poll.
+    @storage.stop if Gem.win_platform?
     File.truncate(File.join(@profile.library_path, "library.sqlite3"), 0)
     @storage.poll
     assert_equal "damaged", @storage.issue
