@@ -50,7 +50,7 @@ module Shell
         File.read(list).each_line do |file|
           item = file.chomp
           item = item[0, item.size - 1] if item.end_with?("/")
-          command += " & if exist \"#{home}\\#{item}\" exit /b 1"
+          command += " & (if exist \"#{home}\\#{item}\" exit /b 1)"
         end
     SPINEL
     # A manually launched installer can run over an existing installation.

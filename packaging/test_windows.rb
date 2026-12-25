@@ -137,3 +137,25 @@ unless ENV["FAQIEH_PUBLISH"] == "true"
            "-Command", wait_for_exit, exception: true)
   end
 end
+
+# The locked-file case alone would also pass if the inventory were always
+# retained. Verify the normal uninstall after the last real replacement.
+uninstall = <<~'POWERSHELL'
+  $ErrorActionPreference = 'Stop'
+  $root = $env:FAQIEH_TEST_ROOT
+  $paths = @(
+    $root
+    (Join-Path ([Environment]::GetFolderPath('Programs')) 'Faqieh.lnk')
+    (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Faqieh.lnk')
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Faqieh'
+  )
+  foreach ($path in $paths) {
+    if (!(Test-Path -LiteralPath $path)) { throw "Missing before uninstall: $path" }
+  }
+  Start-Process -Wait -FilePath (Join-Path $root 'Faqieh.exe') -ArgumentList '--uninstall','--silent'
+  foreach ($path in $paths) {
+    if (Test-Path -LiteralPath $path) { throw "Left after uninstall: $path" }
+  }
+POWERSHELL
+system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+       "-Command", uninstall, exception: true)
