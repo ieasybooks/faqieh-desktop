@@ -53,6 +53,18 @@ test('a failed player cannot pass its original unpinned timestamp to another rec
   assert.equal(location.next.searchParams.has('t'), false);
 });
 
+test('untouched audio leaves the saved video position or original timestamp intact', t => {
+  const {events, location, audio} = setup(t);
+  audio.currentTime = 0;
+  const click = () => events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
+  click();
+  assert.equal(location.next.searchParams.has('t'), false);
+  location.href += '?t=2400';
+  click();
+  assert.equal(location.next.searchParams.get('t'), '2400');
+  assert.equal(location.next.searchParams.get('v'), 'A');
+});
+
 test('a reconnected bookmark frame cannot seek a different recording', t => {
   const {events, toasts} = setup(t);
   const blocked = [];

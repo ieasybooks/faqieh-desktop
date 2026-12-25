@@ -379,7 +379,7 @@ module Faqieh
     end
 
     def fallback(req, res)
-      frame = req.path.sub(%r{\A/(?:ar|en)/}, "/")
+      frame = utf8(req.path).sub(%r{\A/(?:ar|en)/}, "/")
       if req.request_method == "GET"
         if frame == "/search" && req["Turbo-Frame"]
           # Never append saved matches to the middle of a full catalog list.
@@ -394,13 +394,15 @@ module Faqieh
         return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
       end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
-      if frame.match?(%r{\A/(speakers|channels|playlists)\z})
-        query = req.query["q"]
-        return redirect(res, "#{ROOT}/downloads" + (query ? "?" + URI.encode_www_form(q: query) : ""))
-      end
-      if (list = req.path[%r{\A/(?:ar|en)/playlists/(\d+)\z}, 1])
-        saved = @storage.use { library.available("playlists", [list.to_i]).any? }
-        return redirect(res, saved ? "#{ROOT}/playlists?id=#{list}" : "#{ROOT}/downloads")
+      if (collection = frame.match(%r{\A/(speakers|channels|playlists)(?:/(\d+))?\z}))
+        # Keep offline queries under the local origin's reserved path even
+        # when a live collection page submitted the search during an outage.
+        kind, id = collection.captures
+        saved = id && @storage.use { library.available(kind, [id.to_i]).any? }
+        params = saved ? {id:, tab: req.query["tab"]}.compact : {}
+        params[:q] = req.query["q"] if req.query.key?("q")
+        path = saved ? "#{ROOT}/#{kind}" : "#{ROOT}/downloads"
+        return redirect(res, params.empty? ? path : "#{path}?#{URI.encode_www_form(params)}")
       end
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
       @storage.use do

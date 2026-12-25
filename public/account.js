@@ -7,7 +7,7 @@ export function installAccount({send, text, toast, warn, showDialog}) {
   const searchKey = 'faqieh-sign-in-search';
   function localSearch() {
     return document.querySelector('#search-page[data-global-search-url-value^="/_desktop/"]') ||
-      location.pathname.startsWith('/_desktop/') &&
+      (location.pathname.startsWith('/_desktop/') || document.body.hasAttribute('data-local')) &&
       (location.pathname === '/_desktop/search' || new URLSearchParams(location.search).has('q') ||
         document.querySelector('form[data-turbo-frame="catalog-results"] [name=q]'));
   }
@@ -28,7 +28,8 @@ export function installAccount({send, text, toast, warn, showDialog}) {
     const params = new URLSearchParams(location.search);
     const input = document.querySelector('form[data-turbo-frame="catalog-results"] [name=q], #search-page [data-global-search-target=input]');
     if (input) params.set('q', input.value.trim());
-    return (page ? '/_desktop/search' : location.pathname) + (params.size ? '?' + params : '');
+    const path = location.pathname.startsWith('/_desktop/') ? location.pathname : '/_desktop/downloads';
+    return (page ? '/_desktop/search' : path) + (params.size ? '?' + params : '');
   }
 
   function storedSearch(path) {
@@ -61,14 +62,17 @@ export function installAccount({send, text, toast, warn, showDialog}) {
 
   function follow(event) {
     const link = event.target.closest('a[href],[data-signout]');
-    if (!link || event.button > 1) return;
-    if ((link.hasAttribute('data-signin') || link.hasAttribute('data-sign-in-return')) && localSearch()) {
+    if (!link || (event.button > 1 && event.type !== 'contextmenu')) return;
+    if ((link.hasAttribute('data-signin') || link.hasAttribute('data-sign-in-return') ||
+        link.hasAttribute('data-local-return')) && localSearch()) {
       storedSearch(searchDestination());
       const url = new URL(link.href, location.origin);
       url.searchParams.set('return_to', resume);
       link.removeAttribute('data-sign-in-return');
+      link.setAttribute('data-local-return', '');
       link.href = url.href;
     }
+    if (event.type === 'contextmenu') return;
     if (link.hasAttribute('data-signout') || (link.origin === location.origin && signout.test(link.pathname))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -111,8 +115,7 @@ export function installAccount({send, text, toast, warn, showDialog}) {
     }
   }
 
-  document.addEventListener('click', follow, true);
-  document.addEventListener('auxclick', follow, true);
+  for (const type of ['click','auxclick','contextmenu']) document.addEventListener(type, follow, true);
   document.addEventListener('submit', event => {
     const url = new URL(event.target.action);
     if (url.origin !== location.origin) return;

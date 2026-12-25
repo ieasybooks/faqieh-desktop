@@ -2,18 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installAccount} from '../public/account.js';
 
-function signIn(t, path, {restricted = false, input, controls, live = false} = {}) {
+function signIn(t, path, {restricted = false, input, controls, live = false, local = false, edit, menu = false} = {}) {
   const listeners = {};
   const store = new Map();
+  const attributes = new Set([live ? 'data-sign-in-return' : 'data-signin']);
   const link = {
     href:'/en/users/sign_in?return_to=old',
-    hasAttribute: key => key === (live ? 'data-sign-in-return' : 'data-signin'),
-    removeAttribute() {}
+    hasAttribute: key => attributes.has(key),
+    removeAttribute: key => attributes.delete(key),
+    setAttribute: key => attributes.add(key)
   };
   let restored;
   const location = new URL(path, 'http://localhost');
   location.replace = path => restored = path;
   const document = {
+    body:{hasAttribute: key => local && key === 'data-local'},
     addEventListener: (name, fn) => listeners[name] = fn,
     createElement: () => new URL(location),
     querySelector: selector => selector.startsWith('#search-page') ? controls : input,
@@ -32,7 +35,12 @@ function signIn(t, path, {restricted = false, input, controls, live = false} = {
     for (const key of ['document', 'location', 'window', 'sessionStorage']) delete globalThis[key];
   });
   installAccount({})({online:true, signedIn:false, lang:'en'});
-  listeners.click({target:{closest:() => link}, button:0});
+  if (menu) listeners.contextmenu({target:{closest:() => link}, button:2, type:'contextmenu'});
+  else listeners.click({target:{closest:() => link}, button:0});
+  if (edit) {
+    edit();
+    listeners.click({target:{closest:() => link}, button:0});
+  }
   const next = new URL(link.href, location).searchParams.get('return_to');
   assert.equal(next, '/_desktop/search?resume=1');
   location.href = new URL(next, location).href;
@@ -71,4 +79,20 @@ test('sign-in after an in-place switch to Downloads keeps the active filters and
 
 test('blocked storage still keeps the query out of the return address', t => {
   assert.equal(signIn(t, '/_desktop/search?q=private', {restricted:true}), undefined);
+});
+
+test('a local fallback at a live address never sends a draft back to the site', t => {
+  assert.equal(signIn(t, '/en/speakers/7?q=private', {local:true}), '/_desktop/downloads?q=private');
+});
+
+test('a second sign-in click after editing a local draft replaces the first one', t => {
+  let draft = 'first';
+  const controls = {prepareLink({currentTarget}) { currentTarget.search = '?q=' + draft; }};
+  assert.equal(signIn(t, '/en/search/page', {controls, live:true, edit:() => draft = 'second'}),
+    '/_desktop/search?q=second');
+});
+
+test('the sign-in context menu keeps a local draft out of the return address', t => {
+  const controls = {prepareLink({currentTarget}) { currentTarget.search = '?q=private'; }};
+  assert.equal(signIn(t, '/en/search/page?q=old', {controls, live:true, menu:true}), '/_desktop/search?q=private');
 });

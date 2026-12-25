@@ -276,12 +276,15 @@ export function installPrivacy({text, toast, refresh}) {
       event.preventDefault();
       const url = new URL(location.href);
       const audio = select('[data-media-player-target="audioElement"]');
-      if (audio && !audio.error && Number.isFinite(audio.currentTime)) {
-        url.searchParams.set('t', Math.floor(audio.currentTime));
-        url.searchParams.set('v', recording(audio) || '');
-      } else {
+      if (audio?.error) {
         // The original URL may have a timestamp without a recording version.
         url.searchParams.delete('t');
+      } else if (Number.isFinite(audio?.currentTime) && audio.currentTime > 0) {
+        url.searchParams.set('t', Math.floor(audio.currentTime));
+        url.searchParams.set('v', recording(audio) || '');
+      } else if (url.searchParams.has('t') && !url.searchParams.has('v')) {
+        // Untouched audio must not replace a video deep link or saved position with zero.
+        url.searchParams.set('v', recording(audio) || '');
       }
       location.replace(url);
     }

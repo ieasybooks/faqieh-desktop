@@ -6,7 +6,7 @@ class WindowTest < DesktopTest
     save
     @library.close
     @profile.set("offline", "1")
-    @server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+    @server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
     @port = @server.config[:Port]
     @catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { @profile.offline? })
     @catalog.define_singleton_method(:reachable?) { true }
@@ -63,6 +63,20 @@ class WindowTest < DesktopTest
       response = Net::HTTP.get_response(URI("#{@origin}/en/#{section}?q=draft"), headers)
       assert_equal "302", response.code
       assert_equal "/_desktop/downloads?q=draft", URI(response.fetch("Location")).request_uri
+    end
+  end
+
+  def test_collection_detail_searches_always_land_on_local_addresses_when_offline
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    author = [{"id" => 7, "name" => "Speaker"}]
+    @app.library.update_metadata(media.merge("speakers" => author, "channels" => author))
+    %w[speakers channels].each do |section|
+      {7 => "#{section}?id=7&tab=media&q=offline+only", 8 => "downloads?q=offline+only"}.each do |id, path|
+        uri = URI("#{@origin}/en/#{section}/#{id}?tab=media&q=offline+only")
+        response = Net::HTTP.get_response(uri, headers)
+        assert_equal "302", response.code
+        assert_equal "/_desktop/#{path}", URI(response.fetch("Location")).request_uri
+      end
     end
   end
 
