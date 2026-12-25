@@ -15,6 +15,27 @@ version = ENV.fetch("FAQIEH_VERSION")
 setup = File.expand_path("dist/Faqieh-#{version}-windows-x86_64-setup.exe").tr("/", "\\")
 system(setup, "--silent", exception: true)
 config = File.join(root, "desktop.conf")
+icon = File.join(root, "icon.ico")
+raise "Missing Windows icon" unless FileUtils.compare_file(icon, "packaging/icon.ico")
+
+# Start-Process -Wait also waits for the uninstaller's cmd.exe child. Hold
+# one installed file open without delete sharing throughout its cleanup.
+locked_uninstall = <<~'POWERSHELL'
+  $ErrorActionPreference = 'Stop'
+  $root = $env:FAQIEH_TEST_ROOT
+  $lock = [IO.File]::OpenRead((Join-Path $root 'icon.ico'))
+  try {
+    Start-Process -Wait -FilePath (Join-Path $root 'Faqieh.exe') -ArgumentList '--uninstall','--silent'
+    if (Test-Path (Join-Path $root 'desktop.conf')) { throw 'Uninstall did not run' }
+    if (!(Test-Path (Join-Path $root 'installed.txt'))) { throw 'Uninstall lost the marker while locked' }
+  } finally {
+    $lock.Dispose()
+  }
+POWERSHELL
+system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+       "-Command", locked_uninstall, exception: true)
+system(setup, "--silent", exception: true)
+raise "Reinstall lost the icon" unless FileUtils.compare_file(icon, "packaging/icon.ico")
 raise "Wrong installed version" unless File.readlines(config, chomp: true).include?("version=#{version}")
 system(RbConfig.ruby, "packaging/test_runtime.rb", root, exception: true)
 

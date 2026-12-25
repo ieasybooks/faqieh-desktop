@@ -7,6 +7,8 @@ module Shell
     code = File.read(file)
     raise "Check the Werb setup bindings" unless code.sub!('  ffi_lib "advapi32"') { <<~'SPINEL'.rstrip }
       ffi_lib "advapi32"
+        ffi_lib "shell32"
+        ffi_func :SHGetFolderPathW, [:ptr, :int, :ptr, :uint32, :ptr], :int
         ffi_func :CreateMutexW, [:ptr, :int, :ptr], :ptr
         ffi_func :GetExitCodeProcess, [:ptr, :ptr], :bool
         ffi_func :CloseHandle, [:ptr], :bool
@@ -28,6 +30,27 @@ module Shell
         if result != 0 && result != 128
           Desktop.alert("Faqieh", "Setup is already running.") unless silent
           exit 1
+        end
+    SPINEL
+    # Use the same known Desktop folder as the rollback helper, including
+    # installations where OneDrive redirects it outside the user profile.
+    raise "Check the Werb Desktop path" unless code.sub!(/def shortcuts_for\(name\).*?^end$/m) { <<~'SPINEL'.rstrip }
+      def shortcuts_for(name)
+        desktop = "#{ENV["USERPROFILE"] || "."}\\Desktop"
+        path = Win.malloc(520)
+        desktop = ruby_string(path) if WinSetup.SHGetFolderPathW(nil, 0x10, nil, 0, path) == 0
+        Win.free(path)
+        ["#{ENV["APPDATA"] || "."}\\Microsoft\\Windows\\Start Menu\\Programs\\#{name}.lnk",
+         "#{desktop}\\#{name}.lnk"]
+      end
+    SPINEL
+    # del and rmdir may fail while an executable is locked. Leave the
+    # installation marker for a later reinstall if any tracked item remains.
+    raise "Check the Werb uninstall cleanup" unless code.sub!(/^    command \+= .*#\{list\}.*$/) { |last| <<~'SPINEL' + last }
+        File.read(list).each_line do |file|
+          item = file.chomp
+          item = item[0, item.size - 1] if item.end_with?("/")
+          command += " & if exist \"#{home}\\#{item}\" exit /b 1"
         end
     SPINEL
     # A manually launched installer can run over an existing installation.

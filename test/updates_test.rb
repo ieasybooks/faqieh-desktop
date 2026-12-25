@@ -31,6 +31,15 @@ class UpdatesTest < DesktopTest
     end
   end
 
+  def test_new_windows_session_clears_only_abandoned_window_requests
+    tmp = File.join(@dir, "tmp")
+    Dir.mkdir(tmp)
+    files = %w[update-123-456 update-123-456.part update-other started-123 update-123-456.txt]
+    files.each { File.write(File.join(tmp, it), "unfinished") }
+    trial
+    assert_equal %w[started-123 update-123-456.txt update-other], Dir.children(tmp).sort
+  end
+
   def test_an_in_place_package_upgrade_requires_a_restart
     config = File.join(@dir, "desktop.conf")
     updates = Faqieh::Updates.new(@profile, online: -> { false }, platform: "apt", current: "0.0.1")

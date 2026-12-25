@@ -11,7 +11,7 @@ Werb.configure do |app|
   app.bundle ignore: ignore
   app.server = "bundle exec ruby server.rb 127.0.0.1 %{port}"
 
-  app.icon = "public/icon.png"
+  app.icon "public/icon.png", windows: "packaging/icon.ico"
   app.splash html: "public/splash.html"
   app.window width: 1280, height: 800, min_width: 1024, min_height: 640
   app.macos sign: false

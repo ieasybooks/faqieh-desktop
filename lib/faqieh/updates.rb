@@ -24,6 +24,7 @@ module Faqieh
       @lock = Mutex.new
       @status = @platform == "apt" ? :apt : @key ? :current : :development
       @retry_at = 0
+      clear_window_requests if @platform.start_with?("windows")
       load_pending if @key && @platform != "apt"
     end
 
@@ -92,6 +93,18 @@ module Faqieh
     end
 
     private
+
+    # We hold the profile lock. Requests left when the last window closed
+    # before its timer ran cannot be delivered to the new process.
+    def clear_window_requests
+      folder = File.join(@profile.directory, "tmp")
+      return if File.symlink?(folder)
+      Dir.glob("update-*", base: folder).each do |name|
+        FileUtils.rm_f(File.join(folder, name)) if name.match?(/\Aupdate-\d+-\d+(?:\.part)?\z/)
+      end
+    rescue SystemCallError
+      # An inaccessible temporary folder must not prevent startup.
+    end
 
     def receipt = File.join(@dir, "verified.json")
 
