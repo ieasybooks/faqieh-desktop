@@ -6,7 +6,7 @@ directory = ENV["WERB_DATA"] || ENV.fetch("FAQIEH_DATA")
 site = ENV.fetch("FAQIEH_SITE", "https://faqieh.com")
 abort "Unsupported site" unless site == "https://faqieh.com" || site.match?(%r{\Ahttps://[\w-]+\.localhost(?::\d+)?\z})
 
-server = WEBrick::HTTPServer.new(BindAddress: host, Port: Integer(port), AccessLog: [], DoNotListen: true,
+server = Faqieh::LoopbackServer.new(BindAddress: host, Port: Integer(port), AccessLog: [], DoNotListen: true,
   MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge("woff2" => "font/woff2", "js" => "text/javascript"))
 %w[TERM INT].each { |signal| trap(signal) { server.shutdown } }
 begin

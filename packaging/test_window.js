@@ -156,6 +156,22 @@ async function testStreaming() {
     player.play().catch(() => {});
     await until(() => failed && !player.paused && player.currentTime > 0.1, 'Child source recovery', player);
     if (!player.currentSrc.includes('source=stream&v=test-version')) throw Error('Wrong recovery source');
+
+    // A failed paused reload used to leave Play permanently disabled on WebKit.
+    clearInterval(poll);
+    player.pause();
+    player.currentTime = 3;
+    await until(() => !player.seeking && player.currentTime >= 2.9, 'Pause before reload', player);
+    await fetch('/test-stream-availability?offline=1');
+    failed = false;
+    await listening.replace(false);
+    await until(() => failed && player.paused, 'Paused 503', player);
+    await fetch('/test-stream-availability?offline=0');
+    let resumedAt;
+    player.addEventListener('playing', () => { resumedAt = player.currentTime; }, {once:true});
+    player.play().catch(() => {});
+    await until(() => resumedAt != null && !player.paused && player.currentTime > 3.1, 'Manual Play after 503', player);
+    if (resumedAt < 2.9) throw Error('Lost position after 503');
   } finally {
     clearInterval(poll);
     listening.disconnect();

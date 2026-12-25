@@ -41,9 +41,9 @@ export async function playAt(audio, position) {
 export class Listening {
   constructor(player, id, {confirm,now = () => performance.now()}) {
     this.audio = player;
-    const source = player.querySelector?.('source');
-    const url = source?.src || player.src;
-    this.version = url && new URL(url).searchParams.get('v');
+    this.source = player.querySelector('source') || player.ownerDocument.createElement('source');
+    const url = this.source.src || player.src;
+    this.version = url ? new URL(url).searchParams.get('v') : null;
     this.id = id;
     this.now = now;
     this.confirm = confirm;
@@ -57,8 +57,9 @@ export class Listening {
       if (this.expired || this.failed()) this.interrupted();
     });
     // WebKit can fail a <source> before metadata without setting audio.error.
-    source?.addEventListener?.('error', () => {
+    this.source.addEventListener('error', () => {
       this.lost = true;
+      if (!this.wantsPlay) this.expired = true;
       this.interrupted();
     }, {signal:this.controller.signal});
     on('playing', () => {
@@ -81,7 +82,7 @@ export class Listening {
       if (!this.stop) this.position = player.currentTime;
     });
     on('pause', () => {
-      if (this.failed()) return;
+      if (this.failed() && player.ended) return;
       this.wantsPlay = false;
       this.clearStop();
       if (!this.replacing && this.saved && !this.disk && !player.ended) this.replace(false);
@@ -133,9 +134,11 @@ export class Listening {
   }
 
   update(next) {
+    const reconnected = this.state?.online === false && next.online && !next.metered;
     const card = next.cards[this.id];
     const saved = Boolean(card?.saved_at && (this.version == null || this.version === (card.audio_version ?? '')));
     if (this.disk == null) this.disk = saved;
+    const reattached = saved && !this.saved;
     this.lost ||= this.disk ? !saved : next.online === false;
     this.saved = saved;
     this.state = next;
@@ -148,7 +151,7 @@ export class Listening {
     }
     if (this.stop) this.resume();
     else if (this.wantsPlay && (this.failed() || (this.lost && this.audio.readyState < 2 && !this.audio.paused))) this.interrupted();
-    else if (this.audio.paused && !this.replacing && ((!this.disk && saved) || (this.expired && (saved || next.online && !next.metered)))) {
+    else if (this.audio.paused && !this.replacing && ((!this.disk && saved) || (this.expired && (reattached || reconnected)))) {
       this.replace(false);
     }
   }
@@ -178,7 +181,6 @@ export class Listening {
     this.seeking = false;
     this.position = position;
     this.disk = this.saved;
-    this.expired = false;
     this.lost = false;
     if (play) {
       this.retryAt = this.now() + 2000;
@@ -187,7 +189,12 @@ export class Listening {
     try {
       a.defaultPlaybackRate = rate;
       const version = this.version != null ? '&v=' + encodeURIComponent(this.version) : '';
-      a.src = '/_desktop/audio/' + this.id + '?source=' + (this.disk ? 'disk' : 'stream') + version;
+      // A failed direct src leaves WebKit rejecting Play without an event.
+      // A child source keeps the controls usable even after a 503.
+      this.source.src = '/_desktop/audio/' + this.id + '?source=' + (this.disk ? 'disk' : 'stream') + version;
+      if (!this.source.parentNode) a.append(this.source);
+      a.removeAttribute('src');
+      a.load();
       if (a.readyState < 1 && !await metadata(a)) {
         this.lost = true;
         return;
@@ -196,6 +203,7 @@ export class Listening {
       if (this.stop && this.now() - this.stop.at > 30000) return this.expire();
       a.currentTime = position;
       a.playbackRate = rate;
+      this.expired = false;
     } catch {
       this.lost = true;
       return;

@@ -62,7 +62,7 @@ if ARGV.first == "--inside"
     library.close
   end
   requests = []
-  server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [],
+  server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [],
     RequestCallback: ->(req, _) { requests << req.path unless requests.include?(req.path) },
     MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge("woff2" => "font/woff2", "js" => "text/javascript"))
   catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { profile.offline? })

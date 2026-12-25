@@ -8,12 +8,20 @@ class Player extends EventTarget {
   playbackRate = 1.5;
   readyState = 4;
   plays = 0;
+  ownerDocument = {createElement: () => new EventTarget()};
+  querySelector() { return this.child; }
+  append(child) {
+    this.child = child;
+    child.parentNode = this;
+  }
+  removeAttribute(name) { if (name === 'src') this.source = undefined; }
+  load() { this.src = this.child.src; }
   set src(value) {
     this.source = value;
     if (!this.delay) return;
     this.readyState = 0;
     this.paused = true;
-    this.playbackRate = 1;
+    this.playbackRate = this.defaultPlaybackRate || 1;
     this.error = null;
     let time = 0;
     Object.defineProperty(this, 'currentTime', {
@@ -122,7 +130,7 @@ test('WebKit playing buffered audio at HAVE_CURRENT_DATA survives an outage', ()
 
 test('a replacement stream never switches to a different saved recording on pause', () => {
   const audio = new Player();
-  audio.querySelector = () => ({src:'http://localhost/_desktop/audio/5?v=new'});
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=new'}));
   const listening = new Listening(audio, 5, {});
   listening.update({online:true, cards:{5:{saved_at:1, audio_version:'old'}}});
   audio.pause();
@@ -134,7 +142,7 @@ test('a replacement stream never switches to a different saved recording on paus
 
 test('an unversioned saved recording cannot retry with the current online source', async () => {
   const audio = new Player();
-  audio.querySelector = () => ({src:'http://localhost/_desktop/audio/5?v='});
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v='}));
   const listening = new Listening(audio, 5, {});
   listening.update({online:true, cards:{5:{saved_at:1}}});
   assert.equal(listening.saved, true);
@@ -190,7 +198,7 @@ test('a failed child source is retried on play even when WebKit sets no audio er
   for (const before of [true, false]) {
     const audio = new Player();
     const source = Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'});
-    audio.querySelector = () => source;
+    audio.append(source);
     audio.paused = true;
     audio.networkState = before ? 3 : 2;
     const listening = new Listening(audio, 5, {});
@@ -410,5 +418,69 @@ test('a failed seek after waiting retries immediately and resets the pending see
     assert.equal(listening.stop, null);
   } finally {
     listening.disconnect();
+  }
+});
+
+test('a user pause while WebKit drains a failed stream cancels automatic resume', () => {
+  const {audio, listening, update} = setup();
+  try {
+    update(false, false);
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    audio.pause();
+    update(true, false);
+    assert.equal(audio.plays, 0);
+    assert.equal(listening.stop, null);
+    assert.equal(listening.wantsPlay, false);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a failed source stays idle after expiry and a later Play restores its position', async () => {
+  for (const reconnect of [false, true]) {
+    const {audio, listening, update, tick} = setup();
+    try {
+      audio.delay = true;
+      let loads = 0;
+      audio.load = () => {
+        loads++;
+        Player.prototype.load.call(audio);
+      };
+      if (reconnect) update(false, false);
+      audio.error = {code:2};
+      audio.dispatchEvent(new Event('error'));
+      const fail = async () => {
+        audio.networkState = 3;
+        audio.child.dispatchEvent(new Event('error'));
+        // EventTarget has no DOM capture phase for child events.
+        cancelSeek(audio);
+        await Promise.resolve();
+      };
+      if (!reconnect) await fail();
+      tick(31);
+      update(!reconnect, false);
+      update(true, false);
+      if (reconnect) await fail();
+      for (let i = 0; i < 5; i++) {
+        tick(2);
+        update(true, false);
+      }
+      assert.equal(loads, 1);
+      assert.equal(audio.error, null);
+      assert.equal(audio.paused, true);
+      assert.equal(listening.replacing, false);
+      assert.equal(audio.plays, 0);
+      await audio.play();
+      assert.equal(loads, 2);
+      audio.networkState = 2;
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.paused, false);
+      assert.equal(audio.currentTime, 1450);
+      assert.equal(audio.playbackRate, 1.5);
+    } finally {
+      listening.disconnect();
+    }
   }
 });

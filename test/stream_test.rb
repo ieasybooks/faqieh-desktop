@@ -24,7 +24,7 @@ class StreamTest < Minitest::Test
 
   def test_loopback_keeps_full_and_partial_lengths_and_resets_a_truncated_connection
     require_relative "../packaging/test_stream"
-    server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+    server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
     StreamFixture.mount(server, "a" * 40_000)
     thread = Thread.new { server.start }
     http = Net::HTTP.new("127.0.0.1", server.config[:Port], nil)
@@ -60,7 +60,7 @@ class StreamTest < Minitest::Test
       source = Object.new
       source.define_singleton_method(:offline?) { offline }
       source.define_singleton_method(:request) { |*, &block| block.call(upstream) }
-      server = WEBrick::HTTPServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+      server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
       server.mount_proc("/") do |req, res|
         Faqieh::Stream.new(source, server:).serve(URI("https://offline.localhost/file"), req, res)
       end
@@ -111,6 +111,33 @@ class StreamTest < Minitest::Test
     ensure
       worker&.join
     end
+  end
+
+  def test_a_reader_cancelling_a_seek_releases_the_stalled_header_request
+    started, done = Queue.new, Queue.new
+    source = Object.new
+    source.define_singleton_method(:offline?) { false }
+    source.define_singleton_method(:request) do |*|
+      started << true
+      Thread.handle_interrupt(Faqieh::Catalog::Cancelled => :on_blocking) { sleep 5 }
+    ensure
+      done << true
+    end
+    server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+    server.mount_proc("/") do |req, res|
+      Faqieh::Stream.new(source, server:).serve(URI("https://offline.localhost/file"), req, res)
+    end
+    worker = Thread.new { server.start }
+    reader = TCPSocket.new("127.0.0.1", server.config[:Port])
+    reader.write("GET / HTTP/1.1\r\nHost: localhost\r\nRange: bytes=4096-\r\n\r\n")
+    assert started.pop(timeout: 2)
+    refute done.pop(timeout: 0.4)
+    reader.close
+    assert done.pop(timeout: 2)
+  ensure
+    reader&.close
+    server&.shutdown
+    worker&.join(3)
   end
 
   def test_a_reader_lost_before_headers_releases_the_waiting_producer

@@ -1,6 +1,20 @@
 require "socket"
+require "webrick"
 
 module Faqieh
+  # A seek may cancel the local HTTP request before the upstream responds.
+  # Keep the client available for that check through WEBrick's request hook.
+  class LoopbackServer < WEBrick::HTTPServer
+    class Request < WEBrick::HTTPRequest
+      def parse(socket)
+        attributes[:client] = socket
+        super
+      end
+    end
+
+    def create_request(config) = Request.new(config)
+  end
+
   class Stream
     def initialize(catalog, server: nil)
       @catalog, @server = catalog, server
@@ -45,7 +59,7 @@ module Faqieh
       loop do
         upstream = headers.pop(timeout: 0.25)
         break if upstream || headers.closed?
-        next unless stopping?
+        next unless stopping? || disconnected?(request.attributes[:client])
 
         # The producer may have received headers and started waiting for
         # the client between the timeout and cancellation.
@@ -98,6 +112,13 @@ module Faqieh
     Disconnected = Class.new(StandardError)
 
     private
+
+    def disconnected?(socket)
+      # Readability alone can also mean a pipelined request. Leave it intact.
+      socket && socket.wait_readable(0) && socket.eof?
+    rescue IOError, SystemCallError
+      true
+    end
 
     def stopping? = @catalog.offline? || @server&.status == :Shutdown
   end

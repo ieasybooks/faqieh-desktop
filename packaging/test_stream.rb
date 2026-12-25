@@ -18,9 +18,15 @@ module StreamFixture
       response.status = 409 unless interrupted_body.pop(timeout: 4)
       response.body = ""
     end
+    unavailable = false
+    server.mount_proc("/test-stream-availability") do |request, response|
+      unavailable = request.query["offline"] == "1"
+      response.body = ""
+    end
     serve = proc do |request, response|
       interrupted = request.query["interrupt"]
-      if request.path.start_with?("/_desktop/") && request.query.sort != [["source", "stream"], ["v", "test-version"]]
+      if request.path.start_with?("/_desktop/") && (unavailable || request.query.sort != [["source", "stream"], ["v", "test-version"]])
+        response["Cache-Control"] = "no-store"
         response.status = 503
         response.body = ""
         next
