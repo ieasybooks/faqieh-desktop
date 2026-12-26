@@ -23,8 +23,9 @@ function setup(t) {
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  installPrivacy({text:(_,en) => en, toast:message => toasts.push(message)})({online:true});
-  return {events, actions, toasts, location, audio};
+  const update = installPrivacy({text:(_,en) => en, toast:message => toasts.push(message)});
+  update({online:true});
+  return {events, actions, toasts, location, audio, update};
 }
 
 test('saved frames hide live account actions even before a reconnection', t => {
@@ -91,6 +92,66 @@ test('manual Video reload uses the active video clock and current reader context
   events.click({target:{closest:()=>true},stopImmediatePropagation(){},preventDefault(){}});
   assert.deepEqual(Object.fromEntries(location.next.searchParams), {language:'en',list:'7',t:'96',v:'A',source:'video'});
 });
+
+for (const action of ['resume', 'passage', 'audio', 'audio then video', 'widget failure']) {
+  test('Work offline releases the playing iframe and preserves the latest time for ' + action, t => {
+    const {events, location, audio, update} = setup(t);
+    let policy, destroyed = false, playing = true, removed = false, pending;
+    const player = {
+      activeSource:'video',
+      lastPlaybackTime:1500,
+      getCurrentTime() {
+        if (destroyed) return pending;
+        if (action === 'widget failure') throw new Error('Video clock unavailable');
+        return 1500;
+      },
+      destroyYouTubePlayer() {
+        destroyed = true;
+        if (action === 'widget failure') throw new Error('Widget disconnected');
+        playing = false;
+      },
+      seekVideo(time, options) {
+        if (pending == null) assert.deepEqual(options, {play:false,load:false});
+        pending = time;
+      }
+    };
+    const original = document.querySelector;
+    Object.assign(document, {
+      Stimulus:{getControllerForElementAndIdentifier:() => ({playback:player})},
+      head:{append:meta => { policy = meta; }},
+      createElement:() => ({dataset:{}}),
+      documentElement:{setAttribute(){}, hasAttribute:()=>false},
+      querySelectorAll:selector => selector.includes('iframe') && !selector.includes('[data-private]') ?
+        [{remove() { removed = true; }}] : [],
+      querySelector:selector => {
+        if (selector === 'meta[data-offline-policy]') return policy;
+        if (selector === '[data-media-show]') return {};
+        if (selector === '[data-media-player-target="playerBlock"]') return {
+          removeAttribute(name) { if (name === 'data-media-playing') playing = false; }
+        };
+        return original(selector);
+      }
+    });
+    t.mock.method(globalThis, 'fetch', async () => { throw new DOMException('Page replaced', 'AbortError'); });
+    update({online:false,manual:true});
+    assert.equal(removed, true);
+    assert.equal(playing, false);
+    assert.equal(player.getCurrentTime(), 1500);
+    if (action.startsWith('audio')) {
+      player.activeSource = 'audio';
+      audio.currentTime = 1741;
+      if (action === 'audio then video') {
+        player.activeSource = 'video';
+        player.seekVideo(audio.currentTime);
+      }
+    }
+    update({online:true});
+    if (action === 'passage') player.seekVideo(2400);
+    events.click({target:{closest:()=>true},stopImmediatePropagation(){},preventDefault(){}});
+    const time = action === 'passage' ? 2400 : action.startsWith('audio') ? 1741 : 1500;
+    assert.equal(location.next.searchParams.get('t'), String(time));
+  });
+}
 
 test('a video-only reload distinguishes the live video from a legacy audio link', t => {
   const {events, location, audio} = setup(t);

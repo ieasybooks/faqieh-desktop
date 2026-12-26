@@ -19,6 +19,17 @@ function discard(doc) {
   return dirty;
 }
 
+function livePlayback() {
+  const root = select('[data-media-show]');
+  return root && window.Stimulus?.getControllerForElementAndIdentifier(root, 'media-player')?.playback;
+}
+
+function videoTime(player) {
+  if (player?.activeSource !== 'video') return;
+  try { return player.getCurrentTime(); }
+  catch { return player.lastPlaybackTime; }
+}
+
 function restrictNetwork() {
   if (select('meta[data-offline-policy]') || document.body.hasAttribute('data-local')) return;
   const policy = document.createElement('meta');
@@ -26,7 +37,24 @@ function restrictNetwork() {
   policy.dataset.offlinePolicy = '';
   policy.content = "default-src 'self'; frame-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src 'self' blob:";
   document.head.append(policy);
-  for (const frame of document.querySelectorAll('iframe')) frame.remove();
+  // The iframe cannot acknowledge Pause after removal. Release it now so
+  // the tabs reappear, and let later passages and source changes replace
+  // the player's pending seek, just as they do before Video loads.
+  const player = livePlayback();
+  if (player) {
+    const time = videoTime(player);
+    try {
+      player.destroyYouTubePlayer();
+    } catch {
+      // A broken widget must not prevent the rest of the offline cleanup.
+      if (player.activeSource === 'video') select('[data-media-player-target="playerBlock"]')?.removeAttribute('data-media-playing');
+    }
+    if (Number.isFinite(time)) player.seekVideo(time, {play:false, load:false});
+  }
+  // The SDK can restore its mount point on destroy. This document can
+  // only play Video again after navigation clears its offline policy.
+  for (const frame of document.querySelectorAll('iframe,[data-media-player-target="videoPlayer"]')) frame.remove();
+  select('.media-player-loading-indicator')?.remove();
   for (const video of document.querySelectorAll('video')) {
     video.pause();
     video.removeAttribute('src');
@@ -36,7 +64,6 @@ function restrictNetwork() {
 
 export function installPrivacy({text, toast, refresh}) {
   let connection, previousBody, restore, version, confirmed = false;
-  let offlineVideo;
   const requires = () => text('هذه الميزة تتطلب اتصالًا بالإنترنت','An internet connection is required');
   const lost = () => text('انقطع الاتصال. لم يُحفظ النص.','Connection lost. Your text was not saved.');
 
@@ -275,11 +302,6 @@ export function installPrivacy({text, toast, refresh}) {
     }
   });
   document.addEventListener('turbo:before-render', () => restore?.abort());
-  function activeVideo() {
-    const root = select('[data-media-show]');
-    const player = root && window.Stimulus?.getControllerForElementAndIdentifier(root, 'media-player')?.playback;
-    if (player?.activeSource === 'video') return player;
-  }
 
   document.addEventListener('turbo:before-visit', event => {
     if (select('meta[data-offline-policy]')) {
@@ -292,9 +314,7 @@ export function installPrivacy({text, toast, refresh}) {
       event.stopImmediatePropagation();
       event.preventDefault();
       const audio = select('[data-media-player-target="audioElement"]');
-      const video = activeVideo();
-      const time = video && (offlineVideo?.player === video ? offlineVideo.time : video.getCurrentTime());
-      const url = playbackURL(audio, location.href, time);
+      const url = playbackURL(audio, location.href, videoTime(livePlayback()));
       url.searchParams.set('source', 'video');
       location.replace(url);
     }
@@ -339,12 +359,7 @@ export function installPrivacy({text, toast, refresh}) {
     if (!state.online) {
       if (connection !== false || changed) lock();
       connection = false;
-      if (state.manual && !select('meta[data-offline-policy]')) {
-        // The offline policy removes the iframe and its playback clock.
-        const player = activeVideo();
-        offlineVideo = player && {player, time:player.getCurrentTime()};
-        restrictNetwork();
-      }
+      if (state.manual) restrictNetwork();
       return;
     }
     const returning = connection === false || document.documentElement.hasAttribute('data-privacy-lock');
