@@ -485,7 +485,7 @@
       try {
         let result = await send('library', {action});
         while (action === 'restore' && result.confirmation) {
-          const message = text('يحتوي هذا المجلد على نسخة مختلفة من المكتبة، وقد تكون أقدم. هل تريد استعادتها واستخدامها بدلاً من النسخة الحالية؟',
+          const message = text('يحتوي هذا المجلد على نسخة مختلفة من المكتبة، وقد تكون أقدم. هل تريد استعادتها واستخدامها بدلًا من النسخة الحالية؟',
             'This folder contains a different copy of your library. It may be older. Restore it and use it in place of your current copy?');
           const title = text('استعادة المكتبة','Restore library');
           if (!await ask(message + ' \u2066' + result.folder + '\u2069', text('استعادة هذه النسخة','Restore this copy'), {title})) return;

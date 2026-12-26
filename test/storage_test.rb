@@ -936,11 +936,72 @@ class StorageTest < DesktopTest
     @storage.poll
     @storage.open(from)
     archive = File.basename(Dir[File.join(from, "library.id.damaged-*")].fetch(0))
+    interrupt_archive_write
+    assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+    refute File.exist?(File.join(target, archive))
+    assert_equal "damage after rename", File.read(File.join(from, archive))
     @storage.move(@dir)
     assert_equal target, @profile.library_path
     assert_equal "damage after rename", File.read(File.join(target, archive))
     refute File.exist?(File.join(from, archive))
     assert_nil @profile.get("move_leftover")
+  end
+
+  def interrupt_archive_write
+    @storage.define_singleton_method(:write_archive) do |source, out|
+      unless @interrupted_archive
+        @interrupted_archive = true
+        out.write(File.binread(source, 3))
+        raise Errno::ENOSPC
+      end
+      super(source, out)
+    end
+  end
+
+  def test_failed_archive_of_an_unfamiliar_marker_keeps_only_the_original_bytes
+    mount
+    staging = File.join(@dir, "copy.part")
+    Dir.mkdir(staging)
+    marker = File.join(staging, "library.id")
+    File.write(marker, "unrecognized")
+    from = @profile.library_path
+    args = [staging, @storage.send(:identity, staging), "library.id", SecureRandom.hex(16), from]
+    interrupt_archive_write
+    assert_raises(Errno::ENOSPC) { @storage.send(:clean_staged_marker, *args) }
+    assert_empty Dir[File.join(from, "library.id.damaged-*")]
+    assert_equal "unrecognized", File.read(marker)
+    assert @storage.send(:clean_staged_marker, *args)
+    backup = Dir[File.join(from, "library.id.damaged-*")].fetch(0)
+    assert_equal "unrecognized", File.read(backup)
+    assert_raises(Errno::EEXIST) { @storage.send(:copy_archive, backup, backup) }
+    assert_equal "unrecognized", File.read(backup)
+  end
+
+  def test_retry_reclaims_staging_space_despite_unrelated_links_in_the_active_library
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    save
+    mount
+    from = @profile.library_path
+    personal = File.join(@dir, "notes")
+    File.write(personal, "keep")
+    links = %w[notes library.source.damaged-0123456789ab].map { File.join(from, it) }
+    links.each { File.symlink(personal, it) }
+    @storage.define_singleton_method(:discard_copy) { |*| false }
+    @storage.define_singleton_method(:copy_files) do |source, target|
+      super(source, target)
+      raise Errno::ENOSPC
+    end
+    assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+    staging = JSON.parse(@profile.get("move_copy")).fetch("staging")
+    @storage.stop
+    mount
+    @storage.move(@dir)
+    refute File.exist?(staging)
+    assert_nil @profile.get("move_partial")
+    assert @storage.library.saved(268454)
+    assert links.all? { File.symlink?(it) }
+    assert_equal "keep", File.read(personal)
+    assert_includes @profile.move_paths("move_leftover"), File.realpath(from)
   end
 
   def test_an_explicit_open_preserves_unknown_marker_bytes_after_a_remount

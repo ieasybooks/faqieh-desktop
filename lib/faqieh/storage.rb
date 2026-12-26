@@ -835,12 +835,29 @@ module Faqieh
 
     def copy_archive(source, target)
       raise ArgumentError if File.symlink?(source)
+      partial = nil
       File.open(target, "wbx", 0o600) do |out|
-        IO.copy_stream(source, out)
-        out.fsync
+        created = identity(target)
+        raise Blocked, "move_changed" if File.symlink?(target) || created.last != out.stat.ino
+        partial = created
+        write_archive(source, out)
       end
       sync_directory(File.dirname(target))
       raise Blocked, "move_changed" unless FileUtils.compare_file(source, target)
+    rescue SystemCallError, IOError
+      # A torn archive would look like a conflicting copy on retry. Never
+      # unlink an existing file or a replacement on a reconnected drive.
+      begin
+        File.unlink(target) if partial && !File.symlink?(target) && identity(target) == partial
+      rescue SystemCallError
+        # Keep the original write error if the volume is unavailable.
+      end
+      raise
+    end
+
+    def write_archive(source, out)
+      IO.copy_stream(source, out)
+      out.fsync
     end
 
     def copy_files(from, target)
@@ -908,7 +925,9 @@ module Faqieh
         return unless drives == [identity(from), identity(target)]
         File.delete(catalog)
       end
-      each_copy(from, target) do |source, copy|
+      # When reclaiming staging space, target is the active library. Its
+      # unrelated top-level entries (including links) are outside the move.
+      each_copy(from, target, entries: COPY_ENTRIES + marker_archives(target)) do |source, copy|
         break unless drives == [identity(from), identity(target)]
         next if File.symlink?(source) || !File.file?(source)
         next unless File.realpath(source).start_with?(File.realpath(from) + File::SEPARATOR)

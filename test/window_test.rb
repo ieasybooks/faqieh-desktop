@@ -657,6 +657,21 @@ class WindowTest < DesktopTest
     assert @app.library.saved(268454)
   end
 
+  def test_a_full_drive_explains_how_to_retry_a_library_change
+    storage = @app.instance_variable_get(:@storage)
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    url = URI("#{@origin}/_desktop/library")
+    [["ar", Errno::ENOSPC, "مساحة التخزين غير كافية"], ["en", SQLite3::FullException, "Not enough space"]].each do |language, error, text|
+      @profile.set("language", language)
+      storage.define_singleton_method(:restore) { |confirmation:| raise error }
+      response = Net::HTTP.post(url, JSON.generate(action: "restore"), headers)
+      assert_equal "409", response.code
+      body = JSON.parse(response.body)
+      assert_equal "library", body.fetch("error")
+      assert_includes body.fetch("message"), text
+    end
+  end
+
   def test_library_is_exclusive_to_the_authorized_window
     assert_equal "403", Net::HTTP.post_form(@launch, @form).code
     assert_equal "403", get("downloads").code

@@ -543,9 +543,10 @@ module Faqieh
       else raise ArgumentError
       end
       @storage.use { json(res, state) }
-    rescue Storage::Blocked => e
-      message = View::LABELS.fetch(e.message).fetch(@profile.language == "ar" ? 0 : 1)
-      message += " #{@storage.journal_path}" if e.message == "journal_path" && @storage.journal_path
+    rescue Storage::Blocked, *DownloadSpace::FULL => e
+      reason = e.is_a?(Storage::Blocked) ? e.message : "library_full"
+      message = View::LABELS.fetch(reason).fetch(@profile.language == "ar" ? 0 : 1)
+      message += " #{@storage.journal_path}" if reason == "journal_path" && @storage.journal_path
       json(res, {error: "library", message:}, 409)
     rescue SQLite3::Exception, SystemCallError, ArgumentError, IOError
       json(res, {error: "library"}, 409)

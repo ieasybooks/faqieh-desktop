@@ -228,8 +228,12 @@
     "The library moved. Some files may remain in the old folder. Check them before deleting them."
   ],
   "move_incomplete": [
-    "قد يكون هذا المجلد نسخة غير مكتملة من محاولة نقل سابقة. احتفظ بجميع المجلدات وأعد توصيل القرص الأصلي أو افتح مجلد مكتبتك الحالية.",
-    "This folder may be an incomplete copy from an earlier move. Keep all copies and reconnect the original drive or open your current library folder."
+    "قد يكون هذا المجلد نسخة غير مكتملة من محاولة نقل سابقة. احتفظ بجميع النسخ. أعد توصيل القرص الأصلي أو اختر «فتح مكتبة موجودة» لفتح نسخة مكتملة.",
+    "This folder may be an incomplete copy from an earlier move. Keep all copies. Reconnect the original drive or choose Open existing library to open a complete copy."
+  ],
+  "library_full": [
+    "مساحة التخزين غير كافية. وفّر مساحة على القرص ثم أعد المحاولة.",
+    "Not enough space. Free up space on the drive and try again."
   ],
   "library_changed": [
     "تغيّر مجلد المكتبة. أعد توصيل القرص الأصلي أو اختر «فتح مكتبة موجودة» لاستخدام نسخة احتياطية استعدتها.",
