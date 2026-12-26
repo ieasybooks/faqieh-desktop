@@ -28,7 +28,7 @@ The [offline comparison tools](docs/arabic-search.md) measure both indexes on th
 
 ## Moving a library
 
-Choose **Move library** in Settings and keep the original drive connected until the move finishes. After an interruption, retry the move to the same folder. Faqieh compares the files with the original before switching to a completed copy. Include `library.id` and `library.copy` in backups when present. They identify the folder and record that a move finished copying.
+Choose **Move library** in Settings and keep the original drive connected until the move finishes. After an interruption, retry the move to the same folder. Faqieh compares the files with the original before switching to a completed copy. Include `library.id`, `library.copy` and `library.source` in backups when present. They help Faqieh identify the original folder and distinguish it from an unfinished copy after a drive reconnects.
 
 If Faqieh reports that the library folder has changed, reconnect the original drive. If you restored a backup there, choose **Open existing library** in Downloads and select the restored folder. Faqieh still checks for unfinished and abandoned moves before opening it.
 

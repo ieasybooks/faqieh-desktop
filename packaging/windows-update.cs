@@ -49,6 +49,7 @@ class FaqiehUpdate
                         case "recovery.sqlite3":
                         case "library.id":
                         case "library.copy":
+                        case "library.source":
                             return PersonalFiles;
                     }
                     if (entry is DirectoryInfo) pending.Push((DirectoryInfo)entry);

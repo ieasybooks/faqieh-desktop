@@ -808,7 +808,7 @@ class StorageTest < DesktopTest
     assert_equal "\0" * 39, File.binread(Dir["#{marker}.damaged-*"].fetch(0))
     File.write(marker, "Faqieh 1234")
     @storage.poll
-    assert_equal "library_changed", @storage.issue
+    assert_equal "library_identity", @storage.issue
     @storage.open(path)
     assert @storage.library.saved(268454)
     assert_equal 2, Dir["#{marker}.damaged-*"].size
@@ -818,6 +818,89 @@ class StorageTest < DesktopTest
     @storage.open(path)
     assert_includes Dir["#{marker}.damaged-*"].map { File.binread(it) }, "unknown damage"
     assert_match(/\AFaqieh [a-f0-9]{32}\z/, File.read(marker))
+  end
+
+  def test_restore_preserves_unknown_identity_bytes_when_it_replaces_the_catalog
+    save
+    mount
+    path = @profile.library_path
+    @storage.stop
+    File.write(File.join(path, "library.id"), "unknown damage")
+    File.truncate(File.join(path, "library.sqlite3"), 0)
+    mount
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert @storage.library.saved(268454)
+    assert_equal "unknown damage", File.read(Dir[File.join(path, "library.id.damaged-*")].fetch(0))
+    @storage.stop
+    mount
+    assert_nil @storage.issue
+  end
+
+  def test_restore_can_explicitly_adopt_a_damaged_backup_with_a_different_marker
+    save
+    mount
+    path = @profile.library_path
+    @storage.stop
+    another = SecureRandom.hex(16)
+    File.write(File.join(path, "library.id"), "Faqieh #{another}")
+    File.write(File.join(path, "library.sqlite3"), "damaged catalog")
+    mount
+    assert_equal "damaged", @storage.issue
+    refute_equal another, @profile.get("library_copy")
+    @storage.restore
+    assert @storage.library.saved(268454)
+    assert_equal another, @profile.get("library_copy")
+  end
+
+  def test_restore_still_refuses_a_pending_destination_with_a_damaged_catalog
+    destination = interrupt_verified_move
+    path = @profile.library_path
+    @storage.stop
+    File.rename(path, "#{path}.original")
+    FileUtils.cp_r(destination, path)
+    File.truncate(File.join(path, "library.sqlite3"), 0)
+    mount
+    assert_equal "damaged", @storage.issue
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.restore }.message
+    assert File.zero?(File.join(path, "library.sqlite3"))
+  end
+
+  def test_a_remounted_original_can_be_opened_after_marker_loss_during_and_after_a_move
+    interrupted = interrupt_verified_move
+    2.times do |index|
+      path = @profile.library_path
+      @storage.stop
+      old = "#{path}.original"
+      File.rename(path, old)
+      FileUtils.cp_r(old, path)
+      %w[library.id library.copy].each { |file| FileUtils.rm_f(File.join(path, file)) }
+      mount
+      assert_equal "library_changed", @storage.issue
+      refute @storage.library.mounted?
+      @storage.open(path)
+      assert @storage.library.saved(268454)
+      next unless index.zero?
+      destination = File.join(@dir, "another")
+      Dir.mkdir(destination)
+      @storage.move(destination)
+    end
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(interrupted) }.message
+  end
+
+  def test_moving_a_repaired_library_takes_its_marker_archives_along
+    save
+    mount
+    path = @profile.library_path
+    File.write(File.join(path, "library.id"), "unknown damage")
+    @storage.poll
+    assert_equal "library_identity", @storage.issue
+    @storage.open(path)
+    name = File.basename(Dir[File.join(path, "library.id.damaged-*")].fetch(0))
+    @storage.move(@dir)
+    assert_equal "unknown damage", File.read(File.join(@profile.library_path, name))
+    refute File.exist?(File.join(path, name))
+    assert_nil @profile.get("move_leftover")
   end
 
   def test_restore_confirms_the_recovery_database_when_the_catalog_and_identity_are_lost
@@ -838,6 +921,35 @@ class StorageTest < DesktopTest
   end
 
   %w[library.id library.copy].each do |name|
+    [nil, "\0" * 39, "unrecognized"].each_with_index do |contents, index|
+      next if !contents && name == "library.copy"
+      define_method("test_retry_after_interrupted_#{name.tr('.', '_')}_creation_#{index}") do
+        save
+        mount
+        @storage.define_singleton_method(:discard_copy) { |*| false }
+        @storage.define_singleton_method(:mark_copy) do |path, token, file = "library.copy"|
+          if file == name
+            File.binwrite(File.join(path, file), contents) if contents
+            raise Errno::ENOSPC
+          end
+          super(path, token, file)
+        end
+        assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+        partial = JSON.parse(@profile.get("move_copy")).fetch("staging")
+        @storage.stop
+        mount
+        @storage.move(@dir)
+        refute File.exist?(partial)
+        assert_nil @profile.get("move_partial")
+        assert_nil @profile.get("move_leftover")
+        assert @storage.library.saved(268454)
+        if contents
+          archive = Dir[File.join(@profile.library_path, "#{name}.damaged-*")].fetch(0)
+          assert_equal contents, File.binread(archive)
+        end
+      end
+    end
+
     define_method("test_retry_cleans_up_a_torn_#{name.tr('.', '_')}_write") do
       save
       mount
@@ -983,6 +1095,24 @@ class StorageTest < DesktopTest
     @storage.define_singleton_method(:installation_folder) { root }
     @storage.move(@dir)
     assert_empty Dir.children(root)
+    assert_nil @profile.get("move_leftover")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_moving_out_never_removes_or_reports_nested_installer_folders
+    save
+    mount
+    root = File.join(@dir, "Programs", "Faqieh")
+    nested = File.join(root, "app", "public")
+    FileUtils.mkdir_p(nested)
+    File.write(File.join(nested, "desktop.css"), "keep")
+    @storage.move(nested)
+    previous = @profile.library_path
+    @storage.define_singleton_method(:installation_folder) { root }
+    @storage.move(@dir)
+    refute File.exist?(previous)
+    assert_equal ["desktop.css"], Dir.children(nested)
+    assert_equal "keep", File.read(File.join(nested, "desktop.css"))
     assert_nil @profile.get("move_leftover")
     assert @storage.library.saved(268454)
   end
