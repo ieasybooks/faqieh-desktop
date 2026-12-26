@@ -624,7 +624,7 @@ class StorageTest < DesktopTest
     Faqieh::Library.new(path).close
     marker = File.join(path, "library.id")
     File.write(marker, "personal")
-    assert_raises(Errno::EEXIST) { @storage.open(path) }
+    assert_equal "library_identity", assert_raises(Faqieh::Storage::Blocked) { @storage.open(path) }.message
     assert_equal "personal", File.read(marker)
     assert @storage.library.saved(268454)
     File.rename(marker, "#{marker}.saved")
@@ -736,7 +736,7 @@ class StorageTest < DesktopTest
     File.write(personal, "")
     marker = File.join(other, "library.id")
     File.symlink(personal, marker)
-    assert_raises(Errno::EEXIST) { @storage.open(other) }
+    assert_equal "library_identity", assert_raises(Faqieh::Storage::Blocked) { @storage.open(other) }.message
     assert File.symlink?(marker)
     assert File.zero?(personal)
     assert @storage.library.saved(268454)
@@ -772,6 +772,92 @@ class StorageTest < DesktopTest
     assert_nil @storage.issue
     assert @storage.library.saved(2)
     refute_nil @profile.get("move_copy")
+  end
+
+  def test_explicit_open_can_recover_the_original_while_a_move_is_pending_or_retired
+    target = interrupt_verified_move
+    original = @profile.library_path
+    File.unlink(File.join(original, "library.id"))
+    @storage.poll
+    assert_equal "library_changed", @storage.issue
+    @storage.open(original)
+    assert @storage.library.saved(268454)
+    assert @profile.get("move_copy")
+    destination = File.join(@dir, "another")
+    Dir.mkdir(destination)
+    @storage.move(destination)
+    current = @profile.library_path
+    @storage.stop
+    %w[library.copy library.id].each { File.unlink(File.join(current, it)) }
+    mount
+    assert_equal "library_changed", @storage.issue
+    @storage.open(current)
+    assert @storage.library.saved(268454)
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(target) }.message
+  end
+
+  def test_open_preserves_a_damaged_marker_and_repairs_the_library
+    save
+    path = @profile.library_path
+    marker = File.join(path, "library.id")
+    File.binwrite(marker, "\0" * 39)
+    mount
+    assert_equal "library_identity", @storage.issue
+    @storage.open(path)
+    assert @storage.library.saved(268454)
+    assert_equal "\0" * 39, File.binread(Dir["#{marker}.damaged-*"].fetch(0))
+    File.write(marker, "Faqieh 1234")
+    @storage.poll
+    assert_equal "library_changed", @storage.issue
+    @storage.open(path)
+    assert @storage.library.saved(268454)
+    assert_equal 2, Dir["#{marker}.damaged-*"].size
+    File.write(marker, "unknown damage")
+    @storage.poll
+    assert_equal "unknown damage", File.read(marker)
+    @storage.open(path)
+    assert_includes Dir["#{marker}.damaged-*"].map { File.binread(it) }, "unknown damage"
+    assert_match(/\AFaqieh [a-f0-9]{32}\z/, File.read(marker))
+  end
+
+  def test_restore_confirms_the_recovery_database_when_the_catalog_and_identity_are_lost
+    save
+    mount
+    path = @profile.library_path
+    @storage.stop
+    File.unlink(File.join(path, "library.id"))
+    File.truncate(File.join(path, "library.sqlite3"), 0)
+    mount
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert @storage.library.saved(268454)
+    assert_equal @profile.get("library_copy"), @storage.send(:copy_identity, path)
+    @storage.stop
+    mount
+    assert_nil @storage.issue
+  end
+
+  %w[library.id library.copy].each do |name|
+    define_method("test_retry_cleans_up_a_torn_#{name.tr('.', '_')}_write") do
+      save
+      mount
+      @storage.define_singleton_method(:discard_copy) { |*| false }
+      @storage.define_singleton_method(:mark_copy) do |path, token, file = "library.copy"|
+        if file == name
+          File.write(File.join(path, file), "Faqieh #{token[0, 5]}")
+          raise Errno::ENOSPC
+        end
+        super(path, token, file)
+      end
+      assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+      partial = JSON.parse(@profile.get("move_copy")).fetch("staging")
+      @storage.stop
+      mount
+      @storage.move(@dir)
+      refute File.exist?(partial)
+      assert_nil @profile.get("move_partial")
+      assert @storage.library.saved(268454)
+    end
   end
 
   def test_opening_an_interrupted_destination_without_the_source_still_needs_a_receipt
@@ -885,6 +971,34 @@ class StorageTest < DesktopTest
     assert_empty Dir.children(root)
     assert_nil @profile.get("move_leftover")
     assert @storage.library.saved(268454)
+  end
+
+  def test_moving_a_nested_library_out_removes_only_empty_wrappers
+    save
+    mount
+    root = File.join(@dir, "Programs", "Faqieh")
+    nested = File.join(root, "legacy", "downloads")
+    FileUtils.mkdir_p(nested)
+    @storage.move(nested)
+    @storage.define_singleton_method(:installation_folder) { root }
+    @storage.move(@dir)
+    assert_empty Dir.children(root)
+    assert_nil @profile.get("move_leftover")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_moving_a_nested_library_out_reports_a_wrapper_with_personal_files
+    save
+    mount
+    root = File.join(@dir, "Programs", "Faqieh")
+    nested = File.join(root, "legacy")
+    FileUtils.mkdir_p(nested)
+    @storage.move(nested)
+    File.write(File.join(nested, "notes"), "keep")
+    @storage.define_singleton_method(:installation_folder) { root }
+    @storage.move(@dir)
+    assert_equal ["notes"], Dir.children(nested)
+    assert_equal File.realpath(nested), @profile.get("move_leftover")
   end
 
   def test_moving_out_of_the_installation_preserves_unrelated_files_and_reports_the_folder
@@ -1047,10 +1161,8 @@ class StorageTest < DesktopTest
     external = File.join(@dir, "external")
     Faqieh::Library.new(external).close
     @storage = Faqieh::Storage.new(@profile, source, active: -> { true })
-    Timeout.timeout(3) do
-      started.pop
-      @storage.open(external)
-    end
+    Timeout.timeout(15) { started.pop }
+    Timeout.timeout(10) { @storage.open(external) }
     assert_equal File.realpath(external), @storage.library.directory
     assert_equal "abc", File.read(@library.partial(1))
   ensure

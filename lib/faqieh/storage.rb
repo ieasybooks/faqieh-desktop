@@ -41,7 +41,7 @@ module Faqieh
         file = File.join(path, "library.sqlite3")
         if !issue && File.file?(file) && @identity == identity(file) && File.zero?(file)
           damaged
-        elsif %w[move_incomplete library_changed].include?(issue)
+        elsif %w[move_incomplete library_changed library_identity].include?(issue)
           connect
         elsif %w[missing library_busy journal_path journal_readonly].include?(issue)
           connect if File.file?(file)
@@ -77,7 +77,7 @@ module Faqieh
           verify_existing(pending["from"], path)
         end
         candidate = load_existing(path) { |uuid| check_retired(path, uuid, retired, opening: true) }
-        replace(candidate)
+        replace(candidate, opening: true)
       end
     end
 
@@ -232,7 +232,7 @@ module Faqieh
         raise ArgumentError if moving? || issue != "damaged"
         begin
           path, id = @profile.library_path, @profile.get("library_id")
-          check_retired(path, id) if id
+          check_retired(path, id, restoring: true) if id
           lease = lock_library(path)
           check_journal_paths(path)
           # A first launch can find a damaged default library before the
@@ -248,16 +248,13 @@ module Faqieh
           end
           # The write may have failed in the attached recovery database.
           # Reopen a sound primary to repair it without rebuilding the index.
-          if healthy_catalog?(path, id)
-            candidate = load_existing(path, id, lease:)
-            lease = nil
-            return replace(candidate)
-          end
-          Recovery.restore(path, id)
+          Recovery.restore(path, id) unless healthy_catalog?(path, id)
+          candidate = load_existing(path, id, lease:)
+          lease = nil
+          replace(candidate, opening: true)
         ensure
           lease&.close
         end
-        connect
       end
     end
 
@@ -273,18 +270,23 @@ module Faqieh
 
     def library_folder(folder)
       path = File.realpath(folder)
-      root = installation_folder
-      if root && File.directory?(root)
-        # Also recognize a junction, a short path or a different spelling of the drive.
-        current = path
-        loop do
-          raise Blocked, "installation_folder" if File.identical?(current, root)
-          parent = File.dirname(current)
-          break if current == parent
-          current = parent
-        end
-      end
+      raise Blocked, "installation_folder" if installation_parents(path)
       path
+    end
+
+    def installation_parents(path)
+      root = installation_folder
+      return unless root && File.directory?(root)
+      # Also recognize a junction, short path or different drive spelling.
+      parents = []
+      current = path
+      until File.identical?(current, root)
+        parent = File.dirname(current)
+        return if current == parent
+        parents << parent unless File.identical?(parent, root)
+        current = parent
+      end
+      parents
     end
 
     def pending_move = JSON.parse(@profile.get("move_copy") || "null")
@@ -339,14 +341,36 @@ module Faqieh
       copy_token(path) == token && copy_identity(path) == token
     end
 
-    def remove_copy_marker(path, token)
+    def interrupted_marker?(file, token)
+      return false if File.symlink?(file) || !File.file?(file)
+      contents = File.binread(file, 40).to_s
+      "Faqieh #{token}".start_with?(contents) && contents.bytesize < 39
+    end
+
+    def remove_copy_marker(path, token, staging: false)
       return unless token && !File.exist?(File.join(path, "library.sqlite3"))
       %w[library.copy library.id].each do |name|
-        File.unlink(File.join(path, name)) if copy_token(path, name) == token
+        file = File.join(path, name)
+        File.unlink(file) if copy_token(path, name) == token || (staging && interrupted_marker?(file, token))
       end
     end
 
-    def check_retired(path, uuid, retired = retired_copies, opening: false)
+    # A move preserves the UUID. When both markers are missing, only let
+    # the user recover the original files, never a copy at the same path.
+    def library_files(path)
+      [path, File.join(path, "library.sqlite3"), File.join(path, Recovery::FILE)].map do |file|
+        identity(file) if File.exist?(file) && !File.symlink?(file)
+      end
+    end
+
+    def original_files?(path, restoring:)
+      previous = JSON.parse(@profile.get("library_files") || "[]")
+      current = library_files(path)
+      indices = restoring ? [0, 2] : [0, 1, 2]
+      indices.all? { |i| current[i] && current[i].last != 0 && current[i] == previous[i] }
+    end
+
+    def check_retired(path, uuid, retired = retired_copies, opening: false, restoring: false)
       token = copy_identity(path)
       folder_id = identity(path)
       registered = File.identical?(path, @profile.library_path)
@@ -369,7 +393,10 @@ module Faqieh
           next if token
           # With both markers gone the registered folder could itself be
           # this unfinished copy, even after a change of drive or file IDs.
-          raise Blocked, "move_incomplete" if expected
+          if expected
+            raise Blocked, "move_incomplete" unless original_files?(path, restoring:)
+            next
+          end
         elsif token
           # A path-only notice or a reused folder number cannot identify a
           # marked library. Keep older UUID and path pairs for stale copies.
@@ -378,7 +405,8 @@ module Faqieh
         raise Blocked, "move_incomplete" if location == path || (!token && !registered && folder == folder_id)
       end
       # Only an explicit selection can adopt a restored backup in place.
-      raise Blocked, "library_changed" if !opening && expected && expected != token
+      raise Blocked, "library_changed" if !opening && !restoring && expected && expected != token
+      raise Blocked, "library_changed" if restoring && token && expected && token != expected
     end
 
     def retired_copies
@@ -420,7 +448,14 @@ module Faqieh
     def clean_staging(previous, from, expected)
       return false if File.symlink?(previous) || identity(previous) != expected
       token = pending_move&.dig("token")
-      return false if token && copy_identity(previous) != token
+      if token && copy_identity(previous) != token
+        # Before the first marker is durable no files have been copied.
+        return false unless Dir.children(previous) == ["library.id"]
+        marker = File.join(previous, "library.id")
+        return false unless interrupted_marker?(marker, token) && identity(previous) == expected
+        File.unlink(marker)
+        return remove_empty_folder(previous, expected, nil, nil)
+      end
       lock = File.join(previous, "library.lock")
       if File.exist?(lock)
         lease = lock_library(previous)
@@ -438,7 +473,7 @@ module Faqieh
         preserve_database(catalog)
       end
       clear_source(previous, from)
-      remove_copy_marker(previous, token)
+      remove_copy_marker(previous, token, staging: true) if identity(previous) == expected
       remove_empty_folder(previous, expected, lease, lock_id)
     rescue Blocked, SystemCallError, IOError, ArgumentError
       # A locked, unplugged or symlinked copy must not block a fresh move.
@@ -449,10 +484,10 @@ module Faqieh
 
     def clean_previous_library(from, target, token)
       lease = lock_library(from)
-      root = installation_folder
-      if root && File.identical?(File.dirname(from), root)
-        # An empty top-level directory left by an older build still
-        # counts as personal data to the Windows installer.
+      parents = installation_parents(from)
+      if parents && !File.identical?(from, installation_folder)
+        # The installer refuses unknown top-level entries, even empty ones.
+        wrappers = parents.to_h { |parent| [parent, identity(parent)] }
         folder_id = identity(from)
         lock_id = identity(File.join(from, "library.lock"))
       end
@@ -460,6 +495,13 @@ module Faqieh
       remove_copy_marker(from, token)
       if folder_id
         return unless remove_empty_folder(from, folder_id, lease, lock_id)
+        wrappers.each do |folder, expected|
+          break if folder == parents.last && %w[app runtime].include?(File.basename(folder).downcase)
+          unless remove_empty_folder(folder, expected, nil, nil)
+            @profile.update_move_paths("move_leftover") { (it - [from]) | [folder] }
+            return
+          end
+        end
       else
         return unless (Dir.children(from) - ["library.lock"]).empty?
       end
@@ -655,14 +697,30 @@ module Faqieh
       end
     end
 
-    def replace(candidate, issue = nil, moved_from: nil)
+    def repair_identity(path, opening)
+      marker = File.join(path, "library.id")
+      return unless File.exist?(marker) || File.symlink?(marker)
+      raise Blocked, "library_identity" if File.symlink?(marker) || !File.file?(marker)
+      return File.unlink(marker) if File.zero?(marker)
+
+      # Preserve torn writes. For unrecognized content require both an
+      # explicit selection and the registered catalog and recovery files.
+      contents = File.binread(marker, 40).to_s
+      managed = contents.match?(/\A(?:Faqieh [0-9a-f]{0,32}|\x00{1,39})\z/) ||
+        ("Faqieh ".start_with?(contents) && !contents.empty?) ||
+        (File.identical?(path, @profile.library_path) && original_files?(path, restoring: false))
+      raise Blocked, "library_identity" unless opening && managed
+      File.rename(marker, "#{marker}.damaged-#{SecureRandom.hex(6)}")
+    end
+
+    def replace(candidate, issue = nil, moved_from: nil, opening: false)
       return if issue && issue == @issue
       unless issue
         file_id = identity(File.join(candidate.directory, "library.sqlite3"))
         token = copy_identity(candidate.directory)
         if !candidate.read_only? && (!moved_from || token) && !copy_token(candidate.directory, "library.id")
-          marker = File.join(candidate.directory, "library.id")
-          File.unlink(marker) if !File.symlink?(marker) && File.file?(marker) && File.zero?(marker)
+          repair_identity(candidate.directory, opening)
+          token ||= copy_token(candidate.directory)
           token ||= SecureRandom.hex(16)
           mark_copy(candidate.directory, token, "library.id")
         end
@@ -682,6 +740,7 @@ module Faqieh
           end
           @profile.set("library_id", candidate.get("uuid"))
           @profile.set("library_copy", token)
+          @profile.set("library_files", JSON.generate(library_files(candidate.directory)))
         end
         @identity = file_id
         @copy_token = token

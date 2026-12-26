@@ -235,6 +235,10 @@
     "تغيّر مجلد المكتبة. أعد توصيل القرص الأصلي أو اختر «فتح مكتبة موجودة» لاستخدام نسخة احتياطية استعدتها.",
     "The library folder has changed. Reconnect the original drive or choose Open existing library to use a restored backup."
   ],
+  "library_identity": [
+    "تعذّرت قراءة ملف library.id. اختر «فتح مكتبة موجودة» لإصلاحه. إذا تعذّر ذلك، انقل الملف إلى مكان آمن ثم أعد المحاولة.",
+    "Could not read library.id. Choose Open existing library to repair it. If that fails, move the file somewhere safe and try again."
+  ],
   "move_retry": [
     "لم يكتمل نسخ المكتبة. ملفاتك الأصلية محفوظة. أعد محاولة النقل في المجلد نفسه.",
     "This copy is incomplete. Your original library is intact. Retry the move in the same folder."
