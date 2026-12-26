@@ -383,6 +383,7 @@ export class Listening {
   async replace(play) {
     if (this.replacing || this.controller.signal.aborted) return;
     const a = this.audio;
+    const command = {seeking:false, play:false};
     if (!this.stop && !this.expired && usableClock(a)) this.position = a.currentTime;
     const rate = a.playbackRate;
     cancelSeek(a);
@@ -413,8 +414,13 @@ export class Listening {
       if (this.controller.signal.aborted || a.isConnected === false) return;
       if (this.overdue()) this.expire();
       // The live player may have applied a pending deep link on loadedmetadata.
-      if (this.position > 0 || this.sought) a.currentTime = this.position;
-      else if (usableClock(a)) this.position = a.currentTime;
+      // Its progress recorder must also recognize the events from restoring
+      // this clock, even if another account signed in while the file opened.
+      a.faqiehPlaybackCommand = command;
+      if (this.position > 0 || this.sought) {
+        a.currentTime = this.position;
+        command.seeking = a.seeking;
+      } else if (usableClock(a)) this.position = a.currentTime;
       a.playbackRate = rate;
       this.expired = false;
     } catch {
@@ -424,7 +430,13 @@ export class Listening {
       delete a.dataset.desktopReload;
       this.replacing = false;
     }
-    if (this.wantsPlay) a.play().catch(() => this.interrupted());
+    if (this.wantsPlay) {
+      command.play = a.paused;
+      a.play().catch(() => {
+        command.play = false;
+        this.interrupted();
+      });
+    }
   }
 }
 

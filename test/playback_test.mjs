@@ -392,6 +392,20 @@ test('source changes wait for metadata and restore the paused position and speed
   listening.disconnect();
 });
 
+test('disk recovery identifies its own seek and play events to the live progress recorder', async () => {
+  for (const play of [false, true]) {
+    const {audio,listening} = setup();
+    audio.delay = true;
+    if (!play) audio.pause();
+    const replaced = listening.replace(play);
+    audio.seeking = true;
+    audio.metadata();
+    await replaced;
+    assert.deepEqual(audio.faqiehPlaybackCommand, {seeking:true, play});
+    listening.disconnect();
+  }
+});
+
 test('late metadata cannot resume after pause, departure, expiry or source error', async () => {
   for (const action of ['resume','pause','disconnect','expire','error']) {
     const {audio,listening,update,tick,stop} = setup();
