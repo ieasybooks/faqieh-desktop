@@ -117,23 +117,52 @@ module Faqieh
 
     private
 
+    # A second request can already be queued when a seek is cancelled.
+    # A peek would see only that request, and Ruby cannot push more than
+    # 8 KiB back after WEBrick reads a line. Keep a bounded prefix on the
+    # connection for WEBrick's next header (gets) and body (read) calls.
+    module PipelinedInput
+      LIMIT = 128 * 1024 # Room for WEBrick's 112 KiB of headers and a small body.
+
+      def client_gone?
+        @pipeline ||= +"".b
+        while @pipeline.bytesize < LIMIT
+          chunk = read_nonblock([8192, LIMIT - @pipeline.bytesize].min, exception: false)
+          return true if chunk.nil? || chunk == ""
+          return false if chunk == :wait_readable
+          @pipeline << chunk
+        end
+        peek = recv_nonblock(1, Socket::MSG_PEEK, exception: false)
+        peek.nil? || peek == ""
+      end
+
+      def wait_readable(...) = @pipeline.empty? ? super : self
+      def eof? = @pipeline.empty? && super
+
+      def gets(separator, limit)
+        return super if @pipeline.empty?
+        boundary = @pipeline.index(separator)
+        return @pipeline.slice!(0, [boundary + separator.bytesize, limit].min) if boundary
+        return @pipeline.slice!(0, limit) if @pipeline.bytesize >= limit
+
+        prefix = @pipeline.slice!(0, @pipeline.bytesize)
+        prefix << super(separator, limit - prefix.bytesize).to_s
+      end
+
+      def read(size)
+        return super if @pipeline.empty?
+        prefix = @pipeline.slice!(0, size)
+        prefix << super(size - prefix.bytesize).to_s if prefix.bytesize < size
+        prefix
+      end
+    end
+
     def disconnected?(socket)
       return false unless socket && socket.wait_readable(0)
-      # WEBrick has already called gets. Ruby can put back at most one
-      # 8 KiB read buffer after that. Leave longer pipelines on the socket
-      # and peek for EOF at the boundary without consuming another byte.
-      buffered = +"".b
-      while buffered.bytesize < 8192
-        chunk = socket.read_nonblock(8192 - buffered.bytesize, exception: false)
-        return true if chunk.nil?
-        return false if chunk == :wait_readable
-        buffered << chunk
-      end
-      socket.recv_nonblock(1, Socket::MSG_PEEK, exception: false) == ""
+      socket.extend(PipelinedInput) unless socket.is_a?(PipelinedInput)
+      socket.client_gone?
     rescue IOError, SystemCallError
       true
-    ensure
-      socket.ungetbyte(buffered) if buffered && !buffered.empty?
     end
 
     def stopping? = @catalog.offline? || @server&.status == :Shutdown

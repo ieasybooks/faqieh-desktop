@@ -127,6 +127,60 @@ class StreamTest < Minitest::Test
     server&.close
   end
 
+  def test_a_disconnect_is_visible_at_and_beyond_the_read_buffer_boundary
+    [8191, 8192, 8193, 16_384, 128 * 1024].each do |size|
+      server = TCPServer.new("127.0.0.1", 0)
+      reader = TCPSocket.new("127.0.0.1", server.local_address.ip_port)
+      socket = server.accept
+      stream = Faqieh::Stream.new(nil)
+      pipeline = "GET /next HTTP/1.1\r\nHost: localhost\r\n".ljust(size, "a")
+      reader.write("first\n" + pipeline.byteslice(0, 8191))
+      assert_equal "first\n", socket.gets
+      refute stream.send(:disconnected?, socket), size
+      writer = Thread.new do
+        reader.write(pipeline.byteslice(8191..))
+        reader.close
+      end
+      Timeout.timeout(3) { Thread.pass until stream.send(:disconnected?, socket) }
+      writer.value
+      assert_equal pipeline, socket.read(size), size
+    ensure
+      socket&.close
+      reader&.close
+      writer&.join(1)
+      server&.close
+    end
+  end
+
+  def test_a_partly_buffered_next_request_replays_its_headers_and_body
+    server = TCPServer.new("127.0.0.1", 0)
+    stream = Faqieh::Stream.new(nil)
+    request = "POST /next HTTP/1.1\r\nHost: localhost\r\n" \
+              "#{"X-Padding: #{"a" * 3000}\r\n" * 3}Content-Length: 6\r\n\r\nabcdef"
+    [-11, -3, 0].each do |offset|
+      reader = TCPSocket.new("127.0.0.1", server.local_address.ip_port)
+      socket = server.accept
+      prefix = request.bytesize + offset
+      reader.write(request.byteslice(0, prefix))
+      assert socket.wait_readable(2)
+      2.times { refute stream.send(:disconnected?, socket) }
+      reader.write(request.byteslice(prefix..))
+      assert socket.to_io.wait_readable(0)
+      refute socket.eof?
+      parsed = Faqieh::LoopbackServer::Request.new(WEBrick::Config::HTTP)
+      Timeout.timeout(3) do
+        parsed.parse(socket)
+        assert_equal "/next", parsed.path
+        assert_equal "abcdef", parsed.body
+      end
+    ensure
+      socket&.close
+      reader&.close
+    end
+  ensure
+    server&.close
+  end
+
   def test_offline_and_shutdown_cancel_a_stalled_header_read
     [:offline, :shutdown].each do |action|
       started, done = Queue.new, Queue.new
