@@ -401,7 +401,11 @@ module Faqieh
         saved = id && @storage.use { library.available(kind, [id.to_i]).any? }
         params = saved ? {id:, tab: req.query["tab"]}.compact : {}
         params[:q] = req.query["q"] if req.query.key?("q")
-        path = saved ? "#{ROOT}/#{kind}" : "#{ROOT}/downloads"
+        path = if saved || !id
+          "#{ROOT}/#{kind}"
+        else
+          params[:q].to_s.empty? ? "#{ROOT}/downloads" : "#{ROOT}/search"
+        end
         return redirect(res, params.empty? ? path : "#{path}?#{URI.encode_www_form(params)}")
       end
       segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
@@ -424,7 +428,7 @@ module Faqieh
     rescue WEBrick::HTTPStatus::NotFound
       # Back and Forward can point into a previous library or a removed download.
       query = params["q"] if %w[/speakers /channels /playlists].include?(path)
-      redirect(res, query ? "#{ROOT}/downloads?#{URI.encode_www_form(q: query)}" : "#{ROOT}/downloads")
+      redirect(res, query.to_s.empty? ? "#{ROOT}/downloads" : "#{ROOT}/search?#{URI.encode_www_form(q: query)}")
     end
 
     def state

@@ -31,6 +31,7 @@ async function testWindow(nativeClicks, stream) {
     if (!document.querySelector('[data-local]')) throw Error('Expected a local page');
     if (location.pathname === '/_desktop/downloads') {
       await report('downloads');
+      testCollectionMorph();
       if (stream) { await testStreaming(); await report('stream'); }
       for (const [font, text] of [
         ['400 16px Gilroy', 'Test'], ['700 16px Gilroy', 'Bold'],
@@ -91,6 +92,30 @@ async function testWindow(nativeClicks, stream) {
       ', seeking=' + audio.seeking + ', visibility=' + document.visibilityState);
   } catch (error) {
     await report(String(error));
+  }
+}
+
+// Simulate the online response arriving after a collection search has
+// switched to Downloads. The debounce and Enter both read the live form.
+function testCollectionMorph() {
+  const form = document.createElement('form');
+  form.action = '/_desktop/speakers';
+  form.dataset.localCollection = '';
+  form.dataset.turboFrame = '_top';
+  form.innerHTML = '<input type="hidden" name="id" value="7"><input name="q" value="offline">';
+  document.body.append(form);
+  try {
+    const online = document.createElement('form');
+    online.action = '/en/speakers/7';
+    online.innerHTML = '<input name="q" value="earlier">';
+    Turbo.morphElements(form, online);
+    const query = new URLSearchParams(new FormData(form));
+    if (!form.isConnected || new URL(form.action).pathname !== '/_desktop/speakers' ||
+        form.dataset.turboFrame !== '_top' || query.get('id') !== '7' || query.get('q') !== 'offline') {
+      throw Error('An online response replaced the offline collection search');
+    }
+  } finally {
+    form.remove();
   }
 }
 

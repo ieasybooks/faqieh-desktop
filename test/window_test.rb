@@ -62,7 +62,8 @@ class WindowTest < DesktopTest
     %w[speakers channels playlists].each do |section|
       response = Net::HTTP.get_response(URI("#{@origin}/en/#{section}?q=draft"), headers)
       assert_equal "302", response.code
-      assert_equal "/_desktop/downloads?q=draft", URI(response.fetch("Location")).request_uri
+      assert_equal "/_desktop/#{section}?q=draft", URI(response.fetch("Location")).request_uri
+      assert_includes get("#{section}?q=draft", headers).body, 'value="draft"'
     end
   end
 
@@ -71,7 +72,7 @@ class WindowTest < DesktopTest
     author = [{"id" => 7, "name" => "Speaker"}]
     @app.library.update_metadata(media.merge("speakers" => author, "channels" => author))
     %w[speakers channels].each do |section|
-      {7 => "#{section}?id=7&tab=media&q=offline+only", 8 => "downloads?q=offline+only"}.each do |id, path|
+      {7 => "#{section}?id=7&tab=media&q=offline+only", 8 => "search?q=offline+only"}.each do |id, path|
         uri = URI("#{@origin}/en/#{section}/#{id}?tab=media&q=offline+only")
         response = Net::HTTP.get_response(uri, headers)
         assert_equal "302", response.code
@@ -80,11 +81,13 @@ class WindowTest < DesktopTest
     end
   end
 
-  def test_a_local_search_for_an_unavailable_collection_keeps_the_draft_in_downloads
+  def test_a_local_search_for_an_unavailable_collection_keeps_the_draft_in_saved_search
     %w[speakers channels playlists].each do |kind|
       response = get("#{kind}?id=9&tab=media&q=private+%26+offline", {"Cookie" => @cookie})
       assert_equal "302", response.code
-      assert_equal "/_desktop/downloads?q=private+%26+offline", URI(response.fetch("Location")).request_uri
+      assert_equal "/_desktop/search?q=private+%26+offline", URI(response.fetch("Location")).request_uri
+      page = get("search?q=private+%26+offline", {"Cookie" => @cookie})
+      assert_includes CGI.unescapeHTML(page.body), '"query":"private & offline"'
     end
   end
 

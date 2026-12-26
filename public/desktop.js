@@ -58,7 +58,7 @@
     const collection = url.pathname.match(/^\/(?:(?:ar|en)\/)?(speakers|channels|playlists)(?:\/(\d+))?\/?$/);
     if (url.origin !== location.origin || !collection) return;
     const [, section, id] = collection;
-    form.action = root + (id ? section : 'downloads');
+    form.action = root + section;
     // search-form uses the form action for frame visits, the live URL otherwise.
     form.dataset.turboFrame = '_top';
     form.dataset.localCollection = '';
@@ -73,6 +73,11 @@
   document.addEventListener('submit', event => {
     if (state?.online === false) searchCollection(event.target);
   }, true);
+  // A delayed online response can morph the form while Turbo keeps the
+  // focused draft. Protect its local destination even after Back restores it.
+  document.addEventListener('turbo:before-morph-element', event => {
+    if (event.target.matches('form[data-local-collection]')) event.preventDefault();
+  });
   document.addEventListener('turbo:frame-load', event => {
     const workspace = event.target.closest('[data-global-search-url-value]');
     if ($('[data-saved-results]', event.target)) searchDownloads(workspace);
