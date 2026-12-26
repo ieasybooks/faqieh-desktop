@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using Microsoft.Win32;
@@ -12,6 +13,10 @@ class FaqiehUpdate
     const int PersonalFiles = 7;
     const int InspectionFailed = 8;
     const int KeepBackup = 9;
+    static readonly List<string> kept = new List<string>();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int MessageBox(IntPtr owner, string message, string title, uint flags);
 
     // Setup replaces the whole directory. Refuse unknown top-level entries
     // and look for libraries even inside a folder owned by the installer.
@@ -127,6 +132,7 @@ class FaqiehUpdate
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        if (Directory.Exists(folder)) kept.Add(folder);
     }
 
     static void RestoreVersion(string root)
@@ -173,6 +179,7 @@ class FaqiehUpdate
         if (args.Length == 2 && (args[0] == "--check-installation" || args[0] == "--check-uninstall"))
             return CheckInstallation(args[1], args[0] == "--check-uninstall");
         if (args.Length != 6) return 1;
+        int result;
         // Manual Setup and uninstall also take this lock. The uninstaller's
         // delayed cleanup still owns a separate handle after its parent exits.
         using (var update = new Mutex(false, @"Local\FaqiehUpdate")) {
@@ -185,10 +192,16 @@ class FaqiehUpdate
                     cleanup.Dispose();
                     return 4;
                 }
-                return Apply(args);
+                result = Apply(args);
             }
             finally { update.ReleaseMutex(); }
         }
+        // Let the app reopen and release the update lock before waiting for
+        // the user to acknowledge a backup or an incomplete installation.
+        if (kept.Count > 0)
+            MessageBox(IntPtr.Zero, "Faqieh kept these folders. Check them for personal files.\n\n" +
+                String.Join("\n", kept), "Faqieh", 0x40);
+        return result;
     }
 
     static int Apply(string[] args)
@@ -235,6 +248,8 @@ class FaqiehUpdate
                         // A lingering file lock must not prevent opening the last known good app.
                         RestoreVersion(backup);
                         PointShortcutsAtBackup(root, backup);
+                        kept.Add(backup);
+                        if (Directory.Exists(incomplete)) kept.Add(incomplete);
                         Process.Start(Path.Combine(backup, "Faqieh.exe"));
                         return 6;
                     }

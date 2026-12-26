@@ -75,15 +75,23 @@ module Faqieh
       end
     end
 
+    # A linked or unregistered installation needs interactive Setup. Show
+    # the already verified installer without running it or closing the app.
+    def show_installer
+      @lock.synchronize do
+        raise Release::Invalid unless @status == :installation_backup && @pending
+        reveal(verified_package)
+      end
+    rescue SystemCallError, KeyError, ArgumentError
+      raise Release::Invalid
+    end
+
     def install
       @lock.synchronize do
         return if @status == :installing
         return if @status == :checking
         raise Release::Invalid unless [:ready, :install_failed, *FOLDER_ISSUES].include?(@status) && @pending
-        entry = Release.read(File.binread(receipt), @key, @platform)
-        raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
-        package = File.join(@dir, entry["name"])
-        Release.verify!(package, entry, @key)
+        package = verified_package
         # Keep the window open and the verified package available for retry.
         # The updater checks again after the window and server have stopped.
         if (@blocked = installation_issue)
@@ -91,8 +99,8 @@ module Faqieh
           @status = @blocked
           return
         end
-        @profile.set("install_target", entry["version"])
-        launch(package, entry)
+        @profile.set("install_target", @pending["version"])
+        launch(package, @pending)
         @deadline = Time.now + 90
         @status = :installing
       rescue Release::Invalid, SystemCallError, KeyError, ArgumentError
@@ -119,6 +127,19 @@ module Faqieh
     end
 
     def receipt = File.join(@dir, "verified.json")
+
+    def verified_package
+      entry = Release.read(File.binread(receipt), @key, @platform)
+      raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
+      package = File.join(@dir, entry["name"])
+      Release.verify!(package, entry, @key)
+      package
+    end
+
+    def reveal(package)
+      explorer = File.join(ENV.fetch("SystemRoot"), "explorer.exe")
+      Process.detach(Process.spawn(explorer, "/select,", File.expand_path(package).tr("/", "\\")))
+    end
 
     def installation_issue
       return unless @platform.start_with?("windows")

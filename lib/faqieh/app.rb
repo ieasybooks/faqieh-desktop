@@ -133,7 +133,14 @@ module Faqieh
         path = utf8(req.path.delete_prefix(ROOT))
         if path == "/update" && req.request_method == "POST"
           begin
-            JSON.parse(req.body)["install"] ? @updates.install : @updates.poll(manual: true)
+            action = JSON.parse(req.body)
+            if action["show"]
+              @updates.show_installer
+            elsif action["install"]
+              @updates.install
+            else
+              @updates.poll(manual: true)
+            end
             json(res, @updates.state)
           rescue Release::Invalid
             json(res, {error: "update"}, 422)

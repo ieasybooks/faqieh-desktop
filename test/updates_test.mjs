@@ -24,8 +24,14 @@ test('Windows update refusals explain the remedy and give feedback on every retr
     appUpdate(update, false, options);
     assert.match(notice.textContent, advice);
     assert.ok(notice.textContent.includes('\u2066' + folder + '\u2069'));
-    assert.equal(notice.button.textContent, 'Retry installation');
-    assert.equal(notice.button.dataset.installUpdate, '');
+    if (status === 'installation_backup') {
+      assert.equal(notice.button.textContent, 'Show Setup in folder');
+      assert.equal(notice.button.dataset.showInstaller, '');
+      assert.equal(notice.button.dataset.installUpdate, undefined);
+    } else {
+      assert.equal(notice.button.textContent, 'Retry installation');
+      assert.equal(notice.button.dataset.installUpdate, '');
+    }
     appUpdate(update, false, options);
     assert.deepEqual(messages, []);
     appUpdate(update, false, {...options, retry:true});

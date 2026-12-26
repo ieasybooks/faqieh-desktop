@@ -58,7 +58,7 @@ module Shell
           exit 7
         end
         if result == 9
-          Desktop.alert(name, "The folder is a link or its installation file list is missing. Close Faqieh and run Setup to keep a backup and reinstall.\n\n#{folder}") unless silent
+          Desktop.alert(name, "The folder is a link or its installation file list is missing. Close Faqieh and run Setup. If Setup cannot offer a backup, move the remaining files to a safe folder first.\n\n#{folder}") unless silent
           exit 9
         end
         if uninstall
@@ -158,7 +158,8 @@ module Shell
           exit 1
         end
         previous = "#{destination}.old-#{Process.pid}"
-        replacing = WinSetup.GetFileAttributesW(wide(destination)) != 0xffff_ffff
+        attributes = WinSetup.GetFileAttributesW(wide(destination))
+        replacing = attributes != -1 && attributes != 0xffff_ffff
         keep_backup = false
         if replacing
           check = Setup.check_installation(home, destination, "--check-installation")
@@ -188,15 +189,22 @@ module Shell
           end
           replacing = false
         end
-        if replacing && !WinSetup.MoveFileW(wide(destination), wide(previous))
-          Setup.remove_setup_folder(home)
-          Desktop.alert(name, "Close Faqieh and run Setup again.") unless silent
-          exit 1
+        if replacing
+          # Windows can rename a junction even while its target is open.
+          window = WinSetup.OpenMutexW(0x0010_0000, 0, wide("Local\\FaqiehWindow"))
+          if window != nil || !WinSetup.MoveFileW(wide(destination), wide(previous))
+            WinSetup.CloseHandle(window) if window != nil
+            Setup.remove_setup_folder(home)
+            Desktop.alert(name, "Close Faqieh and run Setup again.") unless silent
+            exit 1
+          end
         end
         unless WinSetup.MoveFileW(wide(home), wide(destination))
-          WinSetup.MoveFileW(wide(previous), wide(destination)) if replacing
+          restored = !replacing || WinSetup.MoveFileW(wide(previous), wide(destination))
           Setup.remove_setup_folder(home)
-          Desktop.alert(name, "Setup could not replace the installation.") unless silent
+          message = "Setup could not replace the installation."
+          message += "\n\nThe previous installation is still here.\n\n#{previous}" unless restored
+          Desktop.alert(name, message) unless silent
           exit 1
         end
         if replacing && !keep_backup

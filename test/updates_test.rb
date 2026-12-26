@@ -3,9 +3,10 @@ require_relative "../packaging/sign"
 
 class UpdatesTest < DesktopTest
   class Trial < Faqieh::Updates
-    attr_accessor :manifest, :package, :requests, :launched, :inspection
+    attr_accessor :manifest, :package, :requests, :launched, :inspection, :revealed
 
     def check_installation = inspection || 0
+    def reveal(path) = self.revealed = path
 
     def fetch(uri, _limit)
       requests << uri
@@ -106,6 +107,23 @@ class UpdatesTest < DesktopTest
     assert_equal :installing, updates.state[:status]
     assert_equal updates.package, updates.launched
     assert_equal 2, updates.requests.size
+  end
+
+  def test_interactive_repair_reveals_only_the_verified_setup_offline
+    updates = trial
+    updates.poll.join
+    assert_raises(Faqieh::Release::Invalid) { updates.show_installer }
+    updates.inspection = 9
+    updates.install
+    @online = false
+    updates.show_installer
+    assert_equal File.join(@dir, "updates", updates.package), updates.revealed
+    assert_nil updates.launched
+    assert_equal 2, updates.requests.size
+    File.write(updates.revealed, "changed")
+    updates.revealed = nil
+    assert_raises(Faqieh::Release::Invalid) { updates.show_installer }
+    assert_nil updates.revealed
   end
 
   def test_blocked_retry_after_a_rollback_returns_to_ready_once_the_folder_is_clear

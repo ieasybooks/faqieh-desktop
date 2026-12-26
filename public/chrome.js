@@ -133,6 +133,13 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
   if (output) output.after(notice);
   else document.body.append(notice);
   if (move || reopen) return;
+  if (update.status === 'installation_backup') {
+    const show = document.createElement('button');
+    show.dataset.showInstaller = '';
+    show.textContent = text('عرض برنامج التثبيت في المجلد','Show Setup in folder');
+    notice.append(show);
+    return;
+  }
   const restart = document.createElement('button');
   restart.dataset.installUpdate = '';
   restart.textContent = failed ? text('إعادة محاولة التثبيت','Retry installation') : text('إعادة التشغيل والتحديث','Restart and update');
