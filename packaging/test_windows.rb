@@ -7,6 +7,9 @@ require "tmpdir"
 # it on a fresh hosted runner, never over a developer's installation or data.
 abort "Expected a disposable Windows runner" unless Gem.win_platform? &&
   ENV["GITHUB_ACTIONS"] == "true" && ENV["RUNNER_ENVIRONMENT"] == "github-hosted"
+# Surface retained folders as an immediate failure even when no one can
+# acknowledge the updater's notice on the hosted runner.
+ENV["FAQIEH_UPDATE_UNATTENDED"] = "1"
 home = ENV.fetch("LOCALAPPDATA")
 root = File.join(home, "Programs", "Faqieh")
 abort "Existing Faqieh installation" if File.exist?(root) || File.exist?(File.join(home, "com.faqieh.desktop.online"))
@@ -127,6 +130,7 @@ POWERSHELL
 partial = incomplete_setup(setup)
 def expect_exit(code, *command)
   system(*command)
+  raise "Updater kept installation folders" if $?.exitstatus == 10
   raise "Expected exit #{code} from #{command.inspect}, got #{$?.inspect}" unless $?.exitstatus == code
 end
 

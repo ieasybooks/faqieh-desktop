@@ -36,7 +36,7 @@ if Gem.win_platform?
   FileUtils.cp(certificates, "runtime/cert.pem")
   compiler = File.join(ENV.fetch("WINDIR"), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
   output = File.expand_path("runtime/FaqiehUpdate.exe").tr("/", "\\")
-  system(compiler, "/nologo", "/target:winexe", "/reference:Microsoft.CSharp.dll", "/out:#{output}", "windows-update.cs", chdir: __dir__, exception: true)
+  system(compiler, "/nologo", "/codepage:65001", "/target:winexe", "/reference:Microsoft.CSharp.dll", "/out:#{output}", "windows-update.cs", chdir: __dir__, exception: true)
 end
 Tokenizer.build(force: true)
 Shell.build

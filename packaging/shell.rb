@@ -266,7 +266,7 @@ module Shell
             folder = "#{$profile}/updates"
             version = values[0]
             package = "#{folder}/Faqieh-#{version}-windows-x86_64-setup.exe"
-            Process.spawn("#{folder}/FaqiehUpdate.exe", File.dirname(File.expand_path($0)), package, version, values[1], pid, values[2], chdir: folder, out: File::NULL, err: File::NULL)
+            Process.spawn("#{request}.exe", File.dirname(File.expand_path($0)), package, version, values[1], pid, values[2], chdir: folder, out: File::NULL, err: File::NULL)
           end
         end
     SPINEL

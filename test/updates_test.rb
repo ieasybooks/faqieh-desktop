@@ -37,10 +37,30 @@ class UpdatesTest < DesktopTest
   def test_new_windows_session_clears_only_abandoned_window_requests
     tmp = File.join(@dir, "tmp")
     Dir.mkdir(tmp)
-    files = %w[update-123-456 update-123-456.part update-other started-123 update-123-456.txt]
+    files = %w[update-123-456 update-123-456.part update-123-456.exe update-other started-123 update-123-456.txt update-other.exe]
     files.each { File.write(File.join(tmp, it), "unfinished") }
     trial
-    assert_equal %w[started-123 update-123-456.txt update-other], Dir.children(tmp).sort
+    assert_equal %w[started-123 update-123-456.txt update-other update-other.exe], Dir.children(tmp).sort
+  end
+
+  def test_a_new_window_leaves_the_previous_update_helper_alone
+    root, pid, port = ENV.values_at("WERB_ROOT", "FAQIEH_WINDOW_PID", "WERB_PORT")
+    ENV["WERB_ROOT"], ENV["FAQIEH_WINDOW_PID"], ENV["WERB_PORT"] = @dir, "123", "456"
+    tmp = File.join(@dir, "tmp")
+    runtime = File.join(@dir, "app", "runtime")
+    FileUtils.mkdir_p([tmp, runtime])
+    File.write(File.join(runtime, "FaqiehUpdate.exe"), "new")
+    updates = trial
+    old = File.join(tmp, "update-111-222.exe")
+    File.write(old, "running")
+    marker = File.join(tmp, "update-123-456")
+    entry = {"version" => "0.0.2", "sha256" => "digest"}
+    Faqieh::Updates.instance_method(:launch).bind_call(updates, nil, entry)
+    assert_equal "running", File.read(old)
+    assert_equal "new", File.read(marker + ".exe")
+    assert_equal "0.0.2|digest|#{Process.pid}", File.read(marker)
+  ensure
+    ENV["WERB_ROOT"], ENV["FAQIEH_WINDOW_PID"], ENV["WERB_PORT"] = root, pid, port
   end
 
   def test_an_in_place_package_upgrade_requires_a_restart
@@ -124,6 +144,13 @@ class UpdatesTest < DesktopTest
     updates.revealed = nil
     assert_raises(Faqieh::Release::Invalid) { updates.show_installer }
     assert_nil updates.revealed
+    assert_equal :error, updates.state[:status]
+    assert_nil updates.state[:available]
+    refute File.exist?(File.join(@dir, "updates", "verified.json"))
+    @online = true
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
+    assert_equal 4, updates.requests.size
   end
 
   def test_blocked_retry_after_a_rollback_returns_to_ready_once_the_folder_is_clear
@@ -227,8 +254,14 @@ class UpdatesTest < DesktopTest
     updates.define_singleton_method(:launch) { |*| raise Errno::EACCES }
     assert_raises(Faqieh::Release::Invalid) { updates.install }
     assert_nil @profile.get("install_target")
-    updates.poll(manual: true).join
-    assert_equal :ready, updates.state[:status]
+    assert_equal :install_failed, updates.state[:status]
+    assert File.exist?(File.join(@dir, "updates", "verified.json"))
+    assert_equal :ready, trial.state[:status]
+    @online = false
+    updates.singleton_class.remove_method(:launch)
+    updates.install
+    assert_equal updates.package, updates.launched
+    assert_equal 2, updates.requests.size
   end
 
   def test_a_relocated_windows_app_requires_reinstallation_in_the_default_folder

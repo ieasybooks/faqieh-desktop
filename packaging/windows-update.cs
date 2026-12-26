@@ -198,9 +198,22 @@ class FaqiehUpdate
         }
         // Let the app reopen and release the update lock before waiting for
         // the user to acknowledge a backup or an incomplete installation.
-        if (kept.Count > 0)
-            MessageBox(IntPtr.Zero, "Faqieh kept these folders. Check them for personal files.\n\n" +
-                String.Join("\n", kept), "Faqieh", 0x40);
+        if (kept.Count > 0) {
+            // Unattended verification must fail instead of waiting for a click.
+            if (Environment.GetEnvironmentVariable("FAQIEH_UPDATE_UNATTENDED") == "1")
+                return result == 6 ? result : 10;
+            const uint information = 0x40, foreground = 0x10000, topmost = 0x40000, right = 0x80000;
+            bool arabic = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";
+            string message = arabic
+                ? "احتفظ فقيه بهذه المجلدات. تحقّق مما إذا كانت تحتوي على ملفات شخصية."
+                : "Faqieh kept these folders. Check them for personal files.";
+            if (result == 6)
+                message = arabic
+                    ? "تعذّر إرجاع فقيه إلى مجلده الأصلي. يعمل التطبيق الآن من المجلد الأول أدناه. لا تحذف أيًا من هذه المجلدات."
+                    : "Faqieh could not return to its original folder. It is running from the first folder below. Do not delete any of these folders.";
+            MessageBox(IntPtr.Zero, message + "\n\n" + String.Join("\n", kept), arabic ? "فقيه" : "Faqieh",
+                information | foreground | topmost | (arabic ? right : 0u));
+        }
         return result;
     }
 

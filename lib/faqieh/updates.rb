@@ -100,15 +100,17 @@ module Faqieh
           return
         end
         @profile.set("install_target", @pending["version"])
-        launch(package, @pending)
+        begin
+          launch(package, @pending)
+        rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError
+          # A launch failure says nothing about the package. Allow an
+          # offline retry, which will verify the installer again.
+          @profile.set("install_target", nil)
+          @status = :install_failed
+          raise Release::Invalid
+        end
         @deadline = Time.now + 90
         @status = :installing
-      rescue Release::Invalid, SystemCallError, KeyError, ArgumentError
-        @pending = nil
-        @status = :error
-        @profile.set("install_target", nil)
-        FileUtils.rm_f(receipt)
-        raise Release::Invalid
       end
     end
 
@@ -120,7 +122,7 @@ module Faqieh
       folder = File.join(@profile.directory, "tmp")
       return if File.symlink?(folder)
       Dir.glob("update-*", base: folder).each do |name|
-        FileUtils.rm_f(File.join(folder, name)) if name.match?(/\Aupdate-\d+-\d+(?:\.part)?\z/)
+        FileUtils.rm_f(File.join(folder, name)) if name.match?(/\Aupdate-\d+-\d+(?:\.(?:part|exe))?\z/)
       end
     rescue SystemCallError
       # An inaccessible temporary folder must not prevent startup.
@@ -134,6 +136,12 @@ module Faqieh
       package = File.join(@dir, entry["name"])
       Release.verify!(package, entry, @key)
       package
+    rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError
+      @pending = @blocked = nil
+      @status = :error
+      @profile.set("install_target", nil)
+      FileUtils.rm_f(receipt)
+      raise Release::Invalid
     end
 
     def reveal(package)
@@ -278,9 +286,11 @@ module Faqieh
         app = File.expand_path("../..", root)
         Process.detach(Process.spawn(helper, app, package, entry["version"], entry["signature"], window.to_s, Process.pid.to_s, pgroup: true))
       else
-        helper = File.join(@dir, "FaqiehUpdate.exe")
-        FileUtils.cp(File.join(root, "app", "runtime", "FaqiehUpdate.exe"), helper)
-        marker = File.join(@profile.directory, "tmp", "update-#{window}-#{ENV.fetch("WERB_PORT")}")
+        # A previous helper may still have its backup notice open. Give
+        # each window its own executable next to its restart request.
+        port = Integer(ENV.fetch("WERB_PORT"))
+        marker = File.join(@profile.directory, "tmp", "update-#{window}-#{port}")
+        FileUtils.cp(File.join(root, "app", "runtime", "FaqiehUpdate.exe"), marker + ".exe")
         File.write(marker + ".part", [entry["version"], entry["sha256"], Process.pid].join("|"))
         File.rename(marker + ".part", marker)
       end
