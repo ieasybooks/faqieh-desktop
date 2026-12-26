@@ -103,8 +103,10 @@ end
 # The real helper runs outside the directory it replaces.
 helper = File.join(ENV.fetch("RUNNER_TEMP"), "FaqiehUpdate.exe")
 FileUtils.cp(File.join(root, "app/runtime/FaqiehUpdate.exe"), helper)
-marker = File.join(root, "previous-build")
-File.write(marker, "original")
+server = File.join(root, "app", "server.rb")
+File.open(server, "a") { it.puts "\n# Previous build" }
+original = Digest::SHA256.file(server).hexdigest
+previous_build = -> { Digest::SHA256.file(server).hexdigest == original }
 digest = Digest::SHA256.file(setup).hexdigest
 env = {"WERB_QUIT_AFTER"=>"15", "FAQIEH_SITE"=>"https://offline.localhost"}
 wait_for_exit = <<~'POWERSHELL'
@@ -124,12 +126,32 @@ POWERSHELL
 partial = incomplete_setup(setup)
 raise "Partial reinstall succeeded" if system(partial, "--silent")
 raise "Leftover staging folder" unless Dir["#{root}.{setup,old}-*"].empty?
-raise "Partial reinstall damaged the original" unless File.exist?(marker) && File.file?(File.join(root, "runtime/bin/ruby.exe"))
+raise "Partial reinstall damaged the original" unless previous_build.call && File.file?(File.join(root, "runtime/bin/ruby.exe"))
+personal = File.join(root, "notes.txt")
+File.write(personal, "keep")
+raise "Unknown root file accepted" if system(helper, "--check-installation", root)
+system(helper, "--check-uninstall", root, exception: true)
+File.delete(personal)
+library = File.join(root, "app", "nested", "Faqieh Library")
+FileUtils.mkdir_p(library)
+catalog = File.join(library, "library.sqlite3")
+File.write(catalog, "keep")
+raise "Reinstall accepted a nested library" if system(setup, "--silent")
+raise "Uninstall accepted a nested library" if system(File.join(root, "Faqieh.exe"), "--uninstall", "--silent")
+system(env, helper, root, setup, version, digest, "2147483647", "2147483647")
+raise "Updater accepted a nested library" unless $?.exitstatus == 5
+system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+       "-Command", wait_for_exit, exception: true)
+raise "Setup disturbed the library" unless File.read(catalog) == "keep" && previous_build.call
+File.delete(catalog)
+Dir.rmdir(library)
+Dir.rmdir(File.dirname(library))
+system(helper, "--check-installation", root, exception: true)
 [[setup, version, "0" * 64, 3], [setup, "0.0.0", digest, 5],
  [partial, version, Digest::SHA256.file(partial).hexdigest, 5], [setup, version, digest, 0]].each do |path, expected, checksum, code|
   system(env, helper, root, path, expected, checksum, "2147483647", "2147483647")
   raise "Updater returned #{$?.inspect}, expected #{code}" unless $?.exitstatus == code
-  raise "Unexpected rollback" unless File.exist?(marker) == (code != 0)
+  raise "Unexpected rollback" unless previous_build.call == (code != 0)
   raise "Damaged installation" unless File.readlines(config, chomp: true).include?("version=#{version}")
   raise "Lost runtime" unless File.file?(File.join(root, "runtime/bin/ruby.exe"))
   raise "Leftover installation" unless Dir["#{root}.{previous,incomplete,setup,old}-*"].empty?

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
@@ -7,6 +8,42 @@ using Microsoft.Win32;
 
 class FaqiehUpdate
 {
+    // Setup replaces the whole directory. Refuse unknown top-level entries
+    // and look for libraries even inside a folder owned by the installer.
+    static bool CanRemove(string root, bool uninstall)
+    {
+        try {
+            var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "installed.txt" };
+            foreach (string entry in File.ReadAllLines(Path.Combine(root, "installed.txt")))
+                installed.Add(entry.TrimEnd('/'));
+            var pending = new Stack<DirectoryInfo>();
+            var home = new DirectoryInfo(root);
+            pending.Push(home);
+            while (pending.Count > 0) {
+                DirectoryInfo folder = pending.Pop();
+                if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                foreach (FileSystemInfo entry in folder.EnumerateFileSystemInfos()) {
+                    if (folder == home && !installed.Contains(entry.Name)) {
+                        // Uninstall only removes the listed files and folders.
+                        if (uninstall) continue;
+                        return false;
+                    }
+                    switch (entry.Name.ToLowerInvariant()) {
+                        case "library.sqlite3":
+                        case "recovery.sqlite3":
+                        case "library.id":
+                        case "library.copy":
+                            return false;
+                    }
+                    if (entry is DirectoryInfo) pending.Push((DirectoryInfo)entry);
+                }
+            }
+            return true;
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (System.Security.SecurityException) { return false; }
+    }
+
     static bool WaitForExit(int id, bool close)
     {
         try {
@@ -108,6 +145,8 @@ class FaqiehUpdate
 
     static int Main(string[] args)
     {
+        if (args.Length == 2 && (args[0] == "--check-installation" || args[0] == "--check-uninstall"))
+            return CanRemove(args[1], args[0] == "--check-uninstall") ? 0 : 2;
         if (args.Length != 6) return 1;
         // Manual Setup and uninstall also take this lock. The uninstaller's
         // delayed cleanup still owns a separate handle after its parent exits.
@@ -140,6 +179,7 @@ class FaqiehUpdate
             if (!WaitForExit(Int32.Parse(args[4]), true) || !WaitForExit(Int32.Parse(args[5]), false)) return 4;
             bool moved = false;
             try {
+                if (!CanRemove(root, false)) throw new IOException("Installation contains other files");
                 MoveInstallation(root, backup);
                 moved = true;
                 var installer = new ProcessStartInfo(package, "--silent") { UseShellExecute = false };

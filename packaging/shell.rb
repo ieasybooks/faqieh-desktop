@@ -35,6 +35,18 @@ module Shell
         WinSetup.CloseHandle(process)
       end
 
+      def self.can_remove(source, folder, check)
+        helper = "#{source}\\app\\runtime\\FaqiehUpdate.exe"
+        process = start_program("\"#{helper}\" #{check} \"#{folder}\"", true)
+        return false if process == nil
+        status = Win.malloc(4)
+        waited = WinSetup.WaitForSingleObject(process, 0xffff_ffff)
+        safe = waited == 0 && WinSetup.GetExitCodeProcess(process, status) && WinSetup.exit_code(status) == 0
+        WinSetup.CloseHandle(process)
+        Win.free(status)
+        safe
+      end
+
       def self.lock_operation(name, silent)
         mutex = WinSetup.CreateMutexW(nil, 0, wide(name))
         exit 1 if mutex == nil
@@ -83,6 +95,10 @@ module Shell
           Desktop.alert(name, "Close Faqieh and run Uninstall again.") unless silent
           exit 1
         end
+        unless Setup.can_remove(home, home, "--check-uninstall")
+          Desktop.alert(name, "Check the installation folder and move any personal files outside it before uninstalling.") unless silent
+          exit 1
+        end
         cleanup = WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehCleanup"))
         exit 1 if cleanup == nil
         exit 1 unless WinSetup.SetHandleInformation(cleanup, 1, 1)
@@ -120,6 +136,11 @@ module Shell
         end
         previous = "#{destination}.old-#{Process.pid}"
         replacing = File.exist?(destination)
+        if replacing && !Setup.can_remove(home, destination, "--check-installation")
+          Setup.remove_setup_folder(home)
+          Desktop.alert(name, "Check the installation folder and move any personal files outside it before reinstalling.") unless silent
+          exit 1
+        end
         if replacing && (!File.exist?("#{destination}\\installed.txt") || !WinSetup.MoveFileW(wide(destination), wide(previous)))
           Setup.remove_setup_folder(home)
           Desktop.alert(name, "Close Faqieh and run Setup again.") unless silent
