@@ -11,11 +11,22 @@ module Shell
         ffi_func :SHGetFolderPathW, [:ptr, :int, :ptr, :uint32, :ptr], :int
         ffi_func :CreateMutexW, [:ptr, :int, :ptr], :ptr
         ffi_func :OpenMutexW, [:uint32, :int, :ptr], :ptr
+        ffi_func :SetHandleInformation, [:ptr, :uint32, :uint32], :bool
         ffi_func :GetExitCodeProcess, [:ptr, :ptr], :bool
         ffi_func :CloseHandle, [:ptr], :bool
         ffi_func :MoveFileW, [:ptr, :ptr], :bool
         ffi_read_u32 :exit_code, 0
     SPINEL
+    # The uninstall command runs after the shell exits. Only that child
+    # inherits the cleanup handle, which Windows closes at process exit.
+    raise "Check the Werb process launcher" unless code.sub!("def start_program(command, hidden)") { <<~'SPINEL'.rstrip }
+      def start_program(command, hidden)
+        launch_program(command, hidden, 0)
+      end
+
+      def launch_program(command, hidden, inherit_handles)
+    SPINEL
+    raise "Check the Werb handle inheritance" unless code.sub!("nil, nil, 0, hidden ?", "nil, nil, inherit_handles, hidden ?")
     raise "Check the Werb setup entry" unless code.sub!("  def self.install(silent)") { <<~'SPINEL'.rstrip }
       def self.remove_setup_folder(folder)
         process = start_program("cmd.exe /c rmdir /s /q \"#{folder}\"", true)
@@ -28,14 +39,18 @@ module Shell
         mutex = WinSetup.CreateMutexW(nil, 0, wide(name))
         exit 1 if mutex == nil
         result = WinSetup.WaitForSingleObject(mutex, 0)
-        if result != 0 && result != 128
+        cleanup = WinSetup.OpenMutexW(0x0010_0000, 0, wide("Local\\FaqiehCleanup"))
+        if (result != 0 && result != 128) || cleanup != nil
+          WinSetup.CloseHandle(cleanup) if cleanup != nil
           WinSetup.CloseHandle(mutex)
-          Desktop.alert("Faqieh", "Setup or an update is already running.") unless silent
+          Desktop.alert("Faqieh", "Setup, uninstall or an update is already running.") unless silent
           exit 1
         end
       end
 
       def self.install(silent)
+        # The updater holds this mutex for its own silent Setup child.
+        Setup.lock_operation("Local\\FaqiehUpdate", silent) unless silent && ENV["FAQIEH_UPDATE_SETUP"] == "1"
         Setup.lock_operation("Local\\FaqiehSetup", silent)
     SPINEL
     # Use the same known Desktop folder as the rollback helper, including
@@ -68,6 +83,14 @@ module Shell
           Desktop.alert(name, "Close Faqieh and run Uninstall again.") unless silent
           exit 1
         end
+        cleanup = WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehCleanup"))
+        exit 1 if cleanup == nil
+        exit 1 unless WinSetup.SetHandleInformation(cleanup, 1, 1)
+    SPINEL
+    raise "Check the Werb uninstall launcher" unless code.sub!(/^    start_program\(command, true\)$/) { <<~'SPINEL'.rstrip }
+        process = launch_program(command, true, 1)
+        exit 1 if process == nil
+        WinSetup.CloseHandle(process)
     SPINEL
     # del and rmdir may fail while an executable is locked. Leave the
     # installation marker for a later reinstall if any tracked item remains.

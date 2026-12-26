@@ -109,13 +109,20 @@ class FaqiehUpdate
     static int Main(string[] args)
     {
         if (args.Length != 6) return 1;
-        // Setup takes its own mutex in the child process. Protect the whole
-        // update, including shutdown and rollback, from a concurrent uninstall.
+        // Manual Setup and uninstall also take this lock. The uninstaller's
+        // delayed cleanup still owns a separate handle after its parent exits.
         using (var update = new Mutex(false, @"Local\FaqiehUpdate")) {
             try {
                 if (!update.WaitOne(0)) return 4;
             } catch (AbandonedMutexException) { /* The previous owner exited. */ }
-            try { return Apply(args); }
+            try {
+                Mutex cleanup;
+                if (Mutex.TryOpenExisting(@"Local\FaqiehCleanup", out cleanup)) {
+                    cleanup.Dispose();
+                    return 4;
+                }
+                return Apply(args);
+            }
             finally { update.ReleaseMutex(); }
         }
     }
@@ -135,7 +142,9 @@ class FaqiehUpdate
             try {
                 MoveInstallation(root, backup);
                 moved = true;
-                using (Process setup = Process.Start(new ProcessStartInfo(package, "--silent") { UseShellExecute = false })) {
+                var installer = new ProcessStartInfo(package, "--silent") { UseShellExecute = false };
+                installer.EnvironmentVariables["FAQIEH_UPDATE_SETUP"] = "1";
+                using (Process setup = Process.Start(installer)) {
                     setup.WaitForExit();
                     if (setup.ExitCode != 0) throw new IOException("Installation failed");
                 }

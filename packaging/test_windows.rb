@@ -18,14 +18,22 @@ config = File.join(root, "desktop.conf")
 icon = File.join(root, "icon.ico")
 raise "Missing Windows icon" unless FileUtils.compare_file(icon, "packaging/icon.ico")
 
-# Start-Process -Wait also waits for the uninstaller's cmd.exe child. Hold
-# one installed file open without delete sharing throughout its cleanup.
+# Hold one installed file open without delete sharing throughout cleanup.
+# Check the guard after the parent exits, while cmd.exe is still running.
 locked_uninstall = <<~'POWERSHELL'
   $ErrorActionPreference = 'Stop'
   $root = $env:FAQIEH_TEST_ROOT
   $lock = [IO.File]::OpenRead((Join-Path $root 'icon.ico'))
   try {
-    Start-Process -Wait -FilePath (Join-Path $root 'Faqieh.exe') -ArgumentList '--uninstall','--silent'
+    $removal = Start-Process -PassThru -FilePath (Join-Path $root 'Faqieh.exe') -ArgumentList '--uninstall','--silent'
+    if (!$removal.WaitForExit(15000) -or $removal.ExitCode -ne 0) { throw 'Uninstall did not start' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $guard = $null
+    while ([Threading.Mutex]::TryOpenExisting('Local\FaqiehCleanup', [ref]$guard)) {
+      $guard.Dispose()
+      if ([DateTime]::UtcNow -ge $deadline) { throw 'Cleanup did not exit' }
+      Start-Sleep -Milliseconds 100
+    }
     if (Test-Path (Join-Path $root 'desktop.conf')) { throw 'Uninstall did not run' }
     if (!(Test-Path (Join-Path $root 'installed.txt'))) { throw 'Uninstall lost the marker while locked' }
   } finally {
@@ -160,17 +168,26 @@ uninstall = wait_for_exit + <<~'POWERSHELL'
     if (!(Test-Path -LiteralPath $path)) { throw "Missing before uninstall: $path" }
   }
   $exe = Join-Path $root 'Faqieh.exe'
-  foreach ($operation in @('Local\FaqiehSetup','Local\FaqiehUpdate')) {
+  foreach ($operation in @('Local\FaqiehSetup','Local\FaqiehUpdate','Local\FaqiehCleanup')) {
     $guard = [Threading.Mutex]::new($false, $operation)
-    if (!$guard.WaitOne(0)) { throw "Unexpected active operation: $operation" }
+    # The cleanup mutex has a live handle but no owning thread.
+    $owned = $operation -ne 'Local\FaqiehCleanup'
+    if ($owned -and !$guard.WaitOne(0)) { throw "Unexpected active operation: $operation" }
     try {
       $attempt = Start-Process -Wait -PassThru -FilePath $exe -ArgumentList '--uninstall','--silent'
       if ($attempt.ExitCode -ne 1) { throw "Uninstall did not refuse $operation" }
+      $attempt = Start-Process -Wait -PassThru -FilePath $env:FAQIEH_TEST_SETUP -ArgumentList '--silent'
+      if ($attempt.ExitCode -ne 1) { throw "Setup did not refuse $operation" }
+      if ($operation -ne 'Local\FaqiehSetup') {
+        # An invalid root would return 2 if the helper entered Apply.
+        $attempt = Start-Process -Wait -PassThru -FilePath $env:FAQIEH_TEST_HELPER -ArgumentList 'invalid','unused','0','0','0','0'
+        if ($attempt.ExitCode -ne 4) { throw "Updater did not refuse $operation" }
+      }
       foreach ($path in $paths) {
         if (!(Test-Path -LiteralPath $path)) { throw "Removed during ${operation}: $path" }
       }
     } finally {
-      $guard.ReleaseMutex()
+      if ($owned) { $guard.ReleaseMutex() }
       $guard.Dispose()
     }
   }
@@ -194,5 +211,6 @@ uninstall = wait_for_exit + <<~'POWERSHELL'
     if (Test-Path -LiteralPath $path) { throw "Left after uninstall: $path" }
   }
 POWERSHELL
-system(env.merge("FAQIEH_TEST_ROOT"=>root), "pwsh", "-NoProfile", "-NonInteractive",
+system(env.merge("FAQIEH_TEST_ROOT"=>root, "FAQIEH_TEST_SETUP"=>setup, "FAQIEH_TEST_HELPER"=>helper),
+       "pwsh", "-NoProfile", "-NonInteractive",
        "-Command", uninstall, exception: true)
