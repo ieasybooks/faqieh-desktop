@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installAccount} from '../public/account.js';
 
-function signIn(t, path, {restricted = false, input, controls, live = false, local = false, edit, menu = false} = {}) {
+function signIn(t, path, {restricted = false, input, controls, collection, live = false, local = false, edit, menu = false} = {}) {
   const listeners = {};
   const store = new Map();
   const attributes = new Set([live ? 'data-sign-in-return' : 'data-signin']);
@@ -19,7 +19,8 @@ function signIn(t, path, {restricted = false, input, controls, live = false, loc
     body:{hasAttribute: key => local && key === 'data-local'},
     addEventListener: (name, fn) => listeners[name] = fn,
     createElement: () => new URL(location),
-    querySelector: selector => selector.startsWith('#search-page') ? controls : input,
+    querySelector: selector => selector === 'form[data-local-collection]' ? collection :
+      selector.startsWith('#search-page') ? controls : input,
     querySelectorAll: selector => !live && selector === '[data-signin]' ? [link] : []
   };
   const window = {Stimulus:{getControllerForElementAndIdentifier: () => controls}};
@@ -67,6 +68,16 @@ test('restore the search controls as they were at the click, before a debounced 
 test('a freshly typed local catalog query survives sign-in', t => {
   const input = {value:'local draft'};
   assert.equal(signIn(t, '/_desktop/speakers?id=9', {input}), '/_desktop/speakers?id=9&q=local+draft');
+});
+
+test('a local draft on a live collection survives sign-in before its search runs', t => {
+  const collection = {action:'http://localhost/_desktop/speakers'};
+  t.mock.method(globalThis, 'FormData', function(form) {
+    assert.equal(form, collection);
+    return new URLSearchParams({id:'7', tab:'media', q:'typed offline'});
+  });
+  assert.equal(signIn(t, '/en/speakers/7?tab=media', {live:true, collection}),
+    '/_desktop/speakers?id=7&tab=media&q=typed+offline');
 });
 
 test('sign-in after an in-place switch to Downloads keeps the active filters and draft', t => {

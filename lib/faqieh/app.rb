@@ -423,7 +423,8 @@ module Faqieh
       res.body = view.render(path, params)
     rescue WEBrick::HTTPStatus::NotFound
       # Back and Forward can point into a previous library or a removed download.
-      redirect(res, "#{ROOT}/downloads")
+      query = params["q"] if %w[/speakers /channels /playlists].include?(path)
+      redirect(res, query ? "#{ROOT}/downloads?#{URI.encode_www_form(q: query)}" : "#{ROOT}/downloads")
     end
 
     def state

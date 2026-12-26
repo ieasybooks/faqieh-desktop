@@ -80,6 +80,14 @@ class WindowTest < DesktopTest
     end
   end
 
+  def test_a_local_search_for_an_unavailable_collection_keeps_the_draft_in_downloads
+    %w[speakers channels playlists].each do |kind|
+      response = get("#{kind}?id=9&tab=media&q=private+%26+offline", {"Cookie" => @cookie})
+      assert_equal "302", response.code
+      assert_equal "/_desktop/downloads?q=private+%26+offline", URI(response.fetch("Location")).request_uri
+    end
+  end
+
   def test_search_export_reports_an_outage_before_opening_a_dialog
     headers = {"Cookie" => @cookie, "Origin" => @origin}
     data = JSON.generate(format: "xlsx", path: "/en/search/export.xlsx?q=lesson")

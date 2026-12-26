@@ -50,8 +50,28 @@
     }
   }
 
+  // The collection search can fire after reconnect. Pin both typing and
+  // Enter to the library before the controller starts its debounce.
+  function searchCollection(form) {
+    if (!form?.matches('[data-controller~="search-form"]') || local()) return;
+    const url = new URL(form.action);
+    const collection = url.pathname.match(/^\/(?:(?:ar|en)\/)?(speakers|channels|playlists)(?:\/(\d+))?\/?$/);
+    if (url.origin !== location.origin || !collection) return;
+    const [, section, id] = collection;
+    form.action = root + (id ? section : 'downloads');
+    // search-form uses the form action for frame visits, the live URL otherwise.
+    form.dataset.turboFrame = '_top';
+    form.dataset.localCollection = '';
+    if (id) form.prepend(Object.assign(document.createElement('input'), {type:'hidden', name:'id', value:id}));
+  }
+
   document.addEventListener('input', event => {
-    if (state?.online === false) searchDownloads(event.target.closest('[data-global-search-url-value]'));
+    if (state?.online !== false) return;
+    searchDownloads(event.target.closest('[data-global-search-url-value]'));
+    searchCollection(event.target.form);
+  }, true);
+  document.addEventListener('submit', event => {
+    if (state?.online === false) searchCollection(event.target);
   }, true);
   document.addEventListener('turbo:frame-load', event => {
     const workspace = event.target.closest('[data-global-search-url-value]');

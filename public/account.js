@@ -5,14 +5,20 @@ export function installAccount({send, text, toast, warn, showDialog}) {
   // Keep the search and its filters in this window, out of the Rails return URL.
   const resume = '/_desktop/search?resume=1';
   const searchKey = 'faqieh-sign-in-search';
+  const pendingCollection = () => document.querySelector('form[data-local-collection]');
   function localSearch() {
-    return document.querySelector('#search-page[data-global-search-url-value^="/_desktop/"]') ||
+    return pendingCollection() || document.querySelector('#search-page[data-global-search-url-value^="/_desktop/"]') ||
       (location.pathname.startsWith('/_desktop/') || document.body.hasAttribute('data-local')) &&
       (location.pathname === '/_desktop/search' || new URLSearchParams(location.search).has('q') ||
         document.querySelector('form[data-turbo-frame="catalog-results"] [name=q]'));
   }
 
   function searchDestination() {
+    const collection = pendingCollection();
+    if (collection) {
+      const params = new URLSearchParams(new FormData(collection));
+      return new URL(collection.action).pathname + '?' + params;
+    }
     const page = document.querySelector('#search-page');
     if (page) {
       // The standalone page keeps the current tab, filters and draft in its
