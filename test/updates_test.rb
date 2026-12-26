@@ -1,0 +1,263 @@
+require_relative "test_helper"
+require_relative "../packaging/sign"
+
+class UpdatesTest < DesktopTest
+  class Trial < Faqieh::Updates
+    attr_accessor :manifest, :package, :requests, :launched, :inspection
+
+    def check_installation = inspection || 0
+
+    def fetch(uri, _limit)
+      requests << uri
+      yield(uri.path.end_with?(".json") ? manifest : package)
+    end
+
+    def launch(path, _entry)
+      self.launched = File.binread(path)
+    end
+  end
+
+  def setup
+    super
+    @key = OpenSSL::PKey.generate_key("ED25519")
+    @online = true
+    Faqieh::Release.files("0.0.2").each_value { |file| File.binwrite(File.join(@dir, file), file) }
+    @manifest = Sign.envelope(@dir, "0.0.2", @key)
+  end
+
+  def trial(platform: "windows-x86_64", current: "0.0.1")
+    Trial.new(@profile, online: -> { @online }, platform:, current:, key: OpenSSL::PKey.read(@key.public_to_pem)).tap do |updates|
+      updates.requests = []
+      updates.manifest = @manifest
+      updates.package = Faqieh::Release.files("0.0.2").fetch(platform)
+    end
+  end
+
+  def test_new_windows_session_clears_only_abandoned_window_requests
+    tmp = File.join(@dir, "tmp")
+    Dir.mkdir(tmp)
+    files = %w[update-123-456 update-123-456.part update-other started-123 update-123-456.txt]
+    files.each { File.write(File.join(tmp, it), "unfinished") }
+    trial
+    assert_equal %w[started-123 update-123-456.txt update-other], Dir.children(tmp).sort
+  end
+
+  def test_an_in_place_package_upgrade_requires_a_restart
+    config = File.join(@dir, "desktop.conf")
+    updates = Faqieh::Updates.new(@profile, online: -> { false }, platform: "apt", current: "0.0.1")
+    File.write(config, "version=0.0.1\n")
+    refute updates.restart?(@dir)
+    File.write(config, "version=0.0.2\n")
+    assert updates.restart?(@dir)
+    refute trial.restart?(@dir)
+  end
+
+  def test_activation_requires_a_verified_installer_and_an_explicit_restart
+    updates = trial
+    @online = false
+    updates.poll(manual: true)
+    assert_empty updates.requests
+    @online = true
+    updates.poll.join
+    assert_equal :ready, updates.state[:status]
+    assert_equal 2, updates.requests.size
+    assert_nil updates.launched
+    reopened = trial
+    assert_equal :ready, reopened.state[:status]
+    reopened.install
+    assert_equal updates.package, reopened.launched
+    reopened.install
+    assert_equal :installing, reopened.state[:status]
+    assert_equal :current, trial(current: "0.0.2").state[:status]
+    assert_empty Dir[File.join(@dir, "updates", "*")]
+  end
+
+  def test_restart_on_the_previous_version_reports_rollback_until_an_explicit_retry
+    %w[windows-x86_64 macos-arm64].each do |platform|
+      updates = trial(platform:)
+      updates.poll(manual: true).join
+      updates.install
+      previous = trial(platform:)
+      assert_equal :install_failed, previous.state[:status]
+      previous.poll(manual: true).join
+      assert_equal :install_failed, previous.state[:status]
+      assert_nil previous.launched
+      previous.install
+      assert_equal updates.package, previous.launched
+      assert_equal :current, trial(platform:, current: "0.0.2").state[:status]
+      assert_nil @profile.get("install_target")
+    end
+  end
+
+  def test_windows_checks_the_installation_before_requesting_a_restart_and_allows_local_retry
+    updates = trial
+    updates.poll.join
+    @online = false
+    [[7, :installation_files], [8, :inspection_failed], [1, :inspection_failed]].each do |code, reason|
+      updates.inspection = code
+      updates.install
+      assert_equal reason, updates.state[:status]
+      assert_equal "0.0.2", updates.state[:available]
+      assert_nil updates.launched
+      assert_nil @profile.get("install_target")
+    end
+    updates.inspection = 0
+    updates.install
+    assert_equal :installing, updates.state[:status]
+    assert_equal updates.package, updates.launched
+    assert_equal 2, updates.requests.size
+  end
+
+  def test_a_missing_windows_helper_keeps_the_receipt_and_explains_how_to_repair_the_app
+    updates = trial
+    updates.poll.join
+    updates.define_singleton_method(:check_installation) { raise Errno::ENOENT }
+    updates.install
+    assert_equal :inspection_failed, updates.state[:status]
+    assert_nil updates.launched
+    assert_nil @profile.get("install_target")
+    assert_equal :ready, trial.state[:status]
+  end
+
+  def test_returning_to_a_blocked_installation_after_shutdown_reports_the_folder_issue
+    updates = trial
+    updates.poll.join
+    updates.install
+    previous = trial
+    previous.inspection = 7
+    previous.poll(manual: true).join
+    assert_equal :installation_files, previous.state[:status]
+    assert_nil previous.launched
+    assert_nil @profile.get("install_target")
+    previous.poll(manual: true).join
+    assert_equal :installation_files, previous.state[:status]
+    previous.inspection = 0
+    previous.poll(manual: true).join
+    assert_equal :ready, previous.state[:status]
+  end
+
+  def test_replacement_keeps_the_receipt_until_the_new_window_reads_state
+    running = trial
+    running.poll.join
+    running.install
+    FileUtils.mkdir_p(File.join(@dir, "tmp"))
+    token = SecureRandom.hex(16)
+    marker = File.join(@dir, "tmp", "started-#{token}")
+    ENV["FAQIEH_UPDATE_START"] = token
+    replacement = trial(current: "0.0.2")
+    refute File.exist?(marker)
+    assert_equal :install_failed, trial.state[:status]
+    replacement.confirm_start
+    assert File.exist?(marker)
+    assert_empty Dir[File.join(@dir, "updates", "*")]
+    File.delete(marker)
+    replacement.confirm_start
+    refute File.exist?(marker)
+  ensure
+    ENV.delete("FAQIEH_UPDATE_START")
+  end
+
+  def test_an_unwritable_mac_installation_is_not_prompted_to_restart
+    root = ENV["WERB_ROOT"]
+    ENV["WERB_ROOT"] = File.join(@dir, "unavailable.app", "Contents", "Resources")
+    updates = trial(platform: "macos-arm64")
+    updates.poll.join
+    assert_equal :move_app, updates.state[:status]
+    assert_nil updates.launched
+    FileUtils.mkdir_p(ENV["WERB_ROOT"])
+    assert_equal :ready, trial(platform: "macos-arm64").state[:status]
+  ensure
+    ENV["WERB_ROOT"] = root
+  end
+
+  def test_future_minor_and_major_releases_are_ordered_numerically
+    assert Faqieh::Release.newer?("0.1.0", "0.0.99")
+    assert Faqieh::Release.newer?("1.0.0", "0.10.12")
+    refute Faqieh::Release.newer?("0.9.99", "0.10.0")
+    %w[0.0.0 1.0 01.2.3 1.02.3 1.0.0-rc].each do |version|
+      assert_raises(Faqieh::Release::Invalid) { Faqieh::Release.files(version) }
+    end
+  end
+
+  def test_an_install_that_cannot_launch_leaves_a_clean_retry
+    updates = trial
+    updates.poll.join
+    updates.define_singleton_method(:launch) { |*| raise Errno::EACCES }
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_nil @profile.get("install_target")
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
+  end
+
+  def test_a_relocated_windows_app_requires_reinstallation_in_the_default_folder
+    old = ENV.to_h.slice("WERB_ROOT", "LOCALAPPDATA")
+    ENV["LOCALAPPDATA"] = @dir
+    ENV["WERB_ROOT"] = File.join(@dir, "elsewhere")
+    updates = trial
+    updates.poll.join
+    assert_equal :reinstall, updates.state[:status]
+    ENV["WERB_ROOT"] = File.join(@dir, "Programs", "Faqieh")
+    assert_equal :ready, trial.state[:status]
+  ensure
+    %w[WERB_ROOT LOCALAPPDATA].each { |key| ENV[key] = old[key] }
+  end
+
+  def test_mismatched_signature_or_incomplete_file_does_not_replace_the_app
+    updates = trial(platform: "macos-arm64")
+    updates.manifest = Sign.envelope(@dir, "0.0.2", OpenSSL::PKey.generate_key("ED25519"))
+    updates.poll.join
+    assert_equal :error, updates.state[:status]
+    assert_equal 1, updates.requests.size
+    updates.manifest = @manifest
+    updates.package = "partial"
+    updates.poll(manual: true).join
+    assert_equal :error, updates.state[:status]
+    assert_empty Dir[File.join(@dir, "updates", "*")]
+    assert_nil updates.launched
+  end
+
+  def test_failed_refresh_preserves_the_previous_verified_package
+    updates = trial
+    updates.poll.join
+    updates.manifest = "false"
+    updates.poll(manual: true).join
+    assert_equal 3, updates.requests.size
+    assert_equal :ready, updates.state[:status]
+    updates.install
+    assert_equal updates.package, updates.launched
+  end
+
+  def test_rechecks_the_installer_after_downloading_and_before_restarting
+    updates = trial
+    updates.poll.join
+    File.binwrite(File.join(@dir,"updates",updates.package), "x" * updates.package.bytesize)
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_nil updates.launched
+    assert_equal :error, updates.state[:status]
+  end
+
+  def test_corrupt_pending_metadata_allows_startup_and_a_fresh_check
+    updates = trial
+    updates.poll.join
+    File.write(File.join(@dir, "updates", "verified.json"), "null")
+    reopened = trial
+    assert_equal :error, reopened.state[:status]
+    reopened.poll(manual: true).join
+    assert_equal :ready, reopened.state[:status]
+  end
+
+  def test_daily_boundary_and_no_downgrade
+    updates = trial(current:"0.0.10")
+    updates.poll.join
+    assert_equal :current, updates.state[:status]
+    updates.poll
+    assert_equal 1, updates.requests.size
+    @profile.set("updates_at", Time.now.to_i - 86_400)
+    updates.poll.join
+    assert_equal 2, updates.requests.size
+    updates.poll(manual:true).join
+    assert_equal 3, updates.requests.size
+    refute Faqieh::Release.newer?("0.0.1", "0.0.10")
+    assert Faqieh::Release.newer?("0.0.10", "0.0.9")
+  end
+end

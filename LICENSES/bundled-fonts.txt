@@ -1,0 +1,8 @@
+Bundled fonts
+
+Faqieh Desktop includes Gilroy Regular, Gilroy Bold and
+Thmanyah Serif Display Medium for use in the Faqieh interface with the
+project owner's approval. The typefaces remain the property of their
+respective rights holders. Any license for the application code excludes
+these fonts. This distribution grants no independent right to extract,
+redistribute or reuse the fonts in other projects.

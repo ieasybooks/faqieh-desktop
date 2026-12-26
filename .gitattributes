@@ -1,0 +1,3 @@
+# The UI manifest covers the exact bytes produced by the exporter.
+public/ui/** -text
+*.sh text eol=lf

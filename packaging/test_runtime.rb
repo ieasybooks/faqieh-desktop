@@ -1,0 +1,200 @@
+require "tmpdir"
+require "securerandom"
+
+# Werb's bundled interpreter can resolve standard libraries differently from
+# the Ruby running the build. Exercise the installed app's own load path.
+if ARGV.first == "--inside"
+  require File.expand_path("lib/faqieh/app")
+  tls = Faqieh::Device.https
+  raise "Missing TLS trust store" unless File.size?(tls.fetch(:ca_file)) && tls[:verify_mode] == OpenSSL::SSL::VERIFY_PEER
+  OpenSSL::X509::Store.new.add_file(tls[:ca_file])
+  if ENV["GITHUB_ACTIONS"] == "true" && !ARGV[1]
+    Net::HTTP.start("github.com", 443, **tls, open_timeout: 10, read_timeout: 10) do |http|
+      raise "No verified HTTPS connection from the bundle" unless http.peer_cert
+    end
+  end
+  if Gem.win_platform?
+    %w[FaqiehUpdate.exe ffmpeg.exe].each do |helper|
+      raise "Missing bundled #{helper}" unless File.file?(File.join("runtime", helper))
+    end
+  end
+  profile = Faqieh::Profile.new(File.join(ENV.fetch("WERB_DATA"), "smoke-#{SecureRandom.hex(6)}"))
+  profile.set("offline", "1")
+  profile.set("library", File.join(profile.directory, "مكتبة فقيه"))
+  raise "Cannot read library space" unless Faqieh::Device.free_bytes(profile.directory).positive?
+  # Index a timed passage in the disposable profile with the bundled SQLite.
+  library = Faqieh::Library.new(profile.library_path)
+  begin
+    raise "Arabic FTS5 tokenizer unavailable" unless library.arabic_index?
+    # A silent PCM track exercises seeking and playback without a microphone,
+    # external media, or sound on a tester's computer.
+    duration = 220
+    size = duration * 8000
+    wav = "RIFF" + [36 + size].pack("V") + "WAVEfmt " + [16, 1, 1, 8000, 8000, 1, 8].pack("VvvVVvv") +
+      "data" + [size].pack("V") + "\x80".b * size
+    library.enqueue({"id"=>1, "audio_version"=>"test-wav", "title"=>"درس", "duration"=>duration, "speakers"=>[], "channels"=>[],
+                     "audio"=>{"type"=>"audio/wav", "bytes"=>wav.bytesize}})
+    FileUtils.mkdir_p(library.folder(1))
+    File.binwrite(library.audio(library.item(1)), wav)
+    library.complete(1, Digest::SHA256.hexdigest(wav))
+    segments = 12.times.map do |n|
+      {"start_time"=>164.134 + n, "end_time"=>165.134 + n, "content"=>"حِفظ القرآن"}
+    end
+    library.index(1, "ar", segments, "1")
+    if ARGV[1]
+      # The first generated tone track from the bilingual sample library.
+      track = File.binread(File.join(__dir__, "sample.webm"))
+      library.enqueue({"id"=>2, "audio_version"=>"test-webm", "title"=>"اختبار النغمات", "duration"=>20, "speakers"=>[], "channels"=>[],
+                       "audio"=>{"type"=>"audio/webm", "bytes"=>track.bytesize}})
+      FileUtils.mkdir_p(library.folder(2))
+      File.binwrite(library.audio(library.item(2)), track)
+      library.complete(2, Digest::SHA256.hexdigest(track))
+      library.index(2, "ar", [{"start_time"=>4, "end_time"=>9, "content"=>"النغمة الثانية · 330 هرتز"}], "1")
+      library.index(2, "en", [{"start_time"=>9, "end_time"=>14, "content"=>"Third tone"}], "1")
+      output = File.join(profile.directory, "clip.mp3")
+      dialog = Object.new
+      dialog.define_singleton_method(:save) { |_| output }
+      export = Faqieh::Exports.new(library, nil, id: 2, dialog:)
+      export.save({"format"=>"mp3", "start"=>4, "end"=>7})
+      raise "Missing MP3 export" unless File.size?(output).to_i > 1024
+    end
+  ensure
+    library.close
+  end
+  requests = []
+  server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [],
+    RequestCallback: ->(req, _) { requests << req.path unless requests.include?(req.path) },
+    MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge("woff2" => "font/woff2", "js" => "text/javascript"))
+  catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { profile.offline? })
+  app = Faqieh::App.new(server, profile, catalog:)
+  server.mount "/", Faqieh::App, app
+  port = server.config[:Port]
+  origin = URI("http://127.0.0.1:#{port}/_desktop/")
+  begin
+    app.start
+    if (shell = ARGV[1])
+      # Inject assertions only in this disposable server. Nothing from packaging/
+      # is shipped, and the normal launch form and session checks still run.
+      status = []
+      stream = RUBY_PLATFORM.include?("linux")
+      if stream
+        require_relative "test_stream"
+        StreamFixture.mount(server, StreamFixture.recording(profile.directory))
+      end
+      input_port = ENV["FAQIEH_TEST_INPUT_PORT"]
+      if input_port
+        require_relative "test_sign_in"
+        account = Faqieh::Database.new(nil, nil)
+        SignInFixture.mount(server, account)
+      end
+      driver = nil
+      server.mount_proc("/_desktop/desktop.js") do |_, res|
+        res["Content-Type"] = "text/javascript"
+        res.body = File.read("public/desktop.js") + "\n;" + File.read(File.join(__dir__, "test_window.js")) +
+          "\ndocument.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
+      end
+      server.mount_proc("/window-test") do |req, res|
+        status << req.query.fetch("step")
+        if input_port && status == ["downloads"]
+          driver = Process.spawn("node", File.join(__dir__, "test_webview2.cjs"), input_port, origin.to_s)
+        end
+        res.body = "ok"
+      end
+    end
+    thread = Thread.new { server.start }
+    if shell
+      # In URL mode Werb defaults to the host:port as its window title. That
+      # colon is illegal in the WebView2 data folder, which uses the title.
+      root = File.expand_path("..")
+      env = {"FAQIEH_DATA"=>profile.directory, "WERB_QUIT_AFTER"=>input_port ? "45" : "110", "WERB_DEBUG"=>"1",
+             "WERB_CONFIG"=>File.join(root, "desktop.conf")}
+      if Gem.win_platform? && !input_port
+        # WebView2's child processes can keep cache files open after the shell
+        # exits. Let the disposable runner clean up its separate browser cache.
+        cache = File.join(ENV.fetch("RUNNER_TEMP", profile.directory), "WebView2-#{SecureRandom.hex(6)}")
+        env["WEBVIEW2_USER_DATA_FOLDER"] = cache.tr("/", "\\")
+      end
+      system(env, shell, "http://127.0.0.1:#{port}/", chdir: root, exception: true)
+      clicked = !input_port || (driver && Process.wait2(driver).last.success?)
+      expected = %w[downloads fonts search wav webm-ar webm-en]
+      expected.insert(1, "sign-in") if input_port
+      expected.insert(1, "stream") if stream
+      unless clicked && status == expected
+        raise "Offline window failed: #{status.inspect}, requested paths: #{requests.inspect}"
+      end
+      puts "Native window on #{RUBY_PLATFORM}: #{status.join(", ")}"
+      exit
+    end
+    form = File.binread(File.join(profile.directory, "tmp", "launch-#{port}.html"))
+    launch = Net::HTTP.post_form(origin + "launch", "launch" => form[/name="launch" value="(\w+)"/, 1])
+    cookie = launch.fetch("Set-Cookie").split(";").first
+    ["downloads", "settings", "queue", "search?q=paper%26ink&speaker_ids%5B%5D=1&speaker_ids%5B%5D=2"].each do |page|
+      response = Net::HTTP.get_response(origin + page, "Cookie" => cookie)
+      raise "Failed to open #{page}: HTTP #{response.code}" unless response.code == "200" && response.body.include?("data-local")
+      next unless page.start_with?("search")
+      state = JSON.parse(CGI.unescapeHTML(response.body[/data-search-page-state="([^"]+)"/, 1]))
+      raise "Query missing" unless state.fetch("query") == "paper&ink"
+      speakers = state.dig("filters", "selection", "speakers")
+      raise "Lost speaker filters" unless speakers.map(&:first) == %w[1 2]
+    end
+    query = URI.encode_www_form("q"=>"حفظ قرآن", "tab"=>"transcript")
+    response = Net::HTTP.get_response(origin + "search/results?#{query}", "Cookie" => cookie)
+    result = CGI.unescapeHTML(response.body.force_encoding("UTF-8"))
+    raise "Missing FTS5 results" unless response.code == "200" && result.scan("<mark>حِفظ القرآن</mark>").size == 10
+    raise "Lost timed passage" unless result.include?("/_desktop/media/1?t=164.134&panel=transcript&language=ar")
+    next_page = result[/<turbo-frame [^>]*src="([^"]+)"[^>]*loading="lazy"/, 1]
+    raise "No second page" unless next_page&.start_with?("/_desktop/search/results?")
+    page = Net::HTTP.get_response(origin + next_page, "Cookie" => cookie)
+    rest = page.body.force_encoding("UTF-8")
+    raise "Bad second page" unless page.code == "200" && rest.scan("<mark>حِفظ القرآن</mark>").size == 2 &&
+      !rest.include?('id="global-search-panel-transcript-page-3"') && !rest.include?("t=164.134")
+    %w[chrome chrome.js ui/controls.js ui/theme.js].each do |asset|
+      response = Net::HTTP.get_response(origin + asset, "Cookie" => cookie)
+      raise "Missing desktop control #{asset}" unless response.code == "200" && !response.body.empty?
+    end
+    puts "Bundled offline pages passed on #{RUBY_PLATFORM}"
+  ensure
+    server.shutdown
+    thread&.join
+    account&.close
+    app.stop
+  end
+  exit
+end
+
+target = ARGV.fetch(0)
+configs = File.directory?(target) ? [File.expand_path("desktop.conf", target)] : Dir[File.expand_path("../build/#{target}/**/desktop.conf", __dir__)]
+config = configs.find do |file|
+  File.file?(File.join(File.dirname(file), "app/server.rb"))
+end
+abort "Could not locate the Werb app" unless config
+# Werb restricts Ruby's load path to the real bundle directory. On macOS
+# temporary installations under /var resolve to /private/var.
+root = File.realpath(File.dirname(config))
+settings = File.readlines(config, chomp: true).map { it.split("=", 2) }.to_h
+Dir.mktmpdir do |tmp|
+  data = ARGV[1] ? tmp : File.join(tmp, "مكتبة فقيه")
+  variables = {"root" => root, "app" => "#{root}/app", "data" => data, "secret" => "disposable"}
+  env = settings.fetch("unset").split("|").to_h { [it, nil] }
+  env["WERB_DATA"] = data
+  env["SSL_CERT_FILE"] = env["SSL_CERT_DIR"] = nil
+  settings.each do |key, value|
+    next unless key.start_with?("env.")
+    env[key.delete_prefix("env.")] = value.gsub(/%\{(\w+)\}/) { variables.fetch($1) }
+  end
+  ruby = File.join(root, "runtime/bin", Gem.win_platform? ? "ruby.exe" : "ruby")
+  args = ARGV[1] ? [File.realpath(ARGV[1])] : []
+  if ARGV[1] && !Gem.win_platform?
+    # Launch the real bundled server, independently of the URL-mode web view tests.
+    token = SecureRandom.hex(16)
+    home = File.join(tmp, "home")
+    Dir.mkdir(home)
+    env_boot = {"HOME"=>home, "XDG_DATA_HOME"=>home, "FAQIEH_UPDATE_START"=>token,
+                "FAQIEH_SITE"=>"https://offline.localhost", "WERB_QUIT_AFTER"=>"15"}
+    system(env_boot, args.first, chdir: root, exception: true)
+    profile = RUBY_PLATFORM.include?("darwin") ? File.join(home, "Library/Application Support") : home
+    marker = File.join(profile, settings.fetch("identifier"), "tmp", "started-#{token}")
+    raise "Bundled app did not start" unless File.file?(marker)
+  end
+  system(env, ruby, "-rbundler/setup", File.expand_path(__FILE__), "--inside", *args, chdir: variables["app"], exception: true)
+end

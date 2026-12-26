@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {installAccount} from '../public/account.js';
+
+test('hovering an account form does not prefetch it during a submission', t => {
+  const document = new EventTarget();
+  Object.assign(globalThis, {document, location:new URL('http://localhost/en/users/sign_in'), window:{}});
+  t.after(() => {
+    for (const key of ['document','location','window']) delete globalThis[key];
+  });
+  installAccount({});
+  for (const pathname of ['/en/users/sign_up','/ar/users/sign_in','/en/media/5']) {
+    document.pathname = pathname;
+    const event = new Event('turbo:before-prefetch', {cancelable:true});
+    document.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, pathname.includes('users'));
+  }
+});
+
+test('sign-out waits for live progress and proceeds even if the save fails', async t => {
+  const document = new EventTarget();
+  const location = new URL('http://localhost/en/media/1');
+  document.action = new URL('/en/users/sign_out', location).href;
+  const calls = [];
+  location.replace = path => calls.push(path);
+  Object.assign(globalThis, {document, location, window:{}});
+  t.after(() => {
+    for (const key of ['document', 'location', 'window']) delete globalThis[key];
+  });
+  installAccount({send: async action => calls.push(action), warn:assert.fail});
+  for (const failure of [false, true]) {
+    const save = Promise.withResolvers();
+    document.addEventListener('faqieh:before-signout', event => {
+      calls.push('save');
+      event.detail.pending = save.promise;
+    }, {once:true});
+    document.dispatchEvent(new Event('submit', {cancelable:true}));
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, ['save']);
+    if (failure) save.reject(new Error('offline'));
+    else save.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(calls.splice(0), ['save', 'signout', '/_desktop/home']);
+  }
+});
+
+function signIn(t, path, {restricted = false, input, controls, collection, live = false, local = false, edit, menu = false} = {}) {
+  const listeners = {};
+  const store = new Map();
+  const attributes = new Set([live ? 'data-sign-in-return' : 'data-signin']);
+  const link = {
+    href:'/en/users/sign_in?return_to=old',
+    hasAttribute: key => attributes.has(key),
+    removeAttribute: key => attributes.delete(key),
+    setAttribute: key => attributes.add(key)
+  };
+  let restored;
+  const location = new URL(path, 'http://localhost');
+  location.replace = path => restored = path;
+  const document = {
+    body:{hasAttribute: key => local && key === 'data-local'},
+    addEventListener: (name, fn) => listeners[name] = fn,
+    createElement: () => new URL(location),
+    querySelector: selector => selector === 'form[data-local-collection]' ? collection :
+      selector.startsWith('#search-page') ? controls : input,
+    querySelectorAll: selector => !live && selector === '[data-signin]' ? [link] : []
+  };
+  const window = {Stimulus:{getControllerForElementAndIdentifier: () => controls}};
+  Object.assign(globalThis, {document, location, window, sessionStorage: {
+    getItem(key) {
+      if (restricted) throw new DOMException('Blocked', 'SecurityError');
+      return store.get(key);
+    },
+    setItem: (key, value) => store.set(key, value),
+    removeItem: key => store.delete(key)
+  }});
+  t.after(() => {
+    for (const key of ['document', 'location', 'window', 'sessionStorage']) delete globalThis[key];
+  });
+  installAccount({})({online:true, signedIn:false, lang:'en'});
+  if (menu) listeners.contextmenu({target:{closest:() => link}, button:2, type:'contextmenu'});
+  else listeners.click({target:{closest:() => link}, button:0});
+  if (edit) {
+    edit();
+    listeners.click({target:{closest:() => link}, button:0});
+  }
+  const next = new URL(link.href, location).searchParams.get('return_to');
+  assert.equal(next, '/_desktop/search?resume=1');
+  location.href = new URL(next, location).href;
+  listeners['turbo:load']();
+  assert.equal(store.size, 0);
+  return restored;
+}
+
+for (const page of ['search', 'speakers', 'channels', 'playlists']) {
+  test('sign-in from local ' + page + ' keeps queries and filters out of the return address', t => {
+    const filters = page === 'search' ? 'speaker_ids%5B%5D=9' : 'id=9&tab=media';
+    const pageURL = '/_desktop/' + page + '?' + filters + '&q=private+phrase';
+    assert.equal(signIn(t, pageURL), pageURL);
+  });
+}
+
+test('restore the search controls as they were at the click, before a debounced request', t => {
+  const controls = {prepareLink({currentTarget}) {
+    currentTarget.search = '?tab=media&q=current&speaker_ids%5B%5D=7';
+  }};
+  assert.equal(signIn(t, '/_desktop/search?q=old', {controls}), '/_desktop/search?tab=media&q=current&speaker_ids%5B%5D=7');
+});
+
+test('a freshly typed local catalog query survives sign-in', t => {
+  const input = {value:'local draft'};
+  assert.equal(signIn(t, '/_desktop/speakers?id=9', {input}), '/_desktop/speakers?id=9&q=local+draft');
+});
+
+test('a local draft on a live collection survives sign-in before its search runs', t => {
+  const collection = {action:'http://localhost/_desktop/speakers'};
+  t.mock.method(globalThis, 'FormData', function(form) {
+    assert.equal(form, collection);
+    return new URLSearchParams({id:'7', tab:'media', q:'typed offline'});
+  });
+  assert.equal(signIn(t, '/en/speakers/7?tab=media', {live:true, collection}),
+    '/_desktop/speakers?id=7&tab=media&q=typed+offline');
+});
+
+test('sign-in after an in-place switch to Downloads keeps the active filters and draft', t => {
+  const controls = {prepareLink({currentTarget}) {
+    currentTarget.search = '?q=draft&tab=media&channel_ids%5B%5D=7';
+  }};
+  assert.equal(signIn(t, '/en/search/page?q=old', {controls, live:true}),
+    '/_desktop/search?q=draft&tab=media&channel_ids%5B%5D=7');
+});
+
+test('blocked storage still keeps the query out of the return address', t => {
+  assert.equal(signIn(t, '/_desktop/search?q=private', {restricted:true}), undefined);
+});
+
+test('a local fallback at a live address never sends a draft back to the site', t => {
+  assert.equal(signIn(t, '/en/speakers/7?q=private', {local:true}), '/_desktop/downloads?q=private');
+});
+
+test('a second sign-in click after editing a local draft replaces the first one', t => {
+  let draft = 'first';
+  const controls = {prepareLink({currentTarget}) { currentTarget.search = '?q=' + draft; }};
+  assert.equal(signIn(t, '/en/search/page', {controls, live:true, edit:() => draft = 'second'}),
+    '/_desktop/search?q=second');
+});
+
+test('the sign-in context menu keeps a local draft out of the return address', t => {
+  const controls = {prepareLink({currentTarget}) { currentTarget.search = '?q=private'; }};
+  assert.equal(signIn(t, '/en/search/page?q=old', {controls, live:true, menu:true}), '/_desktop/search?q=private');
+});

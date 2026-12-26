@@ -1,0 +1,8 @@
+<section data-storage-status role="status">
+  <%= icon("circle-alert") %>
+  <span><%= t(@issue || :readonly) %></span>
+  <% if @issue == "journal_path" && @journal_path %><bdi dir="ltr"><%= h(@journal_path) %></bdi><% end %>
+  <% if @issue == "damaged" %>
+    <button class="pill" data-restore><%= t(:restore) %></button>
+  <% end %>
+</section>
