@@ -1,11 +1,11 @@
-import {recordingVersion} from './playback.mjs';
+import {activeRecording, livePlayback} from './playback.mjs';
 
 export function install({send, text, toast, warn, state}) {
-  function recording() {
+  function recording(player) {
     const audio = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
     // Explicitly pin legacy exports too. An omitted version lets the server
     // choose the current recording even if the listener heard an older one.
-    return recordingVersion(audio) || '';
+    return activeRecording(player, audio) || '';
   }
 
   async function save(button, data) {
@@ -27,8 +27,13 @@ export function install({send, text, toast, warn, state}) {
   document.addEventListener('audio-clip:desktop-save', event => {
     const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
     if (!id) return;
-    const {start, end, duration} = event.detail;
-    event.detail.result = send('export', {id, format:'mp3', start, end, duration, audio_version:recording()});
+    const {start, end, duration, audioVersion} = event.detail;
+    const player = livePlayback();
+    // Video may still preview an earlier recording after a refresh has
+    // loaded a different file into the inactive audio element.
+    const version = audioVersion ?? recording(player);
+    if (!version && player?.activeSource === 'video') return;
+    event.detail.result = send('export', {id, format:'mp3', start, end, duration, audio_version:version === 'legacy' ? '' : version});
   });
 
   document.addEventListener('submit', event => {

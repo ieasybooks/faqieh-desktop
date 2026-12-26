@@ -790,8 +790,29 @@ test('manual offline mode can still pause a video-only page without fetching aud
   const update = installPlayback({});
   update({online:true, cards:{}});
   update({online:false, manual:true, accountVersion:2, cards:{5:{saved_at:1, audio_version:'old'}}});
-  assert.deepEqual(events.at(-1), {online:false,manual:true,saved:false,accountVersion:2});
+  assert.deepEqual(events.at(-1), {online:false,manual:true,saved:false,audioVersion:undefined,accountVersion:2});
   assert.equal(audio.src, undefined);
+});
+
+test('a saved recording is only offered for outage recovery on the same Video timeline', t => {
+  const audio = Object.assign(new Player(), {paused:true, currentSrc:'http://localhost/_desktop/audio/5?v=B'});
+  const playback = {activeSource:'video', options:{audioVersion:''}};
+  const document = Object.assign(new EventTarget(), {querySelector:() => audio,
+    Stimulus:{getControllerForElementAndIdentifier:() => ({playback})}});
+  Object.assign(globalThis, {document, window:document, location:new URL('http://localhost/en/media/5')});
+  t.after(() => {
+    document.dispatchEvent(new Event('pagehide'));
+    for (const key of ['document','window','location']) delete globalThis[key];
+  });
+  const events = [];
+  document.addEventListener('faqieh:playback', event => events.push(event.detail));
+  const update = installPlayback({});
+  for (const version of ['', 'A', 'B']) {
+    playback.options.audioVersion = version;
+    update({online:false, cards:{5:{saved_at:1, audio_version:'B'}}});
+    assert.equal(events.at(-1).audioVersion, 'B');
+    assert.equal(events.at(-1).saved, version === 'B');
+  }
 });
 
 test('a direct src assignment starts a new load before WebKit updates currentSrc', () => {

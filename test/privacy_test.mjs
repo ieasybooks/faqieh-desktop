@@ -321,6 +321,31 @@ test('a reconnected bookmark frame uses the playing recording after a child sour
   assert.equal(toasts.length, 2);
 });
 
+test('clip export uses the active Video recording and never borrows newly published audio', async t => {
+  const {audio, events, location} = setup(t);
+  location.pathname = '/en/media/1';
+  const player = {activeSource:'video', options:{audioVersion:''}};
+  const select = document.querySelector;
+  document.querySelector = selector => selector === '[data-media-show]' ? {} : select(selector);
+  document.Stimulus = {getControllerForElementAndIdentifier:() => ({playback:player})};
+  audio.currentSrc = audio.querySelector('source').src = 'http://localhost/_desktop/audio/1?v=B';
+  const versions = [];
+  installStudy({send:async (_, data) => versions.push(data.audio_version)});
+  const save = audioVersion => {
+    const detail = {start:32, end:36, duration:90, audioVersion};
+    events['audio-clip:desktop-save']({detail});
+    return detail.result;
+  };
+  await save();
+  assert.deepEqual(versions, []);
+  player.options.audioVersion = 'A';
+  await save();
+  player.activeSource = 'audio';
+  await save('A');
+  await save();
+  assert.deepEqual(versions, ['A','A','B']);
+});
+
 test('clip export follows the selected audio through a morph, a direct load and disk recovery', async t => {
   const {audio, events, location} = setup(t);
   location.pathname = '/en/media/1';

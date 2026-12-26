@@ -501,9 +501,13 @@ export function installPlayback({ask,send,text}) {
       listening ||= new Listening(player, id, {confirm});
       listening.update(next);
     }
+    // A refresh can load a download into the hidden audio element while
+    // Video is still on an older timeline. Only offer a matching handoff.
+    const audioVersion = listening?.version;
+    const saved = Boolean(listening?.saved && audioVersion && audioVersion === activeRecording(livePlayback(), player));
     // Video-only pages still need the manual offline pause.
     document.dispatchEvent(new CustomEvent('faqieh:playback', {detail:{
-      online:next.online, manual:next.manual, saved:listening?.saved ?? false, accountVersion:next.accountVersion
+      online:next.online, manual:next.manual, saved, audioVersion, accountVersion:next.accountVersion
     }}));
   };
 }
