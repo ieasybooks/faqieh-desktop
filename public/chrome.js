@@ -87,11 +87,13 @@ export async function showDialog({title, message, label, danger, items, size, si
 export function appUpdate(update, online, {text, toast, retry = false}) {
   const $ = selector => document.querySelector(selector);
   const output = $('[data-update-status]');
-  const failure = {
+  const advice = {
     install_failed: text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.'),
     installation_files: text('انقل أي مكتبات أو ملفات شخصية من مجلد تثبيت فقيه إلى مكان آخر، ثم أعد المحاولة.','Move any libraries or personal files out of the Faqieh installation folder, then retry.'),
+    installation_backup: text('مجلد التثبيت رابط أو قائمة ملفاته مفقودة. أغلق فقيه وشغّل برنامج التثبيت للاحتفاظ بنسخة احتياطية وإعادة التثبيت.','The installation folder is a link or its file list is missing. Close Faqieh and run Setup to keep a backup and reinstall.'),
     inspection_failed: text('تعذّر فحص مجلد التثبيت. شغّل برنامج تثبيت فقيه مجددًا لإصلاح التطبيق.','Could not check the installation folder. Run Faqieh Setup again to repair the app.')
   }[update.status];
+  const failure = advice && update.folder ? advice + ' \u2066' + update.folder + '\u2069' : advice;
   const failed = !!failure;
   const reopen = update.status === 'restart';
   const move = ['move_app','reinstall'].includes(update.status);

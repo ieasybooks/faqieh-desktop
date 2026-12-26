@@ -130,6 +130,27 @@ def expect_exit(code, *command)
   raise "Expected exit #{code} from #{command.inspect}, got #{$?.inspect}" unless $?.exitstatus == code
 end
 
+Dir.mktmpdir do |dir|
+  link = File.join(dir, "Linked Faqieh")
+  target = File.join(dir, "Original")
+  Dir.mkdir(target)
+  File.write(File.join(target, "notes.txt"), "keep")
+  junction = <<~'POWERSHELL'
+    $ErrorActionPreference = 'Stop'
+    New-Item -ItemType Junction -Path $env:FAQIEH_TEST_LINK -Target $env:FAQIEH_TEST_ROOT | Out-Null
+  POWERSHELL
+  system({"FAQIEH_TEST_LINK"=>link, "FAQIEH_TEST_ROOT"=>target}, "pwsh", "-NoProfile", "-NonInteractive",
+         "-Command", junction, exception: true)
+  begin
+    expect_exit(9, helper, "--check-installation", link)
+    expect_exit(9, helper, "--check-uninstall", link)
+  ensure
+    # Remove just the junction before the temporary directory is cleaned.
+    Dir.rmdir(link)
+  end
+  raise "Junction check disturbed the target" unless File.read(File.join(target, "notes.txt")) == "keep"
+end
+
 expect_exit(1, partial, "--silent")
 raise "Leftover staging folder" unless Dir["#{root}.{setup,old}-*"].empty?
 raise "Partial reinstall damaged the original" unless previous_build.call && File.file?(File.join(root, "runtime/bin/ruby.exe"))
@@ -146,6 +167,12 @@ end
 inventory = File.join(root, "installed.txt")
 File.rename(inventory, "#{inventory}.original")
 begin
+  # A complete installation without its file list can be kept as a
+  # backup only with confirmation in interactive Setup.
+  expect_exit(9, helper, "--check-installation", root)
+  expect_exit(9, *uninstall_command)
+  expect_exit(9, setup, "--silent")
+  raise "An unconfirmed repair disturbed the installation" unless previous_build.call && File.file?(config)
   Dir.mkdir(inventory)
   expect_exit(8, helper, "--check-installation", root)
   expect_exit(8, setup, "--silent")
@@ -173,6 +200,11 @@ system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
        "-Command", wait_for_exit, exception: true)
 raise "Setup disturbed the library" unless File.read(catalog) == "keep" && previous_build.call
 File.delete(catalog)
+source = File.join(library, "library.source")
+File.write(source, "keep")
+expect_exit(7, helper, "--check-installation", root)
+expect_exit(7, helper, "--check-uninstall", root)
+File.delete(source)
 Dir.rmdir(library)
 Dir.rmdir(File.dirname(library))
 system(helper, "--check-installation", root, exception: true)

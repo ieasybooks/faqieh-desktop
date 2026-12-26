@@ -34,6 +34,8 @@ If Faqieh reports that the library folder has changed, reconnect the original dr
 
 On Windows, keep libraries and personal files outside `%LOCALAPPDATA%\Programs\Faqieh`. Setup and the updater replace this directory. Uninstall removes the entire `app` and `runtime` folders. If an update detects a library or extra files, move them out and retry in the same window. If Faqieh cannot check the folder, run Setup again to repair the installation.
 
+If the installation folder is a link or the installation has lost its file list, close Faqieh and run Setup interactively. Setup asks before renaming the old folder or link and shows the backup path. The link target stays in place. A silent installation stops without making that change.
+
 ## Build a package
 
 Run on the target operating system and CPU architecture. Development and packaging use the same upstream Werb revision. Werb starts the local server and bundles Ruby with the app.

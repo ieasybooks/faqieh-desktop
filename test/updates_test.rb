@@ -93,7 +93,7 @@ class UpdatesTest < DesktopTest
     updates = trial
     updates.poll.join
     @online = false
-    [[7, :installation_files], [8, :inspection_failed], [1, :inspection_failed]].each do |code, reason|
+    [[7, :installation_files], [8, :inspection_failed], [9, :installation_backup], [1, :inspection_failed]].each do |code, reason|
       updates.inspection = code
       updates.install
       assert_equal reason, updates.state[:status]
@@ -106,6 +106,30 @@ class UpdatesTest < DesktopTest
     assert_equal :installing, updates.state[:status]
     assert_equal updates.package, updates.launched
     assert_equal 2, updates.requests.size
+  end
+
+  def test_blocked_retry_after_a_rollback_returns_to_ready_once_the_folder_is_clear
+    root, local = ENV.values_at("WERB_ROOT", "LOCALAPPDATA")
+    ENV["LOCALAPPDATA"] = @dir
+    ENV["WERB_ROOT"] = File.join(@dir, "Programs", "Faqieh")
+    updates = trial
+    updates.poll.join
+    updates.install
+    previous = trial
+    assert_equal :install_failed, previous.state[:status]
+    refute previous.state.key?(:folder)
+    previous.inspection = 7
+    previous.install
+    assert_equal :installation_files, previous.state[:status]
+    assert_equal File.expand_path(ENV["WERB_ROOT"]), File.expand_path(previous.state.fetch(:folder))
+    assert_nil @profile.get("install_target")
+    previous.inspection = 0
+    previous.poll(manual: true).join
+    assert_equal :ready, previous.state[:status]
+    refute previous.state.key?(:folder)
+    assert_nil previous.launched
+  ensure
+    ENV["WERB_ROOT"], ENV["LOCALAPPDATA"] = root, local
   end
 
   def test_a_missing_windows_helper_keeps_the_receipt_and_explains_how_to_repair_the_app

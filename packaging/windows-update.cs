@@ -11,6 +11,7 @@ class FaqiehUpdate
     // Also used by Werb Setup and the running app's preflight check.
     const int PersonalFiles = 7;
     const int InspectionFailed = 8;
+    const int KeepBackup = 9;
 
     // Setup replaces the whole directory. Refuse unknown top-level entries
     // and look for libraries even inside a folder owned by the installer.
@@ -18,7 +19,7 @@ class FaqiehUpdate
     {
         try {
             var home = new DirectoryInfo(root);
-            if ((home.Attributes & FileAttributes.ReparsePoint) != 0) return InspectionFailed;
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return KeepBackup;
             string inventory = Path.Combine(root, "installed.txt");
             try {
                 if ((File.GetAttributes(inventory) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
@@ -26,6 +27,8 @@ class FaqiehUpdate
             } catch (FileNotFoundException) {
                 // Uninstall keeps personal entries and removes the inventory.
                 // Only Setup can reuse the directory, and only if it is empty.
+                if (File.Exists(Path.Combine(root, "Faqieh.exe")) && File.Exists(Path.Combine(root, "desktop.conf")))
+                    return KeepBackup;
                 if (uninstall) return InspectionFailed;
                 foreach (FileSystemInfo entry in home.EnumerateFileSystemInfos()) return PersonalFiles;
                 return 0;
@@ -116,7 +119,12 @@ class FaqiehUpdate
 
     static void Cleanup(string folder)
     {
-        try { Directory.Delete(folder, true); }
+        // The backup may have changed while Setup ran or the app started.
+        // An incomplete installation without an inventory is never disposable.
+        try {
+            if (CheckInstallation(folder, false) == 0 && File.Exists(Path.Combine(folder, "installed.txt")))
+                Directory.Delete(folder, true);
+        }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }

@@ -9,6 +9,7 @@ module Faqieh
     Interrupted = Class.new(StandardError)
     HOSTS = %w[github.com release-assets.githubusercontent.com objects.githubusercontent.com].freeze
     KEY = File.expand_path("../../update.pem", __dir__)
+    FOLDER_ISSUES = [:installation_files, :inspection_failed, :installation_backup].freeze
 
     def self.platform
       return "windows-x86_64" if Gem.win_platform?
@@ -38,7 +39,11 @@ module Faqieh
     def state
       @lock.synchronize do
         @status = :install_failed if @status == :installing && Time.now > @deadline
-        {status: @status, version: @current, available: @pending&.fetch("version") || @candidate}
+        state = {status: @status, version: @current, available: @pending&.fetch("version") || @candidate}
+        if FOLDER_ISSUES.include?(@status) && ENV["WERB_ROOT"]
+          state[:folder] = File.expand_path(ENV["WERB_ROOT"]).tr("/", File::ALT_SEPARATOR || "/")
+        end
+        state
       end
     end
 
@@ -74,7 +79,7 @@ module Faqieh
       @lock.synchronize do
         return if @status == :installing
         return if @status == :checking
-        raise Release::Invalid unless [:ready, :install_failed, :installation_files, :inspection_failed].include?(@status) && @pending
+        raise Release::Invalid unless [:ready, :install_failed, *FOLDER_ISSUES].include?(@status) && @pending
         entry = Release.read(File.binread(receipt), @key, @platform)
         raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
         package = File.join(@dir, entry["name"])
@@ -120,6 +125,7 @@ module Faqieh
       case check_installation
       when 0 then nil
       when 7 then :installation_files
+      when 9 then :installation_backup
       else :inspection_failed
       end
     rescue SystemCallError, IOError, KeyError

@@ -14,22 +14,32 @@ test('Windows update refusals explain the remedy and give feedback on every retr
     })
   };
   t.after(() => delete globalThis.document);
+  const folder = 'C:\\Users\\عمر\\AppData\\Local\\Programs\\Faqieh';
   for (const [status, advice] of [
     ['installation_files', /Move any libraries or personal files/],
+    ['installation_backup', /keep a backup and reinstall/],
     ['inspection_failed', /Run Faqieh Setup again/]
   ]) {
-    const update = {status, available:'0.0.2'};
+    const update = {status, available:'0.0.2', folder};
     appUpdate(update, false, options);
     assert.match(notice.textContent, advice);
+    assert.ok(notice.textContent.includes('\u2066' + folder + '\u2069'));
     assert.equal(notice.button.textContent, 'Retry installation');
     assert.equal(notice.button.dataset.installUpdate, '');
     appUpdate(update, false, options);
     assert.deepEqual(messages, []);
     appUpdate(update, false, {...options, retry:true});
-    assert.match(messages.pop(), advice);
+    const message = messages.pop();
+    assert.match(message, advice);
+    assert.ok(message.includes(folder));
+    notice.remove();
+    appUpdate(update, false, {...options, text:ar => ar});
+    assert.match(notice.textContent, /مجلد/);
+    assert.ok(notice.textContent.includes('\u2066' + folder + '\u2069'));
   }
   appUpdate({status:'ready', available:'0.0.2'}, true, options);
   assert.equal(notice.button.textContent, 'Restart and update');
+  assert.ok(!notice.textContent.includes(folder));
   appUpdate({status:'installing'}, true, options);
   assert.equal(notice, null);
 });

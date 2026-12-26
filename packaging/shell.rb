@@ -16,6 +16,7 @@ module Shell
         ffi_func :CloseHandle, [:ptr], :bool
         ffi_func :MoveFileW, [:ptr, :ptr], :bool
         ffi_func :RemoveDirectoryW, [:ptr], :bool
+        ffi_func :GetFileAttributesW, [:ptr], :uint32
         ffi_read_u32 :exit_code, 0
     SPINEL
     # The uninstall command runs after the shell exits. Only that child
@@ -51,15 +52,19 @@ module Shell
         result
       end
 
-      def self.refuse_removal(name, result, silent, uninstall)
+      def self.refuse_removal(name, folder, result, silent, uninstall)
         if result == 7
-          Desktop.alert(name, "Move any libraries or personal files out of the Faqieh installation folder, then try again.") unless silent
+          Desktop.alert(name, "Move any libraries or personal files out of this folder, then try again.\n\n#{folder}") unless silent
           exit 7
         end
+        if result == 9
+          Desktop.alert(name, "The folder is a link or its installation file list is missing. Close Faqieh and run Setup to keep a backup and reinstall.\n\n#{folder}") unless silent
+          exit 9
+        end
         if uninstall
-          Desktop.alert(name, "Could not check the installation folder. Run Faqieh Setup again to repair the installation before uninstalling.") unless silent
+          Desktop.alert(name, "Could not check the installation folder. Run Faqieh Setup again to repair the installation before uninstalling.\n\n#{folder}") unless silent
         else
-          Desktop.alert(name, "Could not check the installation folder. Check folder permissions and try again with a fresh copy of Faqieh Setup.") unless silent
+          Desktop.alert(name, "Could not check the installation folder. Check folder permissions and try again with a fresh copy of Faqieh Setup.\n\n#{folder}") unless silent
         end
         exit 8
       end
@@ -103,6 +108,9 @@ module Shell
       WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehWindow")) if target.nil? && File.exist?(bundled)
     SPINEL
     File.write(main, entry)
+    raise "Check the Werb missing inventory warning" unless code.sub!(/^    unless File\.exist\?\(list\).*?^    end$/m) { <<~'SPINEL'.rstrip }
+        Setup.refuse_removal(name, home, 9, silent, true) unless File.exist?(list)
+    SPINEL
     raise "Check the Werb uninstall entry" unless code.sub!(/^    shortcuts_for\(name\).*WinSetup\.DeleteFileW.*$/) { |remove| <<~'SPINEL' + remove }
         Setup.lock_operation("Local\\FaqiehUpdate", silent)
         Setup.lock_operation("Local\\FaqiehSetup", silent)
@@ -113,7 +121,7 @@ module Shell
           exit 1
         end
         check = Setup.check_installation(home, home, "--check-uninstall")
-        Setup.refuse_removal(name, check, silent, true) unless check == 0
+        Setup.refuse_removal(name, home, check, silent, true) unless check == 0
         cleanup = WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehCleanup"))
         exit 1 if cleanup == nil
         exit 1 unless WinSetup.SetHandleInformation(cleanup, 1, 1)
@@ -150,20 +158,33 @@ module Shell
           exit 1
         end
         previous = "#{destination}.old-#{Process.pid}"
-        replacing = File.exist?(destination)
+        replacing = WinSetup.GetFileAttributesW(wide(destination)) != 0xffff_ffff
+        keep_backup = false
         if replacing
           check = Setup.check_installation(home, destination, "--check-installation")
-          if check != 0
+          if check == 9 && !silent
+            # Move only the folder or link itself. Never remove a backup
+            # for which we cannot establish ownership of the contents.
+            previous = "#{destination}.backup-#{Process.pid}"
+            unless ask(name, "This folder is a link or its installation file list is missing.\n\n#{destination}\n\nKeep the folder or link as a backup and install a new copy of Faqieh?\n\n#{previous}")
+              Setup.remove_setup_folder(home)
+              exit 9
+            end
+            keep_backup = true
+          elsif check != 0
             Setup.remove_setup_folder(home)
-            Setup.refuse_removal(name, check, silent, false)
+            Setup.refuse_removal(name, destination, check, silent, false)
           end
         end
-        if replacing && !File.exist?("#{destination}\\installed.txt")
+        if replacing && !keep_backup && !File.exist?("#{destination}\\installed.txt")
           # An uninstall can leave an empty folder. Never move it aside for
           # recursive cleanup: a personal file may have arrived since inspection.
           unless WinSetup.RemoveDirectoryW(wide(destination))
+            check = Setup.check_installation(home, destination, "--check-installation")
             Setup.remove_setup_folder(home)
-            Setup.refuse_removal(name, 7, silent, false)
+            Setup.refuse_removal(name, destination, check, silent, false) unless check == 0
+            Desktop.alert(name, "Close programs using this empty folder, check its permissions and try again.\n\n#{destination}") unless silent
+            exit 8
           end
           replacing = false
         end
@@ -178,7 +199,16 @@ module Shell
           Desktop.alert(name, "Setup could not replace the installation.") unless silent
           exit 1
         end
-        Setup.remove_setup_folder(previous) if replacing
+        if replacing && !keep_backup
+          # Recheck after the rename. Files may have arrived between the
+          # first check and the switch to the new installation.
+          check = Setup.check_installation(destination, previous, "--check-installation")
+          if check == 0 && File.exist?("#{previous}\\installed.txt")
+            Setup.remove_setup_folder(previous)
+          else
+            Desktop.alert(name, "Faqieh was installed. The previous folder changed, so Setup kept it here.\n\n#{previous}") unless silent
+          end
+        end
         home = destination
         app = "#{home}\\#{files[0].split("|")[0]}"
         icon = app

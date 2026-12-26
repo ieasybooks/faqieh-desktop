@@ -238,7 +238,7 @@
     if (local()) $('[data-source-tab=video]')?.setAttribute('aria-disabled', String(!next.online));
     chrome.then(ui => ui.navigation(next)).catch(warn);
     const update = next.restart ? {...next.update, status:'restart', available:next.update.version} : next.update;
-    chrome.then(ui => ui.appUpdate(update, next.connected, {text, toast}));
+    chrome.then(ui => ui.appUpdate(update, next.connected, {text, toast})).catch(warn);
     document.documentElement.toggleAttribute('data-disconnected', next.online === false);
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
