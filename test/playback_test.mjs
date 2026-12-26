@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Listening, cancelSeek, playAt} from '../public/playback.mjs';
+import {Listening, cancelSeek, installPlayback, playAt, playbackURL} from '../public/playback.mjs';
 
 class Player extends EventTarget {
+  dataset = {};
   paused = false;
   currentTime = 1450;
   playbackRate = 1.5;
@@ -51,10 +52,11 @@ class Player extends EventTarget {
 
 function setup({saved = false, confirm = async () => true} = {}) {
   const audio = new Player();
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
   let now = 0;
   const listening = new Listening(audio, 5, {confirm, now:() => now});
   const update = (online, onDisk, options = {}) => {
-    listening.update({online, cards:onDisk ? {5:{saved_at:1}} : {}, ...options});
+    listening.update({online, cards:onDisk ? {5:{saved_at:1, audio_version:"one"}} : {}, ...options});
   };
   update(true, saved);
   const tick = seconds => now += seconds*1000;
@@ -482,5 +484,85 @@ test('a failed source stays idle after expiry and a later Play restores its posi
     } finally {
       listening.disconnect();
     }
+  }
+});
+
+test('a video-only page never loads an older recording after reattaching the library', () => {
+  const audio = new Player();
+  audio.paused = true;
+  audio.currentTime = 0;
+  const listening = new Listening(audio, 5, {});
+  listening.update({online:true, cards:{}});
+  listening.update({online:true, cards:{5:{saved_at:1, audio_version:'old'}}});
+  assert.equal(listening.saved, false);
+  assert.equal(audio.src, undefined);
+  listening.disconnect();
+});
+
+test('manual offline mode can still pause a video-only page without fetching audio', t => {
+  const audio = new Player(), events = [];
+  audio.paused = true;
+  const document = {addEventListener(){},querySelector:()=>audio,dispatchEvent:event=>events.push(event.detail)};
+  Object.assign(globalThis, {document, window:document, location:{pathname:'/en/media/5'}});
+  t.after(() => {
+    for (const key of ['document','window','location']) delete globalThis[key];
+  });
+  const update = installPlayback({});
+  update({online:true, cards:{}});
+  update({online:false, manual:true, cards:{5:{saved_at:1, audio_version:'old'}}});
+  assert.deepEqual(events.at(-1), {online:false,manual:true,saved:false});
+  assert.equal(audio.src, undefined);
+});
+
+test('the pending player seek wins over an empty clock on manual Play or an idle reload', async () => {
+  for (const manualPlay of [true,false]) {
+    const audio = new Player();
+    audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+    Object.assign(audio, {delay:true, currentTime:0, readyState:0, networkState:3, paused:true});
+    const listening = new Listening(audio, 5, {});
+    try {
+      listening.update({online:manualPlay, cards:{}});
+      audio.child.dispatchEvent(new Event('error'));
+      audio.addEventListener('loadedmetadata', () => {
+        audio.currentTime = 42;
+        if (audio.dataset.desktopReload === undefined) audio.play();
+      });
+      if (manualPlay) await audio.play();
+      else listening.update({online:true, cards:{}});
+      audio.networkState = 2;
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.currentTime, 42);
+      assert.equal(audio.paused, !manualPlay);
+      assert.equal(audio.dataset.desktopReload, undefined);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('Video keeps the requested or account position until the saved clock is trustworthy', () => {
+  const base = 'http://localhost/_desktop/media/5?list=7';
+  const {audio,listening} = setup({saved:true});
+  try {
+    audio.currentTime = 0;
+    audio.readyState = 0;
+    const initial = new Player();
+    initial.append(audio.child);
+    Object.assign(initial,{currentTime:0,readyState:0});
+    const bare = playbackURL(initial, base);
+    assert.equal(bare.search, '?list=7&v=one');
+    const link = base + '&t=42.5&v=one';
+    assert.equal(playbackURL(initial, link).searchParams.get('t'),'42.5');
+    Object.assign(initial, {currentTime:180,duration:180,error:{code:2}});
+    assert.equal(playbackURL(initial, link).searchParams.get('t'),'42.5');
+    Object.assign(audio, {currentTime:43,readyState:4});
+    audio.dispatchEvent(new Event('timeupdate'));
+    Object.assign(audio, {currentTime:180,duration:180,error:{code:2}});
+    assert.equal(playbackURL(audio, link).searchParams.get('t'),'43');
+    Object.assign(audio, {currentTime:0,readyState:0,networkState:3,error:null});
+    assert.equal(playbackURL(audio, link).searchParams.get('t'),'43');
+  } finally {
+    listening.disconnect();
   }
 });

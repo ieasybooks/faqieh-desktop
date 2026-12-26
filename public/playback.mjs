@@ -1,4 +1,30 @@
 const pending = new WeakMap();
+const listeners = new WeakMap();
+
+function usableClock(audio) {
+  return audio && !audio.error && audio.networkState !== 3 && audio.readyState !== 0 &&
+    !audio.ended && Number.isFinite(audio.currentTime) && !(audio.currentTime >= audio.duration);
+}
+
+// Both Video buttons and the guest study link need the same position. During
+// a reload WebKit may report zero or the full duration instead of that time.
+export function playbackURL(audio, href) {
+  const url = new URL(href);
+  const listener = listeners.get(audio);
+  const source = audio?.querySelector('source')?.src || audio?.src;
+  const version = listener?.version ?? (source && new URL(source).searchParams.get('v')) ?? '';
+  const position = !listener?.replacing && usableClock(audio)
+    ? audio.currentTime : listener?.stop?.position ?? listener?.position;
+  if (position > 0 && Number.isFinite(position) && !(position >= audio.duration)) {
+    url.searchParams.set('t', position);
+  } else if (url.searchParams.has('v') && url.searchParams.get('v') !== version) {
+    // A stale deep link was rejected by the reader. Never relabel its time.
+    return url;
+  }
+  // With no usable position, leave the original time or the account resume intact.
+  url.searchParams.set('v', version);
+  return url;
+}
 
 export function cancelSeek(audio) {
   pending.get(audio)?.abort();
@@ -41,6 +67,7 @@ export async function playAt(audio, position) {
 export class Listening {
   constructor(player, id, {confirm,now = () => performance.now()}) {
     this.audio = player;
+    listeners.set(player, this);
     this.source = player.querySelector('source') || player.ownerDocument.createElement('source');
     const url = this.source.src || player.src;
     this.version = url ? new URL(url).searchParams.get('v') : null;
@@ -49,7 +76,7 @@ export class Listening {
     this.confirm = confirm;
     this.wantsPlay = !player.paused;
     this.retryAt = 0;
-    this.position = player.currentTime;
+    this.position = usableClock(player) ? player.currentTime : 0;
     this.controller = new AbortController();
     const on = (name, fn) => player.addEventListener(name, fn, {signal:this.controller.signal});
     on('play', () => {
@@ -73,7 +100,7 @@ export class Listening {
       if (this.stop && !this.failed()) this.stop.position = this.retryStart = player.currentTime;
     });
     on('timeupdate', () => {
-      if (!player.readyState || this.replacing || player.error || player.seeking || this.seeking) return;
+      if (!usableClock(player) || this.replacing || player.seeking || this.seeking) return;
       // WebKit may resume after a seek without firing another playing event.
       if (this.stop && !player.paused && player.currentTime > this.stop.position) {
         this.stop.position = player.currentTime;
@@ -97,6 +124,7 @@ export class Listening {
   }
 
   disconnect() {
+    listeners.delete(this.audio);
     this.controller.abort();
     cancelSeek(this.audio);
     this.clearStop();
@@ -136,7 +164,9 @@ export class Listening {
   update(next) {
     const reconnected = this.state?.online === false && next.online && !next.metered;
     const card = next.cards[this.id];
-    const saved = Boolean(card?.saved_at && (this.version == null || this.version === (card.audio_version ?? '')));
+    // An empty version pins a legacy download. No source on a video-only
+    // page must never match a previous recording of the same media.
+    const saved = Boolean(card?.saved_at && this.version === (card.audio_version ?? ''));
     if (this.disk == null) this.disk = saved;
     const reattached = saved && !this.saved;
     this.lost ||= this.disk ? !saved : next.online === false;
@@ -174,7 +204,7 @@ export class Listening {
   async replace(play) {
     if (this.replacing || this.controller.signal.aborted) return;
     const a = this.audio;
-    const position = this.stop?.position ?? (this.expired ? this.position : a.currentTime);
+    const position = this.stop?.position ?? (this.expired || !usableClock(a) ? this.position : a.currentTime);
     const rate = a.playbackRate;
     cancelSeek(a);
     this.replacing = true;
@@ -187,6 +217,7 @@ export class Listening {
       this.retryStart = position;
     } else this.clearStop();
     try {
+      a.dataset.desktopReload = '';
       a.defaultPlaybackRate = rate;
       const version = this.version != null ? '&v=' + encodeURIComponent(this.version) : '';
       // A failed direct src leaves WebKit rejecting Play without an event.
@@ -201,13 +232,16 @@ export class Listening {
       }
       if (this.controller.signal.aborted || a.isConnected === false) return;
       if (this.stop && this.now() - this.stop.at > 30000) return this.expire();
-      a.currentTime = position;
+      // The live player may have applied a pending deep link on loadedmetadata.
+      if (position > 0) a.currentTime = position;
+      this.position = a.currentTime;
       a.playbackRate = rate;
       this.expired = false;
     } catch {
       this.lost = true;
       return;
     } finally {
+      delete a.dataset.desktopReload;
       this.replacing = false;
     }
     if (play && this.wantsPlay) a.play().catch(() => this.interrupted());
@@ -231,12 +265,16 @@ export function installPlayback({ask,send,text}) {
   return next => {
     const player = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
     const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
-    if (listening && (listening.audio !== player || listening.id !== id)) detach();
+    const hasSource = player?.src || player?.querySelector('source')?.src;
+    if (listening && (listening.audio !== player || listening.id !== id || !hasSource)) detach();
     if (!player || !id) return;
-    listening ||= new Listening(player, id, {confirm});
-    listening.update(next);
+    if (hasSource) {
+      listening ||= new Listening(player, id, {confirm});
+      listening.update(next);
+    }
+    // Video-only pages still need the manual offline pause.
     document.dispatchEvent(new CustomEvent('faqieh:playback', {detail:{
-      online:next.online, manual:next.manual, saved:listening.saved
+      online:next.online, manual:next.manual, saved:listening?.saved ?? false
     }}));
   };
 }

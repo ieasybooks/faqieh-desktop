@@ -1,4 +1,4 @@
-import {playAt} from './playback.mjs';
+import {playAt, playbackURL} from './playback.mjs';
 
 const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
 const accountAreas = ['.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]'];
@@ -127,7 +127,19 @@ export function installPrivacy({text, toast, refresh}) {
     if (!state.signedIn) {
       const link = document.createElement('a');
       link.className = 'pill';
-      link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent('/' + state.lang + '/media/' + id + '?panel=' + name);
+      const destination = () => {
+        const url = playbackURL(select('[data-study] audio'), location.href);
+        const language = select('#transcript-segments [data-language]')?.dataset.language;
+        if (language) url.searchParams.set('language', language);
+        const params = new URLSearchParams({panel:name});
+        for (const key of ['list','language','t','v']) {
+          if (url.searchParams.has(key)) params.set(key, url.searchParams.get(key));
+        }
+        const path = '/' + state.lang + '/media/' + id + '?' + params;
+        link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(path);
+      };
+      destination();
+      for (const type of ['click','auxclick','contextmenu']) link.addEventListener(type, destination);
       link.textContent = text('تسجيل الدخول','Sign in');
       area.replaceChildren(link);
       return;
@@ -274,19 +286,8 @@ export function installPrivacy({text, toast, refresh}) {
     if (connection && select('meta[data-offline-policy]') && event.target.closest('[data-source-tab=video],[data-media-player-target=facade]')) {
       event.stopImmediatePropagation();
       event.preventDefault();
-      const url = new URL(location.href);
       const audio = select('[data-media-player-target="audioElement"]');
-      if (audio?.error) {
-        // The original URL may have a timestamp without a recording version.
-        url.searchParams.delete('t');
-      } else if (Number.isFinite(audio?.currentTime) && audio.currentTime > 0) {
-        url.searchParams.set('t', Math.floor(audio.currentTime));
-        url.searchParams.set('v', recording(audio) || '');
-      } else if (url.searchParams.has('t') && !url.searchParams.has('v')) {
-        // Untouched audio must not replace a video deep link or saved position with zero.
-        url.searchParams.set('v', recording(audio) || '');
-      }
-      location.replace(url);
+      location.replace(playbackURL(audio, location.href));
     }
   }, true);
   window.addEventListener('pagehide', () => {

@@ -530,10 +530,9 @@
       await changeQueue(button);
     } else if (local() && button.matches('[data-source-tab=video]')) {
       if (!state?.online) return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
-      const url = new URL(location.href);
+      const {playbackURL} = await playbackModule;
+      const url = playbackURL($('audio'), location.href);
       url.pathname = '/' + state.lang + '/media/' + $('[data-study]').dataset.study;
-      url.searchParams.set('t', Math.floor($('audio').currentTime));
-      url.searchParams.set('v', new URL($('audio source').src).searchParams.get('v') || '');
       location.assign(url);
     } else if (button.matches('a')) {
       const link = new URL(button.href, location.href);

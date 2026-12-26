@@ -36,6 +36,36 @@ test('saved frames hide live account actions even before a reconnection', t => {
   assert.equal(actions[0].hidden, false);
 });
 
+for (const embedded of [false, true]) {
+  test('disconnect warns once before discarding the ' + (embedded ? 'embedded' : 'live') + ' notebook', t => {
+    const form = {dataset:{},matches:selector => selector === '.dirty,.saving'};
+    const forms = selector => selector === 'form[data-controller~="autosave"]' ? [form] : [];
+    const frame = {contentDocument:{querySelectorAll:forms}};
+    const panel = {dataset:{}, textContent:'private draft'};
+    const document = {
+      body:{hasAttribute:()=>false}, documentElement:{setAttribute(){}}, addEventListener(){},
+      querySelector:selector => !embedded && selector === '#panel-notebook' ? panel : null,
+      querySelectorAll:selector => {
+        if (!embedded) return forms(selector);
+        if (selector === '[data-private] iframe') return [frame];
+        return selector === '[data-private]' ? [panel] : [];
+      }
+    };
+    Object.assign(globalThis,{window:document,document});
+    t.after(() => {
+      delete globalThis.document;
+      delete globalThis.window;
+    });
+    const warnings = [];
+    const update = installPrivacy({text:(_,en)=>en,toast:message=>warnings.push(message)});
+    update({online:false});
+    update({online:false});
+    assert.deepEqual(warnings, ['Connection lost. Your text was not saved.']);
+    assert.equal(form.dataset.discardDraft, '');
+    assert.equal(panel.textContent, 'An internet connection is required');
+  });
+}
+
 test('video navigation carries the recording that supplied the timestamp', t => {
   const {events, location} = setup(t);
   events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
@@ -43,14 +73,19 @@ test('video navigation carries the recording that supplied the timestamp', t => 
   assert.equal(location.next.searchParams.get('v'), 'A');
 });
 
-test('a failed player cannot pass its original unpinned timestamp to another recording', t => {
+test('a failed player pins its original timestamp to the recording that supplied it', t => {
   const {events, location, audio} = setup(t);
   location.href += '?list=7&t=42';
   audio.error = {code:2};
   audio.currentTime = 180;
   events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
   assert.equal(location.next.searchParams.get('list'), '7');
-  assert.equal(location.next.searchParams.has('t'), false);
+  assert.equal(location.next.searchParams.get('t'), '42');
+  assert.equal(location.next.searchParams.get('v'), 'A');
+  location.href += '&v=A';
+  events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
+  assert.equal(location.next.searchParams.get('t'), '42');
+  assert.equal(location.next.searchParams.get('v'), 'A');
 });
 
 test('untouched audio leaves the saved video position or original timestamp intact', t => {
@@ -59,6 +94,7 @@ test('untouched audio leaves the saved video position or original timestamp inta
   const click = () => events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
   click();
   assert.equal(location.next.searchParams.has('t'), false);
+  assert.equal(location.next.searchParams.get('v'), 'A');
   location.href += '?t=2400';
   click();
   assert.equal(location.next.searchParams.get('t'), '2400');
@@ -109,4 +145,35 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   assert.equal(audio.currentTime, 12);
   events['transcript:seek']({detail:{audioVersion:'A', time:15}});
   assert.equal(audio.currentTime, 15);
+});
+
+test('guest study sign-in keeps only media context and the current language and position', async t => {
+  const area = {dataset:{private:'notes'},replaceChildren(link) { this.link = link; }};
+  const audio = {readyState:1, currentTime:42, querySelector:()=>({src:'http://localhost/_desktop/audio/1?v=A'})};
+  const handlers = {};
+  const document = {
+    body:{hasAttribute:key=>key==='data-local'},
+    documentElement:{hasAttribute:()=>false,setAttribute(){},removeAttribute(){}},
+    createElement:()=>({addEventListener:(type,fn)=>handlers[type]=fn}),
+    querySelector:selector=>({
+      '[data-private]':area,'[data-private]:not([hidden])':area,'[data-study]':{dataset:{study:'1'}},
+      '[data-study] audio':audio,'#transcript-segments [data-language]':{dataset:{language:'en'}}
+    })[selector], addEventListener(){}
+  };
+  const original = globalThis.fetch;
+  const location = new URL('http://localhost/_desktop/media/1?list=7&language=ar&q=private');
+  Object.assign(globalThis,{document,window:document,location,
+    fetch:async()=>new Response('{"signed_in":false}',{headers:{'X-Faqieh-Account-Version':'1'}})});
+  t.after(()=>{
+    for(const key of ['document','window','location']) delete globalThis[key];
+    globalThis.fetch=original;
+  });
+  installPrivacy({text:(_,en)=>en})({online:true,accountVersion:1,lang:'ar'});
+  await new Promise(resolve=>setImmediate(resolve));
+  audio.currentTime=47;
+  handlers.click?.();
+  const path = new URL(area.link.href,location).searchParams.get('return_to');
+  const url = new URL(path,location);
+  assert.equal(url.pathname,'/ar/media/1');
+  assert.deepEqual(Object.fromEntries(url.searchParams),{panel:'notes',list:'7',language:'en',t:'47',v:'A'});
 });
