@@ -62,5 +62,17 @@ module Faqieh
     def language = get("language") || "ar"
     def offline? = get("offline") == "1"
     def library_path = get("library") || File.join(directory, "Library")
+
+    # The original profile stores one absolute path for each cleanup notice.
+    def move_paths(key)
+      value = get(key)
+      value&.start_with?("[") ? JSON.parse(value) : Array(value)
+    end
+
+    def update_move_paths(key)
+      previous = move_paths(key)
+      paths = yield previous
+      set(key, paths.size > 1 ? JSON.generate(paths) : paths.first) unless paths == previous
+    end
   end
 end

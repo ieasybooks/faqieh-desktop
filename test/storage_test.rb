@@ -554,6 +554,130 @@ class StorageTest < DesktopTest
     assert_nil @profile.get("move_partial")
   end
 
+  def test_a_retired_copy_stays_blocked_after_its_volume_is_remounted
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    Dir.mkdir(target)
+    @storage.send(:copy_files, from, target)
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, target), staging: "#{target}.123.part"))
+    @storage.stop
+    mount
+    @storage.library.set("example", "new")
+    elsewhere = File.join(@dir, "elsewhere")
+    Dir.mkdir(elsewhere)
+    @storage.move(elsewhere)
+    File.rename(target, "#{target}.detached")
+    FileUtils.cp_r("#{target}.detached", target)
+    @storage.stop
+    mount
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(target) }.message
+    assert_equal "new", @storage.library.get("example")
+    File.rename(target, "#{target}.stale")
+    Faqieh::Library.new(target).close
+    @storage.open(target)
+    refute @storage.library.saved(268454)
+  end
+
+  def test_a_verified_move_can_reuse_a_retired_directory_identity
+    save
+    mount
+    uuid = @profile.get("library_id")
+    @storage.define_singleton_method(:copy_files) do |from, staging|
+      @profile.set("move_retired", JSON.generate([[identity(staging), uuid]]))
+      super(from, staging)
+    end
+    @storage.move(@dir)
+    moved = @profile.library_path
+    other = File.join(@dir, "other")
+    Faqieh::Library.new(other).close
+    @storage.open(other)
+    @storage.open(moved)
+    assert @storage.library.saved(268454)
+  end
+
+  def test_a_legacy_retired_path_survives_a_change_of_volume_identity
+    save
+    mount
+    stale = File.join(File.realpath(@dir), "old")
+    @storage.stop
+    FileUtils.cp_r(@profile.library_path, stale)
+    mount
+    @profile.set("move_partial", stale)
+    @profile.set("move_retired", JSON.generate([[[0, 0], @profile.get("library_id")]]))
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(stale) }.message
+  end
+
+  def test_retry_keeps_remounted_partial_copies_and_previous_cleanup_notices
+    save
+    mount
+    earlier = File.realpath(@profile.library_path)
+    @storage.define_singleton_method(:clear_source) { |*| raise Errno::EACCES }
+    partials = []
+    2.times do |i|
+      parent = File.join(File.realpath(@dir), i.to_s)
+      Dir.mkdir(parent)
+      target = File.join(parent, "Faqieh Library")
+      staging = "#{target}.123.part"
+      Dir.mkdir(staging)
+      File.write(File.join(staging, "keep"), "remounted")
+      @profile.set("move_copy", JSON.generate(from: @profile.library_path, target:, id: @profile.get("library_id"),
+        identity: [0, 0], staging:))
+      @storage.move(parent)
+      assert_equal "remounted", File.read(File.join(staging, "keep"))
+      partials << staging
+    end
+    page = Faqieh::View.new(@storage.library, @profile, false).render("/downloads", {})
+    (partials + [earlier, File.join(File.realpath(@dir), "0", "Faqieh Library")]).each do |path|
+      assert_includes page, ">#{path}</bdi>"
+    end
+  end
+
+  def test_retry_reclaims_an_empty_staging_lock_after_validation
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    staging = "#{target}.123.part"
+    Dir.mkdir(staging)
+    @storage.send(:copy_files, from, staging)
+    @storage.send(:lock_library, staging).close
+    @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, staging), staging:))
+    @storage.stop
+    mount
+    @storage.move(@dir)
+    refute File.exist?(staging)
+    assert_nil @profile.get("move_partial")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_restore_before_registration_can_roll_back_an_interrupted_backup
+    save
+    @library.set("example", "original")
+    @library.close
+    backup = File.join(@profile.library_path, "recovery.sqlite3")
+    script = <<~RUBY
+      require "sqlite3"
+      db = SQLite3::Database.new(ARGV.fetch(0))
+      db.execute("PRAGMA cache_size=3")
+      db.execute("BEGIN IMMEDIATE")
+      db.execute("UPDATE copy_settings SET value=zeroblob(512000) WHERE key='example'")
+      exit! 0
+    RUBY
+    system(RbConfig.ruby, "-e", script, backup, exception: true)
+    assert File.exist?("#{backup}-journal")
+    File.write(File.join(@profile.library_path, "library.sqlite3"), "broken")
+    mount
+    assert_nil @profile.get("library_id")
+    assert_equal "damaged", @storage.issue
+    @storage.restore
+    assert_equal "original", @storage.library.get("example")
+    assert @storage.library.saved(268454)
+  end
+
   def test_retry_removes_only_verified_media_when_the_staging_catalog_is_stale
     save
     mount

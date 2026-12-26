@@ -52,9 +52,9 @@ module Faqieh
         pending = pending_move
         retired = retired_copies
         # Profiles created before copy identities were recorded have only a path.
-        leftover = @profile.get("move_partial") if retired.empty?
+        leftover = retired.empty? && @profile.move_paths("move_partial").any? { File.identical?(path, it) }
         if File.basename(path).match?(/\AFaqieh Library\.[0-9a-f]+\.part\z/i) ||
-            (leftover && File.identical?(path, leftover)) || (pending && File.identical?(path, pending["staging"]))
+            leftover || (pending && File.identical?(path, pending["staging"]))
           raise Blocked, "move_incomplete"
         end
         if pending && File.identical?(path, pending["target"]) &&
@@ -63,10 +63,10 @@ module Faqieh
         end
         retired << [pending["identity"], pending["id"]] if pending && !File.identical?(path, pending["target"])
         candidate = load_existing(path) do |uuid|
-          # An interrupted copy can be renamed and outlive a later move.
-          # An inode alone can also be reused by an unrelated library.
+          # A rename preserves the inode, a remount can preserve only the
+          # path. Neither should disqualify an unrelated library.
           folder_id = identity(path)
-          if retired.any? { |folder, id| folder == folder_id && (!id || uuid == id) }
+          if retired.any? { |folder, id, location| (!id || uuid == id) && (folder == folder_id || (id && location == path)) }
             raise Blocked, "move_incomplete"
           end
         end
@@ -130,8 +130,10 @@ module Faqieh
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
           Dir.mkdir(staging, 0o700)
           staged = identity(staging)
-          retire_copy(pending) if pending
-          @profile.set("move_copy", JSON.generate(from:, target:, staging:, identity: staged, id:))
+          @profile.transaction do
+            retire_copy(pending) if pending
+            @profile.set("move_copy", JSON.generate(from:, target:, staging:, identity: staged, id:))
+          end
           copy_files(from, staging)
           raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
           load_existing(staging, id).close
@@ -152,7 +154,9 @@ module Faqieh
           if source.mounted? && candidate.mounted?
             lease = lock_library(from)
             clear_source(from, target)
-            @profile.set("move_leftover", nil) if (Dir.children(from) - ["library.lock"]).empty?
+            if (Dir.children(from) - ["library.lock"]).empty?
+              @profile.update_move_paths("move_leftover") { it - [from] }
+            end
           end
         rescue Blocked, SQLite3::Exception, SystemCallError, IOError
           # Downloads names the old folder for manual cleanup.
@@ -195,7 +199,8 @@ module Faqieh
           if !id && path == File.join(@profile.directory, "Library")
             backup = File.join(path, Recovery::FILE)
             raise ArgumentError unless File.file?(backup) && !File.symlink?(backup)
-            SQLite3::Database.new(backup, readonly: true) do |db|
+            # Reading the UUID may first need to roll back a hot journal.
+            SQLite3::Database.new(backup, readwrite: true) do |db|
               id = db.get_first_value("SELECT value FROM copy_settings WHERE key='uuid'")
             end
             raise ArgumentError if id.to_s.empty?
@@ -223,13 +228,35 @@ module Faqieh
 
     def pending_move = JSON.parse(@profile.get("move_copy") || "null")
 
-    def retired_copies = JSON.parse(@profile.get("move_retired") || "[]")
+    def retired_copies
+      copies = JSON.parse(@profile.get("move_retired") || "[]")
+      # Earlier profiles kept the latest path separately from its identity.
+      if copies.last&.size == 2 && (path = @profile.move_paths("move_partial").last)
+        copies.last << path
+      end
+      copies
+    end
 
     def retire_copy(pending)
-      previous = [pending["staging"], pending["target"]].find { File.directory?(it) && identity(it) == pending["identity"] }
-      @profile.set("move_partial", previous) if previous
-      copy = [pending["identity"], pending["id"]]
+      paths = pending.values_at("staging", "target").select { File.directory?(it) && !File.symlink?(it) }
+      previous = paths.find { identity(it) == pending["identity"] } || paths.first
+      @profile.update_move_paths("move_partial") { it | [previous] } if previous
+      copy = [pending["identity"], pending["id"], previous || pending["target"]]
       @profile.set("move_retired", JSON.generate(retired_copies | [copy]))
+    end
+
+    def forget_verified_copy(path, uuid)
+      folder_id = identity(path)
+      retired = retired_copies
+      remaining = retired.filter_map do |folder, id, location|
+        next [folder, id, location] if id && id != uuid
+        # A new move can reuse the path of a renamed copy or the inode of
+        # a disconnected drive. Only retire the part known to be reused.
+        location = nil if location == path
+        folder = nil if folder == folder_id
+        [folder, id, location] if folder || location
+      end
+      @profile.set("move_retired", JSON.generate(remaining)) unless remaining == retired
     end
 
     def clean_staging(previous, from, expected)
@@ -245,6 +272,12 @@ module Faqieh
         preserve_database(catalog)
       end
       clear_source(previous, from)
+      if lease && lease.size.zero? && Dir.children(previous) == ["library.lock"]
+        held = lease.stat
+        lease.close if Gem.win_platform?
+        return false if identity(previous) != expected || File.symlink?(lock) || identity(lock) != [held.dev, held.ino]
+        File.unlink(lock)
+      end
       return false unless identity(previous) == expected && Dir.empty?(previous)
       Dir.rmdir(previous)
       true
@@ -439,10 +472,12 @@ module Faqieh
           if moved_from || (pending && File.identical?(candidate.directory, pending["target"]))
             @profile.set("move_copy", nil)
           end
-          @profile.set("move_leftover", moved_from) if moved_from
+          if moved_from
+            forget_verified_copy(candidate.directory, candidate.get("uuid"))
+            @profile.update_move_paths("move_leftover") { it | [moved_from] }
+          end
           %w[move_leftover move_partial].each do |key|
-            value = @profile.get(key)
-            @profile.set(key, nil) if value && File.identical?(value, candidate.directory)
+            @profile.update_move_paths(key) { |paths| paths.reject { File.identical?(it, candidate.directory) } }
           end
           @profile.set("library_id", candidate.get("uuid"))
         end
