@@ -375,6 +375,16 @@ test('clip export follows the selected audio through a morph, a direct load and 
   ]));
 });
 
+test('an outgoing player cannot export a clip under the incoming media ID', t => {
+  const {events, location} = setup(t);
+  location.pathname = '/en/media/2';
+  installStudy({send:() => assert.fail('mixed the old player with the destination')});
+  const target = {closest:() => ({dataset:{mediaShow:'1'}})};
+  const detail = {start:6,end:12,duration:90,audioVersion:'A'};
+  events['audio-clip:desktop-save']({target, detail});
+  assert.equal(detail.result, undefined);
+});
+
 test('a saved reader checks the version on the actual bookmark in its study frame', async t => {
   const events = {}, toasts = [];
   const area = {dataset:{private:'bookmarks'}, getAttribute:() => 'bookmarks', replaceChildren(frame) { this.frame = frame; }};

@@ -34,6 +34,7 @@ async function testWindow(nativeClicks, stream) {
       if (nativeClicks) { await testSignIn(); await report('sign-in'); }
       testCollectionMorph();
       await testPrefetchedPlayer();
+      await testDisplayedSelection();
       if (stream) { await testStreaming(); await report('stream'); }
       for (const [font, text] of [
         ['400 16px Gilroy', 'Test'], ['700 16px Gilroy', 'Bold'],
@@ -217,6 +218,57 @@ async function testPrefetchedPlayer() {
     if (!stale.ok || (await stale.json()).accepted !== false) throw Error('Accepted an older display report');
   } finally {
     window.fetch = original;
+  }
+}
+
+// Turbo has changed the address but the previous player can still receive
+// input while Desktop confirms the destination, including on Back.
+async function testDisplayedSelection() {
+  const original = window.fetch, href = location.href, local = document.body.dataset.local;
+  const path = '/en/media/988?panel=transcript#segment-17';
+  const version = 'c'.repeat(64);
+  const player = document.createElement('div');
+  player.dataset.mediaShow = '988';
+  player.dataset.audioVersion = version;
+  const select = audioVersion => player.dispatchEvent(new CustomEvent('media-player:source-changed',
+    {bubbles:true, detail:{audioVersion}}));
+  let outgoing = true, dropped = 0, rendered = false;
+  window.fetch = async (url, options) => {
+    if (url === '/_desktop/displayed') {
+      if (outgoing) {
+        outgoing = false;
+        select('');
+      } else if (JSON.parse(options.body).version === 'none') {
+        dropped++;
+        throw new TypeError('Dropped source selection');
+      }
+    }
+    return original(url, options);
+  };
+  try {
+    delete document.body.dataset.local;
+    document.body.append(player);
+    history.replaceState(history.state, '', path);
+    const newBody = document.createElement('body');
+    newBody.append(player.cloneNode());
+    const detail = {newBody, renderMethod:'replace', render() { rendered = true; }};
+    document.dispatchEvent(new CustomEvent('turbo:before-render', {detail}));
+    await detail.render(document.body, newBody);
+    if (!rendered || outgoing || dropped) throw Error('Outgoing player interrupted replacement');
+    select('');
+    const pending = () => new URL(location.href).searchParams.get('desktop_recording');
+    if (pending() !== 'none') throw Error('Immediate reload could open a different recording');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (dropped !== 2 || pending() !== 'none') throw Error('Lost the unconfirmed recording');
+    select(version);
+    if (pending() !== version) throw Error('New selection kept a stale fallback');
+    for (let i = 0; i < 60 && pending(); ++i) await new Promise(resolve => setTimeout(resolve, 50));
+    if (location.href !== location.origin + path) throw Error('Confirmed selection changed the destination');
+  } finally {
+    window.fetch = original;
+    player.remove();
+    document.body.dataset.local = local;
+    history.replaceState(history.state, '', href);
   }
 }
 

@@ -288,10 +288,17 @@ class WindowTest < DesktopTest
       assert accepted.call("none", 1), "lost acknowledgement"
       version = "a" * 64
       @app.library.run("UPDATE media SET metadata=json_set(metadata,'$.audio_version',?) WHERE id=268454", version)
+      # The browser can reload before a source change reaches the proxy.
+      assert_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=#{version}"), headers).body, 'data-study="268454"'
+      document = generation.call(get("downloads", headers))
       assert accepted.call(version, 3)
       refute accepted.call("none", 2), "late morph after selecting Audio"
       refute accepted.call("none", 3), "conflicting retry"
       assert_equal "200", get("state?reading=268454&displayed=none", headers).code
+      refute_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=none"), headers).body, 'data-study="268454"'
+      refute_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=#{"b" * 64}"), headers).body, 'data-study="268454"'
+      refute_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=#{version}&t=11"), headers).body, 'data-study="268454"'
+      assert_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=none&v=#{version}&t=11"), headers).body, 'data-media-player-start-time-value="11.0"'
       assert_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
 
       # A full visit to a different recording supersedes every request
@@ -299,10 +306,23 @@ class WindowTest < DesktopTest
       @profile.set("offline", "0")
       page.body = '<html lang="en"><head></head><body>Live media</body></html>'
       page["X-Faqieh-Audio-Version"] = "none"
-      current = generation.call(Net::HTTP.get_response(url, headers))
+      public_path = nil
+      @catalog.define_singleton_method(:request) { |uri, *| public_path = uri.request_uri; page }
+      pending = URI("#{url}?panel=transcript&desktop_recording=#{version}&language=ar")
+      current = generation.call(Net::HTTP.get_response(pending, headers))
+      assert_equal "#{url.path}?panel=transcript&language=ar", public_path
       assert_operator current, :>, document
       refute accepted.call(version, 4)
       assert accepted.call("none", 1, current)
+      # The saved reader embeds live study frames in the same window.
+      frame = URI("#{@origin}/en/desktop/study/268454/notes")
+      ["iframe", nil].each do |destination|
+        extra = {"Sec-Fetch-Site" => "same-origin", "Sec-Fetch-Dest" => destination}.compact
+        response = Net::HTTP.get_response(frame, headers.merge(extra))
+        assert_equal "200", response.code
+        refute_includes response.body, "data-desktop-document"
+      end
+      assert accepted.call("none", 2, current), "iframe did not supersede the top-level document"
       @profile.set("offline", "1")
       refute_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
       assert_includes Net::HTTP.get_response(URI("#{url}?v=#{version}"), headers).body, 'data-study="268454"'

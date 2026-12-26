@@ -312,6 +312,11 @@ module Faqieh
         cached.header.each { |name, value| res[name] = value }
         res.status = cached.status
         res.body = cached.body
+      elsif req.request_method == "GET" && MEDIA.match?(req.path) && req.query.key?("desktop_recording")
+        # A reload may find the site back online. Keep the temporary
+        # selection local to the loopback reader.
+        pairs = URI.decode_www_form(req.query_string).reject { |key, _| key == "desktop_recording" }
+        @site.visit(req, res, path: pairs.empty? ? req.path : "#{req.path}?#{URI.encode_www_form(pairs)}")
       else
         @site.visit(req, res)
       end
@@ -359,6 +364,9 @@ module Faqieh
 
     def navigation?(req)
       return false unless req.request_method == "GET" && req["Accept"].to_s.include?("text/html")
+      # The saved reader embeds live Notes and Bookmarks. Some webviews
+      # omit Fetch Metadata, but these routes are always study frames.
+      return false if STUDY.match?(req.path)
       return false if req["Turbo-Frame"] || req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
       # Some webviews omit Fetch Metadata on the loopback origin.
       req["Sec-Fetch-Dest"].to_s != "empty" || req["X-Faqieh-Turbo-Visit"] == "true"
@@ -470,7 +478,9 @@ module Faqieh
         return redirect(res, params.empty? ? path : "#{path}?#{URI.encode_www_form(params)}")
       end
       segment = req.path[MEDIA, 1]
-      recording = @bootstrap.synchronize { @recordings[segment] } if segment
+      # While a display report is pending the URL carries the selection.
+      # Only a real versioned link can authorize a timestamp.
+      recording = req.query["desktop_recording"] || @bootstrap.synchronize { @recordings[segment] } if segment
       @storage.use do
         saved = segment && library.saved(segment.to_i)
         # Explicit links identify their own recording, checked by View. Only

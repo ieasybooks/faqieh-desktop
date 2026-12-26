@@ -26,7 +26,9 @@ export function install({send, text, toast, warn, state}) {
 
   document.addEventListener('audio-clip:desktop-save', event => {
     const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
-    if (!id) return;
+    // Turbo changes the address before replacing the outgoing player.
+    const owner = event.target?.closest('[data-media-show]')?.dataset.mediaShow;
+    if (!id || (owner && owner !== id)) return;
     const {start, end, duration, audioVersion} = event.detail;
     const player = livePlayback();
     // Video may still preview an earlier recording after a refresh has

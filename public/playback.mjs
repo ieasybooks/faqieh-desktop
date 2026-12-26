@@ -468,7 +468,7 @@ export function installPlayback({ask,send,text}) {
   }
   function currentPlayer() {
     const player = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
-    const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
+    const id = player?.closest?.('[data-media-show]')?.dataset?.mediaShow ?? location.pathname.match(/\/media\/(\d+)/)?.[1];
     const source = player?.querySelector('source');
     const url = selectedSource(player);
     if (listening) {

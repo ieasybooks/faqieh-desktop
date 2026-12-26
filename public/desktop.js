@@ -373,7 +373,7 @@
         const id = link.pathname.match(/\/media\/(\d+)/)?.[1];
         if (id) ids.push(id);
       }
-      const reading = location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
+      const reading = $('[data-media-show]')?.dataset.mediaShow || location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
       if (reading) ids.unshift(reading);
       const pending = [...new Set(ids)];
       const next = await readState('reading=' + reading + '&ids=' + pending.splice(0, 200).join(','), signal);
@@ -693,22 +693,46 @@
   // request. Opening a download must leave the last live recording intact.
   let display = {document:Number(document.documentElement.dataset.desktopDocument), sequence:0};
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
-  async function displayed(player, replacement = false) {
+  let outgoingBody;
+
+  // Reload can beat the loopback POST. Keep an unconfirmed selection
+  // separate from an intentional v= link and its timestamp. A full live
+  // navigation has already recorded the new version at the proxy.
+  function pendingRecording(id, version) {
+    const url = new URL(location.href);
+    if (!url.pathname.endsWith('/media/' + id)) return;
+    const params = url.searchParams;
+    if (version && !params.has('v') && !params.has('t')) params.set('desktop_recording', version);
+    else if (params.has('desktop_recording')) params.delete('desktop_recording');
+    else return;
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  }
+  const initialPlayer = displayedPlayer(document.body);
+  if (initialPlayer) pendingRecording(initialPlayer.dataset.mediaShow);
+
+  async function displayed(player, replacement = false, selected) {
     const {mediaShow:id, audioVersion} = player.dataset;
     const report = {id, version:audioVersion || 'none', document:display.document, sequence:++display.sequence};
     const current = () => report.document === display.document && report.sequence === display.sequence;
     // A replacement has no controller yet. Its initial version comes from
     // the incoming page, even if the playback module is still loading.
-    if (!replacement) {
+    if (selected !== undefined) {
+      report.version = selected || 'none';
+    } else if (!replacement) {
       const {activeRecording, livePlayback} = await playbackModule;
       const version = activeRecording(livePlayback(player), $('audio', player)) ?? audioVersion;
       report.version = version || 'none';
     }
+    if (!current()) return false;
+    pendingRecording(id, report.version);
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!current()) return false;
       try {
         const result = await send('displayed', report, {}, AbortSignal.timeout(2000));
-        if (result.accepted) return current();
+        if (result.accepted && current()) {
+          pendingRecording(id);
+          return true;
+        }
         break;
       } catch {
         // A lost acknowledgement can be retried with the same sequence.
@@ -717,29 +741,29 @@
     if (!current()) return false;
     // Don't install a replacement with the previous player's offline
     // fallback. A document navigation records its version at the proxy.
-    const url = new URL(location.href);
     if (replacement) {
       replacingPage = true;
       cancelPoll();
-      if (!url.pathname.endsWith('/media/' + id)) {
-        url.pathname = '/' + document.documentElement.lang + '/media/' + id;
-        url.search = '';
+      if (location.pathname.endsWith('/media/' + id)) {
+        // Replacing only a hash would stay in this document. Reload the
+        // destination entry so the transcript fragment also survives.
+        location.reload();
+      } else {
+        const url = new URL('/' + document.documentElement.lang + '/media/' + id, location.origin);
+        url.searchParams.set('desktop_recording', report.version);
+        location.replace(url);
       }
-      if (!url.searchParams.has('v')) url.searchParams.set('v', report.version);
-      url.hash = '';
-      location.replace(url);
       requestAnimationFrame(() => { replacingPage = false; });
-    } else if (player.isConnected && url.pathname.endsWith('/media/' + id)) {
-      if (url.searchParams.get('v') !== report.version) url.searchParams.delete('t');
-      url.searchParams.set('v', report.version);
-      history.replaceState(history.state, '', url);
     }
     return false;
   }
   // After a morph the listener can explicitly switch to the new recording.
   document.addEventListener('media-player:source-changed', event => {
+    if (document.body === outgoingBody || replacingPage) return;
     const player = displayedPlayer(document.body);
-    if (player && event.target === player) displayed(player).catch(warn);
+    if (player && event.target === player && location.pathname.endsWith('/media/' + player.dataset.mediaShow)) {
+      displayed(player, false, event.detail?.audioVersion).catch(warn);
+    }
   });
   document.addEventListener('turbo:before-render', event => {
     const {newBody, render} = event.detail;
@@ -747,8 +771,15 @@
     if (!player) return;
     event.detail.render = async function(...args) {
       if (event.detail.renderMethod !== 'morph') {
-        if (await displayed(player, true)) return render.apply(this, args);
-        return;
+        // Turbo has already changed the URL. An event from the outgoing
+        // player must not supersede the incoming player, even on Back.
+        outgoingBody = document.body;
+        try {
+          if (await displayed(player, true)) return await render.apply(this, args);
+          return;
+        } finally {
+          outgoingBody = null;
+        }
       }
       await render.apply(this, args);
       const retained = displayedPlayer(document.body);
