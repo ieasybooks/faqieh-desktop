@@ -435,6 +435,74 @@ class StorageTest < DesktopTest
     assert @storage.library.saved(268454)
   end
 
+  def interrupted_move
+    save(media(1))
+    mount
+    from = File.realpath(@profile.library_path)
+    drive = File.join(File.realpath(@dir), "drive")
+    target = File.join(drive, "Faqieh Library")
+    FileUtils.mkdir_p(target)
+    @storage.send(:copy_files, from, target)
+    @profile.set("move_copy", JSON.generate(from:, target:, staging: "#{target}.123.part",
+      id: @profile.get("library_id"), identity: @storage.send(:identity, target)))
+    @storage.stop
+    drive
+  end
+
+  def test_failed_copy_to_another_destination_keeps_the_previous_move_resumable
+    drive = interrupted_move
+    pending = @profile.get("move_copy")
+    @profile.set("move_partial", "earlier notice")
+    mount
+    @storage.define_singleton_method(:copy_files) { |*| raise Errno::ENOSPC }
+    assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+    assert_equal pending, @profile.get("move_copy")
+    assert_equal "earlier notice", @profile.get("move_partial")
+    assert_nil @profile.get("move_retired")
+    @storage.move(drive)
+    assert_equal File.join(drive, "Faqieh Library"), @profile.library_path
+    assert @storage.library.saved(1)
+  end
+
+  def test_reconnecting_a_retired_copy_at_the_current_drive_path_cannot_activate_it
+    drive = interrupted_move
+    File.rename(drive, "#{drive}.first")
+    Dir.mkdir(drive)
+    mount
+    @storage.move(drive)
+    @library = @storage.library
+    save(media(2))
+    @storage.stop
+    File.rename(drive, "#{drive}.second")
+    File.rename("#{drive}.first", drive)
+    mount
+    assert_equal "move_incomplete", @storage.issue
+    refute @storage.library.mounted?
+    File.rename(drive, "#{drive}.first")
+    File.rename("#{drive}.second", drive)
+    @storage.poll
+    assert_nil @storage.issue
+    assert @storage.library.saved(1)
+    assert @storage.library.saved(2)
+  end
+
+  def test_interruption_either_side_of_mkdir_only_leaves_a_notice_for_a_real_orphan
+    parent = File.realpath(@dir)
+    staging = File.join(parent, "Faqieh Library.123.part")
+    intent = JSON.generate([staging, File.stat(parent).then { [it.dev, it.ino] }])
+    @profile.set("move_mkdir", intent)
+    mount
+    assert_nil @profile.get("move_mkdir")
+    assert_nil @profile.get("move_partial")
+    @storage.stop
+    @profile.set("move_mkdir", intent)
+    Dir.mkdir(staging)
+    mount
+    assert_nil @profile.get("move_mkdir")
+    assert_equal staging, @profile.get("move_partial")
+    assert Dir.exist?(staging)
+  end
+
   def test_a_long_move_allows_reads_and_recovers_after_a_failed_copy
     save
     mount

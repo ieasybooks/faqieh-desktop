@@ -12,6 +12,7 @@ module Faqieh
       @profile, @catalog, @active = profile, catalog, active
       @lock = Monitor.new
       @generation = 0
+      recover_mkdir
       connect
     end
 
@@ -35,7 +36,7 @@ module Faqieh
         file = File.join(path, "library.sqlite3")
         if !issue && File.file?(file) && @identity == identity(file) && File.zero?(file)
           damaged
-        elsif %w[missing library_busy journal_path journal_readonly].include?(issue)
+        elsif %w[missing move_incomplete library_busy journal_path journal_readonly].include?(issue)
           connect if File.file?(file)
         elsif !issue && (!File.file?(file) || writable?(path) == library.read_only? || @identity != identity(file))
           connect
@@ -63,14 +64,7 @@ module Faqieh
           verify_existing(pending["from"], path)
         end
         retired << [pending["identity"], pending["id"]] if pending && !File.identical?(path, pending["target"])
-        candidate = load_existing(path) do |uuid|
-          # A rename preserves the inode, a remount can preserve only the
-          # path. Neither should disqualify an unrelated library.
-          folder_id = identity(path)
-          if retired.any? { |folder, id, location| (!id || uuid == id) && (folder == folder_id || (id && location == path)) }
-            raise Blocked, "move_incomplete"
-          end
-        end
+        candidate = load_existing(path) { |uuid| check_retired(path, uuid, retired) }
         replace(candidate)
       ensure
         candidate&.close unless library.equal?(candidate)
@@ -131,18 +125,19 @@ module Faqieh
           raise Blocked, "destination_exists" if File.exist?(target)
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
           intent = {from:, target:, staging:, id:}
-          # A crash just after mkdir can leave an empty folder. Record only
-          # that path until the new destination exists and can be identified.
-          @profile.update_move_paths("move_partial") { [staging] | it }
+          # Keep the provisional path separate from actual cleanup notices.
+          @profile.set("move_mkdir", JSON.generate([staging, identity(File.dirname(staging))]))
           begin
             Dir.mkdir(staging, 0o700)
           rescue SystemCallError
-            @profile.update_move_paths("move_partial") { it - [staging] }
+            @profile.set("move_mkdir", nil)
             raise
           end
           staged = identity(staging)
+          previous_state = nil
           @profile.transaction do
-            @profile.update_move_paths("move_partial") { it - [staging] }
+            @profile.set("move_mkdir", nil)
+            previous_state = %w[move_copy move_partial move_retired].to_h { |key| [key, @profile.get(key)] }
             retire_copy(pending) if pending
             @profile.set("move_copy", JSON.generate(intent.merge(identity: staged)))
           end
@@ -179,8 +174,13 @@ module Faqieh
         begin
           candidate&.close unless candidate.equal?(library)
           if staged && library.equal?(source) && discard_copy(staging, staged)
-            @profile.update_move_paths("move_partial") { it - [intent[:staging]] }
-            @profile.set("move_copy", nil) if pending_move&.dig("staging") == intent[:staging]
+            # Only undo retirement if this attempt's copy is safely gone.
+            # A disconnected or substituted folder still needs its guard.
+            @profile.transaction do
+              if pending_move&.dig("staging") == intent[:staging]
+                previous_state.each { |key, value| @profile.set(key, value) }
+              end
+            end
           end
         ensure
           use do
@@ -242,6 +242,37 @@ module Faqieh
     private
 
     def pending_move = JSON.parse(@profile.get("move_copy") || "null")
+
+    def recover_mkdir
+      intent = @profile.get("move_mkdir") or return
+      path, parent = JSON.parse(intent)
+      @profile.transaction do
+        @profile.update_move_paths("move_partial") { it | [path] } unless staging_absent?(path, parent)
+        @profile.set("move_mkdir", nil)
+      end
+    end
+
+    def staging_absent?(path, parent)
+      # Only a confirmed absence on the original drive rules out an orphan.
+      return false unless identity(File.dirname(path)) == parent
+      begin
+        File.lstat(path)
+        false
+      rescue Errno::ENOENT
+        true
+      end
+    rescue SystemCallError
+      false
+    end
+
+    def check_retired(path, uuid, retired = retired_copies)
+      # Manual opens and automatic reconnects must reject the same copy.
+      # A rename preserves the inode, a remount can preserve only the path.
+      folder_id = identity(path)
+      if retired.any? { |folder, id, location| (!id || uuid == id) && (folder == folder_id || location == path) }
+        raise Blocked, "move_incomplete"
+      end
+    end
 
     def retired_copies
       copies = JSON.parse(@profile.get("move_retired") || "[]")
@@ -339,7 +370,7 @@ module Faqieh
       elsif !File.file?(file)
         replace(Library.new(nil), File.file?(File.join(path, Recovery::FILE)) ? "damaged" : "missing")
       else
-        replace(load_existing(path, id))
+        replace(load_existing(path, id) { |uuid| check_retired(path, uuid) })
       end
     rescue Blocked => error
       replace(Library.new(nil), error.message)
