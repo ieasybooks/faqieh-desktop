@@ -266,6 +266,28 @@ class WindowTest < DesktopTest
     end
   end
 
+  def test_sign_in_redirect_preserves_the_passage_on_the_loopback_origin
+    @app.instance_variable_get(:@checks).synchronize do
+      @profile.set("offline", "0")
+      @app.instance_variable_set(:@home, :ready)
+      @app.instance_variable_set(:@online, true)
+      redirect = Net::HTTPSeeOther.new("1.1", "303", "See Other")
+      def redirect.body = ""
+      @catalog.define_singleton_method(:request) { |*| redirect }
+      form = URI("#{@origin}/en/users/sign_in")
+      headers = {"Cookie" => @cookie, "Origin" => @origin, "Content-Type" => "application/x-www-form-urlencoded"}
+      path = "/en/media/268454?panel=notes&list=5&language=en&t=23.5&v=A"
+      [path, "#{path}#segment-17", "https://faqieh.test#{path}#segment-17"].each do |destination|
+        redirect["Location"] = destination
+        response = Net::HTTP.post(form, "", headers)
+        assert_equal "303", response.code
+        assert_equal @origin + destination.delete_prefix("https://faqieh.test"), URI.join(@origin, response.fetch("Location")).to_s
+      end
+    ensure
+      @profile.set("offline", "1")
+    end
+  end
+
   def test_offline_reload_respects_the_last_live_recording_even_on_a_bare_url
     url = URI("#{@origin}/en/media/268454")
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}

@@ -79,7 +79,9 @@ module Faqieh
       if upstream["Location"]
         location = uri + upstream["Location"]
         raise Catalog::Failure unless location.origin == uri.origin
-        response["Location"] = location.request_uri
+        # The browser needs the passage after sign-in, even though fragments
+        # are never part of an HTTP request target.
+        response["Location"] = location.request_uri + (location.fragment ? "##{location.fragment}" : "")
       end
       response.body = upstream.body || ""
     end
