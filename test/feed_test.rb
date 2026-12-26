@@ -55,6 +55,27 @@ class FeedTest < DesktopTest
     assert_equal 2, @requests.count(["media", 1])
   end
 
+  def test_a_truncated_picture_is_not_cached_and_retries_without_a_revision_change
+    image = @record["image"] = "https://files.faqieh.com/cover.webp"
+    catalog = Faqieh::Catalog.new("https://faqieh.test", offline: -> { false })
+    bodies = ["abc", "abcdef"]
+    catalog.define_singleton_method(:request) do |*, &receive|
+      response = Net::HTTPOK.new("1.1", "200", "OK")
+      response["Content-Type"] = "image/webp"
+      response["Content-Length"] = "6"
+      response.define_singleton_method(:read_body) { |&read| read.call(bodies.shift) }
+      receive.call(response)
+    end
+    define_singleton_method(:picture) { |source| catalog.picture(source) }
+
+    @feed.tick(86_401)
+    refute @library.picture("media", 1, image)
+    @feed.request
+    @feed.tick(86_402)
+    assert_equal Digest::SHA256.hexdigest("abcdef"), @library.picture("media", 1, image)
+    assert_empty bodies
+  end
+
   def test_a_download_waiting_for_a_portrait_retries_after_restart_even_without_a_revision
     save(media(3).merge("channels" => [{"id" => 8, "name" => "Channel", "image_pending" => true}]))
     @library.close

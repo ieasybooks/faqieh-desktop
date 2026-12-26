@@ -125,11 +125,13 @@ module Faqieh
       body = +"".b
       request(uri, Net::HTTP::Get.new(uri)) do |response|
         raise Failure unless response.code == "200" && %w[image/jpeg image/png image/webp].include?(response.content_type)
+        length = response.content_length
         Catalog.read_body(response) do |chunk|
           body << chunk
           raise Failure if body.bytesize > 4_194_304
         end
-        raise Failure if body.empty?
+        # Net::HTTP can finish a fixed-length body early without raising.
+        raise Failure if body.empty? || (length && body.bytesize != length)
         return [body, response.content_type]
       end
     end
