@@ -24,14 +24,19 @@ module Shell
         WinSetup.CloseHandle(process)
       end
 
-      def self.install(silent)
-        mutex = WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehSetup"))
+      def self.lock_operation(name, silent)
+        mutex = WinSetup.CreateMutexW(nil, 0, wide(name))
         exit 1 if mutex == nil
         result = WinSetup.WaitForSingleObject(mutex, 0)
         if result != 0 && result != 128
-          Desktop.alert("Faqieh", "Setup is already running.") unless silent
+          WinSetup.CloseHandle(mutex)
+          Desktop.alert("Faqieh", "Setup or an update is already running.") unless silent
           exit 1
         end
+      end
+
+      def self.install(silent)
+        Setup.lock_operation("Local\\FaqiehSetup", silent)
     SPINEL
     # Use the same known Desktop folder as the rollback helper, including
     # installations where OneDrive redirects it outside the user profile.
@@ -45,16 +50,18 @@ module Shell
          "#{desktop}\\#{name}.lnk"]
       end
     SPINEL
-    # Each window holds a handle until process exit. Check after confirmation
+    # Each installed window holds a handle until process exit. Check after confirmation
     # and before Werb removes shortcuts, registration or any installed files.
     main = File.join(source, "shell.rb")
     entry = File.read(main)
     raise "Check the Werb Windows launch" unless entry.sub!(/^    Setup\.install\(target == "--silent"\)\n    exit 0\n  end$/) { |setup| setup + <<~'SPINEL'.rstrip }
 
-      WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehWindow"))
+      WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehWindow")) if target.nil? && File.exist?(bundled)
     SPINEL
     File.write(main, entry)
     raise "Check the Werb uninstall entry" unless code.sub!(/^    shortcuts_for\(name\).*WinSetup\.DeleteFileW.*$/) { |remove| <<~'SPINEL' + remove }
+        Setup.lock_operation("Local\\FaqiehUpdate", silent)
+        Setup.lock_operation("Local\\FaqiehSetup", silent)
         window = WinSetup.OpenMutexW(0x0010_0000, 0, wide("Local\\FaqiehWindow"))
         if window != nil
           WinSetup.CloseHandle(window)

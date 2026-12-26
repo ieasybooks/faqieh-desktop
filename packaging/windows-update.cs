@@ -109,6 +109,19 @@ class FaqiehUpdate
     static int Main(string[] args)
     {
         if (args.Length != 6) return 1;
+        // Setup takes its own mutex in the child process. Protect the whole
+        // update, including shutdown and rollback, from a concurrent uninstall.
+        using (var update = new Mutex(false, @"Local\FaqiehUpdate")) {
+            try {
+                if (!update.WaitOne(0)) return 4;
+            } catch (AbandonedMutexException) { /* The previous owner exited. */ }
+            try { return Apply(args); }
+            finally { update.ReleaseMutex(); }
+        }
+    }
+
+    static int Apply(string[] args)
+    {
         string root = Path.GetFullPath(args[0]).TrimEnd(Path.DirectorySeparatorChar);
         string target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Faqieh");
         if (!String.Equals(root, target, StringComparison.OrdinalIgnoreCase)) return 2;

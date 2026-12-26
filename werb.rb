@@ -1,7 +1,12 @@
+require "json"
+
 Werb.configure do |app|
   app.name = "Faqieh"
   app.identifier = "com.faqieh.desktop.online"
-  app.version = ENV.fetch("FAQIEH_VERSION", "0.0.1")
+  app.version = ENV.fetch("FAQIEH_VERSION") do
+    version = JSON.parse(File.read(File.join(__dir__, ".release-please-manifest.json"))).fetch(".")
+    version == "0.0.0" ? JSON.parse(File.read(File.join(__dir__, "release-please-config.json"))).fetch("initial-version") : version
+  end
 
   ignore = %w[
     /packaging /bin /README.md /CHANGELOG.md /.gitignore /test /docs

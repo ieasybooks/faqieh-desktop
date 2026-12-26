@@ -42,7 +42,7 @@ ruby packaging/build.rb
 
 macOS and Windows builds compile a local-only FFmpeg executable with LAME for MP3 clips. The build script pins and checks both source archives, includes their licenses and prepares the corresponding source archive for distribution. Debian and Ubuntu use system FFmpeg, GStreamer and Zenity. Use `bash packaging/codecs.sh` to rebuild the helper.
 
-Local builds use the version in `werb.rb`. Set `FAQIEH_VERSION` to override it. macOS apps use an ad hoc signature and lack notarization. Windows installers are unsigned.
+Local builds use the Release Please manifest, or the configured initial version before the first release. Set `FAQIEH_VERSION` to override it. macOS apps use an ad hoc signature and lack notarization. Windows installers are unsigned.
 
 ## Release
 

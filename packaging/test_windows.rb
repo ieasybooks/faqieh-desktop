@@ -160,6 +160,20 @@ uninstall = wait_for_exit + <<~'POWERSHELL'
     if (!(Test-Path -LiteralPath $path)) { throw "Missing before uninstall: $path" }
   }
   $exe = Join-Path $root 'Faqieh.exe'
+  foreach ($operation in @('Local\FaqiehSetup','Local\FaqiehUpdate')) {
+    $guard = [Threading.Mutex]::new($false, $operation)
+    if (!$guard.WaitOne(0)) { throw "Unexpected active operation: $operation" }
+    try {
+      $attempt = Start-Process -Wait -PassThru -FilePath $exe -ArgumentList '--uninstall','--silent'
+      if ($attempt.ExitCode -ne 1) { throw "Uninstall did not refuse $operation" }
+      foreach ($path in $paths) {
+        if (!(Test-Path -LiteralPath $path)) { throw "Removed during ${operation}: $path" }
+      }
+    } finally {
+      $guard.ReleaseMutex()
+      $guard.Dispose()
+    }
+  }
   $window = Start-Process -FilePath $exe -PassThru
   $deadline = [DateTime]::UtcNow.AddSeconds(15)
   $mutex = $null
