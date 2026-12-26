@@ -210,6 +210,44 @@ for (const action of ['resume', 'passage', 'audio', 'audio then video', 'widget 
   });
 }
 
+for (const pinned of ['', 'A']) {
+  test('retained Video keeps ' + (pinned || 'no recording') + ' after a morph adds B to the inactive audio', t => {
+    const {events, location, toasts, audio} = setup(t);
+    const playback = {activeSource:'video', options:{audioVersion:pinned}, getCurrentTime:() => 25};
+    const root = {dataset:{audioVersion:'B'}};
+    const select = document.querySelector;
+    document.querySelector = selector => selector === '[data-media-show]' ? root : select(selector);
+    document.Stimulus = {getControllerForElementAndIdentifier:() => ({playback})};
+    audio.currentSrc = audio.querySelector('source').src = 'http://localhost/_desktop/audio/1?v=B';
+    const click = () => events.click({target:{closest:()=>true},stopImmediatePropagation(){},preventDefault(){}});
+    const blocked = [];
+    const bookmark = audioVersion => events['transcript:seek']({
+      detail:{time:72, audioVersion}, stopImmediatePropagation:() => blocked.push(audioVersion)
+    });
+
+    click();
+    assert.deepEqual(Object.fromEntries(location.next.searchParams), {t:'25',v:pinned || 'none',source:'video'});
+    bookmark(pinned);
+    bookmark('B');
+    assert.deepEqual(blocked, ['B']);
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0], /another recording/);
+
+    // Without a usable Video clock, do not borrow the inactive audio's 42s.
+    playback.getCurrentTime = () => NaN;
+    click();
+    assert.deepEqual(Object.fromEntries(location.next.searchParams), {v:pinned || 'none',source:'video'});
+
+    playback.activeSource = 'audio';
+    click();
+    assert.deepEqual(Object.fromEntries(location.next.searchParams), {t:'42',v:'B',source:'video'});
+    bookmark('B');
+    bookmark(pinned);
+    assert.deepEqual(blocked, ['B',pinned]);
+    assert.equal(toasts.length, 2);
+  });
+}
+
 test('a video-only reload distinguishes the live video from a legacy audio link', t => {
   const {events, location, audio} = setup(t);
   audio.querySelector = () => null;

@@ -67,9 +67,37 @@ export function recordingVersion(audio) {
   return url ? new URL(url, globalThis.location?.href).searchParams.get('v') : null;
 }
 
+export function livePlayback(root = document.querySelector('[data-media-show]')) {
+  return root && window.Stimulus?.getControllerForElementAndIdentifier(root, 'media-player')?.playback;
+}
+
+// A retained Video player owns its original timeline. An empty version is a
+// video-only recording, even if a refresh has since supplied an audio track.
+export function activeRecording(player, audio) {
+  if (player?.activeSource === 'video' && player.options?.audioVersion !== undefined) {
+    return player.options.audioVersion;
+  }
+  return recordingVersion(audio);
+}
+
+function audioPosition(audio, href) {
+  const attached = listeners.get(audio);
+  const source = selectedSource(audio);
+  const version = source ? new URL(source, href).searchParams.get('v') : attached?.version ?? 'none';
+  // A new resource can start loading before the next status poll. Its
+  // first frame must not inherit the previous listener's buffered position.
+  const listener = attached?.version === version ? attached : null;
+  if (source && !version) return {version:'legacy'};
+  const liveClock = !listener?.replacing && !listener?.stop && !listener?.expired && usableClock(audio);
+  const position = liveClock ? audio.currentTime : audio?.faqiehPendingSeek ?? listener?.position;
+  const rewound = position === 0 && (listener?.sought || audio?.faqiehPendingSeek === 0);
+  const usable = (position > 0 || rewound) && Number.isFinite(position) && !(position >= audio?.duration);
+  return {time:usable ? position : undefined, version};
+}
+
 // Both Video buttons and the guest study link need the same position. During
 // a reload WebKit may report zero or the full duration instead of that time.
-export function playbackURL(audio, href, videoTime) {
+export function playbackURL(audio, href, video) {
   const url = new URL(href);
   if (url.pathname.startsWith('/_desktop/')) {
     for (const key of [...url.searchParams.keys()]) {
@@ -82,26 +110,12 @@ export function playbackURL(audio, href, videoTime) {
   const list = globalThis.document?.querySelector('#playlist-items')?.dataset.playlistRequestedId;
   if (language) url.searchParams.set('language', language);
   if (list) url.searchParams.set('list', list);
-  const attached = listeners.get(audio);
-  const source = selectedSource(audio);
-  const version = source ? new URL(source, href).searchParams.get('v') : attached?.version ?? 'none';
-  // A new resource can start loading before the next status poll. Its
-  // first frame must not inherit the previous listener's buffered position.
-  const listener = attached?.version === version ? attached : null;
-  if (source && !version) {
-    // A legacy download cannot supply a time to the live video or to
-    // a newly attached recording.
+  const {time, version} = video ?? audioPosition(audio, href);
+  if (version === 'legacy') {
+    // A legacy download cannot supply a time to another recording.
     url.searchParams.delete('t');
-    url.searchParams.set('v', 'legacy');
-    return url;
-  }
-  const liveClock = !listener?.replacing && !listener?.stop && !listener?.expired && usableClock(audio);
-  const position = liveClock ? audio.currentTime : audio?.faqiehPendingSeek ?? listener?.position;
-  const rewound = position === 0 && (listener?.sought || audio?.faqiehPendingSeek === 0);
-  if (Number.isFinite(videoTime) && videoTime >= 0) {
-    url.searchParams.set('t', videoTime);
-  } else if ((position > 0 || rewound) && Number.isFinite(position) && !(position >= audio?.duration)) {
-    url.searchParams.set('t', position);
+  } else if (Number.isFinite(time) && time >= 0) {
+    url.searchParams.set('t', time);
   } else if (url.searchParams.has('v') && url.searchParams.get('v') !== version) {
     // A stale deep link was rejected by the reader. Never relabel its time.
     return url;

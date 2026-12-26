@@ -1,4 +1,4 @@
-import {playAt, playbackURL, recordingVersion} from './playback.mjs';
+import {activeRecording, livePlayback, playAt, playbackURL, recordingVersion} from './playback.mjs';
 
 const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
 const accountAreas = ['.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]'];
@@ -17,11 +17,6 @@ function discard(doc) {
     form.dataset.discardDraft = '';
   }
   return dirty;
-}
-
-function livePlayback() {
-  const root = select('[data-media-show]');
-  return root && window.Stimulus?.getControllerForElementAndIdentifier(root, 'media-player')?.playback;
 }
 
 function videoTime(player) {
@@ -137,7 +132,7 @@ export function installPrivacy({text, toast, refresh}) {
   window.addEventListener('transcript:seek', event => {
     const {audioVersion} = event.detail;
     if (audioVersion === undefined) return; // A passage in the reader's own transcript.
-    const current = recordingVersion(select('[data-media-player-target="audioElement"]'));
+    const current = activeRecording(livePlayback(), select('[data-media-player-target="audioElement"]'));
     if (audioVersion !== (current || '')) {
       event.stopImmediatePropagation();
       wrongRecording();
@@ -331,7 +326,11 @@ export function installPrivacy({text, toast, refresh}) {
       event.stopImmediatePropagation();
       event.preventDefault();
       const audio = select('[data-media-player-target="audioElement"]');
-      const url = playbackURL(audio, location.href, videoTime(livePlayback()));
+      const player = livePlayback();
+      const video = player?.activeSource === 'video' ? {
+        time:videoTime(player), version:activeRecording(player, audio) || 'none'
+      } : null;
+      const url = playbackURL(audio, location.href, video);
       url.searchParams.set('source', 'video');
       // A fragment can keep us in the document that still blocks frames.
       url.hash = '';

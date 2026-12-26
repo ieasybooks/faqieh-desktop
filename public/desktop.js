@@ -680,12 +680,16 @@
   // A prefetched visit or Back can install a player without a new document
   // request. Opening a download must leave the last live recording intact.
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
-  function displayed(player) {
-    const audio = $('audio', player);
-    const current = audio?.src || audio?.currentSrc;
-    const version = current ? new URL(current).searchParams.get('v') : player.dataset.audioVersion;
+  async function displayed(player) {
+    const {activeRecording, livePlayback} = await playbackModule;
+    const version = activeRecording(livePlayback(player), $('audio', player)) ?? player.dataset.audioVersion;
     return send('displayed', {id:player.dataset.mediaShow, version:version || 'none'}).catch(warn);
   }
+  // After a morph the listener can explicitly switch to the new recording.
+  document.addEventListener('media-player:source-changed', event => {
+    const player = displayedPlayer(document.body);
+    if (player && event.target === player) displayed(player);
+  });
   document.addEventListener('turbo:before-render', event => {
     const {newBody, render} = event.detail;
     const player = displayedPlayer(newBody);
