@@ -135,7 +135,9 @@ module Faqieh
           return false if chunk == :wait_readable
           @pipeline ||= StringIO.new(+"".b)
           if @pipeline.is_a?(StringIO) && @pipeline.size + chunk.bytesize > MEMORY
-            buffer, @pipeline = @pipeline, Tempfile.create(anonymous: true, binmode: true)
+            # Windows already adds File::BINARY when creating an anonymous
+            # file. Set binary mode on the returned handle to avoid passing it twice.
+            buffer, @pipeline = @pipeline, Tempfile.create(anonymous: true).binmode
             @pipeline.write(buffer.read)
             @pipeline.rewind
           end

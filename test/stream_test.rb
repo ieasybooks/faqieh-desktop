@@ -156,7 +156,8 @@ class StreamTest < Minitest::Test
     server = TCPServer.new("127.0.0.1", 0)
     stream = Faqieh::Stream.new(nil)
     [6, 150_000].product([-11, -3, 0]).each do |size, offset|
-      body = "abcdef" * (size / 6)
+      # CRLF and Ctrl-Z must survive the Windows spill file byte for byte.
+      body = "a\r\n\x1a\x00\xff".b * (size / 6)
       request = "POST /next HTTP/1.1\r\nHost: localhost\r\n" \
                 "#{"X-Padding: #{"a" * 3000}\r\n" * 3}Content-Length: #{size}\r\n\r\n#{body}"
       reader = TCPSocket.new("127.0.0.1", server.local_address.ip_port)
