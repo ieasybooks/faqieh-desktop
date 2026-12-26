@@ -149,7 +149,9 @@ export function installAccount({send, text, toast, warn, showDialog}) {
         link.hidden = !show;
         if (show && link.hasAttribute('data-signin')) {
           link.removeAttribute('data-sign-in-return');
-          const destination = localSearch() ? resume : location.pathname + location.search;
+          const url = new URL(location.href);
+          if (url.searchParams.has('desktop_recording')) url.searchParams.delete('desktop_recording');
+          const destination = localSearch() ? resume : url.pathname + url.search + url.hash;
           link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(destination);
         }
       }

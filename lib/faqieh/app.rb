@@ -312,11 +312,6 @@ module Faqieh
         cached.header.each { |name, value| res[name] = value }
         res.status = cached.status
         res.body = cached.body
-      elsif req.request_method == "GET" && MEDIA.match?(req.path) && req.query.key?("desktop_recording")
-        # A reload may find the site back online. Keep the temporary
-        # selection local to the loopback reader.
-        pairs = URI.decode_www_form(req.query_string).reject { |key, _| key == "desktop_recording" }
-        @site.visit(req, res, path: pairs.empty? ? req.path : "#{req.path}?#{URI.encode_www_form(pairs)}")
       else
         @site.visit(req, res)
       end

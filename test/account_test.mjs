@@ -17,6 +17,24 @@ test('hovering an account form does not prefetch it during a submission', t => {
   }
 });
 
+test('saved media sign-in keeps the public passage and strips the pending recording', t => {
+  const location = new URL('http://localhost/en/media/3?panel=transcript&desktop_recording=B&language=ar&t=32&v=A#segment-17');
+  const link = {hasAttribute: key => key === 'data-signin', removeAttribute() {}};
+  const document = Object.assign(new EventTarget(), {
+    body:{hasAttribute: () => true},
+    querySelector: () => null,
+    querySelectorAll: selector => selector === '[data-signin]' ? [link] : []
+  });
+  Object.assign(globalThis, {document, location, window:{}});
+  t.after(() => {
+    for (const key of ['document','location','window']) delete globalThis[key];
+  });
+  installAccount({})({online:true, signedIn:false, lang:'en'});
+  assert.equal(new URL(link.href, location).searchParams.get('return_to'),
+    '/en/media/3?panel=transcript&language=ar&t=32&v=A#segment-17');
+  assert.equal(location.searchParams.get('desktop_recording'), 'B');
+});
+
 test('sign-out waits for live progress and proceeds even if the save fails', async t => {
   const document = new EventTarget();
   const location = new URL('http://localhost/en/media/1');

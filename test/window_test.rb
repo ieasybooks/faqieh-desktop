@@ -235,6 +235,37 @@ class WindowTest < DesktopTest
     end
   end
 
+  def test_sign_in_never_forwards_a_pending_recording_inside_a_return_address
+    @app.instance_variable_get(:@checks).synchronize do
+      @profile.set("offline", "0")
+      @app.instance_variable_set(:@home, :ready)
+      @app.instance_variable_set(:@online, true)
+      forwarded = nil
+      @catalog.define_singleton_method(:request) do |uri, *|
+        forwarded = uri
+        Net::HTTPNoContent.new("1.1", "204", "No Content").tap { it.instance_variable_set(:@read, true) }
+      end
+      %w[sign_in sign_up].each do |form|
+        url = URI("#{@origin}/en/users/#{form}")
+        path = "/ar/media/268454?panel=transcript&language=ar&desktop_recording=B&t=32&v=A#segment-17"
+        url.query = URI.encode_www_form(return_to: path, locale: "en")
+        assert_equal "204", Net::HTTP.get_response(url, "Cookie" => @cookie).code
+        assert_equal url.path, forwarded.path
+        assert_equal({"return_to" => path.sub("&desktop_recording=B", ""), "locale" => "en"},
+          URI.decode_www_form(forwarded.query).to_h)
+      end
+      url = URI("#{@origin}/ar/users/sign_in")
+      media = "/ar/media/268454?q=درس&desktop%5Frecording=B&list=5#segment-1"
+      url.query = URI.encode_www_form(return_to: "/ar/users/sign_up?#{URI.encode_www_form(return_to: media)}")
+      assert_equal "204", Net::HTTP.get_response(url, "Cookie" => @cookie).code
+      nested = URI.decode_www_form(forwarded.query).to_h.fetch("return_to")
+      assert_equal "/ar/media/268454?q=درس&list=5#segment-1",
+        URI.decode_www_form(URI(nested).query).to_h.fetch("return_to")
+    ensure
+      @profile.set("offline", "1")
+    end
+  end
+
   def test_offline_reload_respects_the_last_live_recording_even_on_a_bare_url
     url = URI("#{@origin}/en/media/268454")
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}

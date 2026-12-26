@@ -1,3 +1,4 @@
+require "cgi/escape"
 require "http/cookie"
 require "http/cookie_jar"
 require_relative "catalog"
@@ -44,7 +45,7 @@ module Faqieh
 
     def visit(request, response, path: request.unparsed_uri, body: nil, method: request.request_method)
       raise ArgumentError unless path.start_with?("/") && !path.start_with?("//")
-      uri = URI(@catalog.site.origin + path)
+      uri = URI(@catalog.site.origin + public_path(path))
       raise ArgumentError unless uri.origin == @catalog.site.origin
       headers = REQUEST.filter_map { |key| [key, request[key]] if request[key] }.to_h
       headers["X-Faqieh-Desktop"] = VERSION
@@ -84,6 +85,29 @@ module Faqieh
     end
 
     private
+
+    # A reconnect can forward a pending selection directly or inside a
+    # sign-in return address. Keep it local even for a cached link.
+    def public_path(path)
+      address, hash, fragment = path.partition("#")
+      base, _, query = address.partition("?")
+      return path if query.empty?
+      pairs = query.split("&", -1)
+      public_pairs = pairs.filter_map do |pair|
+        key, _, value = pair.partition("=")
+        case CGI.unescape(key)
+        when "desktop_recording" then next
+        when "return_to"
+          destination = CGI.unescape(value)
+          filtered = public_path(destination)
+          next "#{key}=#{CGI.escape(filtered)}" if filtered != destination
+        end
+        pair
+      end
+      return path if public_pairs == pairs
+      search = public_pairs.empty? ? "" : "?#{public_pairs.join("&")}"
+      base + search + hash + fragment
+    end
 
     def accept_response(generation, uri, upstream, prefetch:)
       @lock.synchronize do

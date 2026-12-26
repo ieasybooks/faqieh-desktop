@@ -99,6 +99,7 @@ function audioPosition(audio, href) {
 // a reload WebKit may report zero or the full duration instead of that time.
 export function playbackURL(audio, href, video) {
   const url = new URL(href);
+  url.searchParams.delete('desktop_recording');
   if (url.pathname.startsWith('/_desktop/')) {
     for (const key of [...url.searchParams.keys()]) {
       if (!['panel','language','list','t','v'].includes(key)) url.searchParams.delete(key);

@@ -952,6 +952,8 @@ test('Video keeps the requested or account position until the saved clock is tru
     Object.assign(initial,{currentTime:0,readyState:0});
     const bare = playbackURL(initial, base + '&q=private');
     assert.equal(bare.search, '?list=7&v=one');
+    const live = playbackURL(initial, 'http://localhost/en/media/5?list=7&desktop_recording=pending');
+    assert.equal(live.search, '?list=7&v=one');
     const link = base + '&t=42.5&v=one';
     assert.equal(playbackURL(initial, link).searchParams.get('t'),'42.5');
     Object.assign(initial, {currentTime:180,duration:180,error:{code:2}});
