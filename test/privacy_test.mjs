@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Listening} from '../public/playback.mjs';
 import {installPrivacy} from '../public/privacy.js';
+import {install as installStudy} from '../public/study.js';
 
 function setup(t) {
   const events = {}, actions = [{}], toasts = [];
@@ -246,8 +247,10 @@ test('untouched audio leaves the saved video position or original timestamp inta
   assert.equal(location.next.searchParams.get('v'), 'A');
 });
 
-test('a reconnected bookmark frame cannot seek a different recording', t => {
-  const {events, toasts} = setup(t);
+test('a reconnected bookmark frame uses the playing recording after a child source morph', t => {
+  const {events, toasts, audio} = setup(t);
+  audio.currentSrc = audio.querySelector('source').src;
+  audio.querySelector('source').src = 'http://localhost/_desktop/audio/1?v=B';
   const blocked = [];
   for (const audioVersion of ['A', 'B', '']) {
     const detail = {audioVersion, time:92};
@@ -256,6 +259,35 @@ test('a reconnected bookmark frame cannot seek a different recording', t => {
   events['transcript:seek']({detail:{time:10}, stopImmediatePropagation:() => blocked.push('transcript')});
   assert.deepEqual(blocked, ['B','']);
   assert.equal(toasts.length, 2);
+});
+
+test('clip export follows the selected audio through a morph, a direct load and disk recovery', async t => {
+  const {audio, events, location} = setup(t);
+  location.pathname = '/en/media/1';
+  const source = audio.querySelector('source');
+  audio.currentSrc = source.src;
+  source.src = 'http://localhost/_desktop/audio/1?v=B';
+  const requests = [];
+  installStudy({send:async (action, data) => requests.push([action,data])});
+  const save = () => {
+    const detail = {start:40,end:45,duration:90};
+    events['audio-clip:desktop-save']({detail});
+    return detail.result;
+  };
+  const first = save();
+  audio.src = 'http://localhost/_desktop/audio/1?v=C';
+  audio.hasAttribute = name => name === 'src' && !!audio.src;
+  await first;
+  await save();
+  audio.src = '';
+  audio.currentSrc = source.src = 'http://localhost/_desktop/audio/1?source=disk&v=A';
+  location.pathname = '/_desktop/media/1';
+  await save();
+  audio.currentSrc = 'http://localhost/_desktop/audio/1?source=disk';
+  await save();
+  assert.deepEqual(requests, ['A','C','A',''].map(audio_version => [
+    'export', {id:'1',format:'mp3',start:40,end:45,duration:90,audio_version}
+  ]));
 });
 
 test('a saved reader checks the version on the actual bookmark in its study frame', async t => {

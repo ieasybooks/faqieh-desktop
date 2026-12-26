@@ -62,6 +62,11 @@ function selectedSource(audio) {
   return audio?.currentSrc || audio?.querySelector('source')?.src || audio?.src;
 }
 
+export function recordingVersion(audio) {
+  const url = selectedSource(audio);
+  return url ? new URL(url, globalThis.location?.href).searchParams.get('v') : null;
+}
+
 // Both Video buttons and the guest study link need the same position. During
 // a reload WebKit may report zero or the full duration instead of that time.
 export function playbackURL(audio, href, videoTime) {
@@ -157,8 +162,7 @@ export class Listening {
     listeners.set(player, this);
     player.faqiehListening = true;
     this.source = player.querySelector('source') || player.ownerDocument.createElement('source');
-    const url = selectedSource(player);
-    this.version = url ? new URL(url).searchParams.get('v') : null;
+    this.version = recordingVersion(player);
     this.id = id;
     this.now = now;
     this.confirm = confirm;

@@ -1,4 +1,4 @@
-import {playAt, playbackURL} from './playback.mjs';
+import {playAt, playbackURL, recordingVersion} from './playback.mjs';
 
 const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
 const accountAreas = ['.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]'];
@@ -129,11 +129,6 @@ export function installPrivacy({text, toast, refresh}) {
     }
   }
 
-  function recording(audio) {
-    const source = audio?.querySelector('source');
-    return source && new URL(source.src).searchParams.get('v');
-  }
-
   function wrongRecording() {
     toast(text('يخصّ هذا التوقيت تسجيلاً آخر. افتح المادة عبر الإنترنت.','This timestamp belongs to another recording. Open the media online.'));
   }
@@ -142,7 +137,7 @@ export function installPrivacy({text, toast, refresh}) {
   window.addEventListener('transcript:seek', event => {
     const {audioVersion} = event.detail;
     if (audioVersion === undefined) return; // A passage in the reader's own transcript.
-    const current = recording(select('[data-media-player-target="audioElement"]'));
+    const current = recordingVersion(select('[data-media-player-target="audioElement"]'));
     if (audioVersion !== (current || '')) {
       event.stopImmediatePropagation();
       wrongRecording();
@@ -182,7 +177,7 @@ export function installPrivacy({text, toast, refresh}) {
       frame.contentDocument.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
       frame.contentWindow.addEventListener('transcript:seek', ({detail}) => {
         const audio = select('[data-study] audio');
-        if (!detail.audioVersion || detail.audioVersion !== recording(audio)) return wrongRecording();
+        if (!detail.audioVersion || detail.audioVersion !== recordingVersion(audio)) return wrongRecording();
         playAt(audio, detail.time).catch(() => {});
       });
     };

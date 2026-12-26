@@ -1,7 +1,11 @@
+import {recordingVersion} from './playback.mjs';
+
 export function install({send, text, toast, warn, state}) {
   function recording() {
-    const source = document.querySelector('[data-study] audio source, [data-media-player-target="audioElement"] source')?.src;
-    return source && new URL(source).searchParams.get('v');
+    const audio = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
+    // Explicitly pin legacy exports too. An omitted version lets the server
+    // choose the current recording even if the listener heard an older one.
+    return recordingVersion(audio) || '';
   }
 
   async function save(button, data) {
@@ -51,7 +55,7 @@ export function install({send, text, toast, warn, state}) {
       return;
     }
     save(event.submitter || form.querySelector('button[type=submit]'), {
-      id, format, language, audio_version:recording() || '', text_version:displayed.textVersion
+      id, format, language, audio_version:recording(), text_version:displayed.textVersion
     }).catch(warn);
   }, true);
 }
