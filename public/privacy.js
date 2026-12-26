@@ -36,6 +36,7 @@ function restrictNetwork() {
 
 export function installPrivacy({text, toast, refresh}) {
   let connection, previousBody, restore, version, confirmed = false;
+  let offlineVideo;
   const requires = () => text('هذه الميزة تتطلب اتصالًا بالإنترنت','An internet connection is required');
   const lost = () => text('انقطع الاتصال. لم يُحفظ النص.','Connection lost. Your text was not saved.');
 
@@ -129,8 +130,6 @@ export function installPrivacy({text, toast, refresh}) {
       link.className = 'pill';
       const destination = () => {
         const url = playbackURL(select('[data-study] audio'), location.href);
-        const language = select('#transcript-segments [data-language]')?.dataset.language;
-        if (language) url.searchParams.set('language', language);
         const params = new URLSearchParams({panel:name});
         for (const key of ['list','language','t','v']) {
           if (url.searchParams.has(key)) params.set(key, url.searchParams.get(key));
@@ -276,6 +275,12 @@ export function installPrivacy({text, toast, refresh}) {
     }
   });
   document.addEventListener('turbo:before-render', () => restore?.abort());
+  function activeVideo() {
+    const root = select('[data-media-show]');
+    const player = root && window.Stimulus?.getControllerForElementAndIdentifier(root, 'media-player')?.playback;
+    if (player?.activeSource === 'video') return player;
+  }
+
   document.addEventListener('turbo:before-visit', event => {
     if (select('meta[data-offline-policy]')) {
       event.preventDefault();
@@ -287,7 +292,11 @@ export function installPrivacy({text, toast, refresh}) {
       event.stopImmediatePropagation();
       event.preventDefault();
       const audio = select('[data-media-player-target="audioElement"]');
-      location.replace(playbackURL(audio, location.href));
+      const video = activeVideo();
+      const time = video && (offlineVideo?.player === video ? offlineVideo.time : video.getCurrentTime());
+      const url = playbackURL(audio, location.href, time);
+      url.searchParams.set('source', 'video');
+      location.replace(url);
     }
   }, true);
   window.addEventListener('pagehide', () => {
@@ -330,7 +339,12 @@ export function installPrivacy({text, toast, refresh}) {
     if (!state.online) {
       if (connection !== false || changed) lock();
       connection = false;
-      if (state.manual) restrictNetwork();
+      if (state.manual && !select('meta[data-offline-policy]')) {
+        // The offline policy removes the iframe and its playback clock.
+        const player = activeVideo();
+        offlineVideo = player && {player, time:player.getCurrentTime()};
+        restrictNetwork();
+      }
       return;
     }
     const returning = connection === false || document.documentElement.hasAttribute('data-privacy-lock');

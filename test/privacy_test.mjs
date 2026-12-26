@@ -71,6 +71,23 @@ test('video navigation carries the recording that supplied the timestamp', t => 
   events.click({target:{closest:() => true}, stopImmediatePropagation(){}, preventDefault(){}});
   assert.equal(location.next.searchParams.get('t'), '42');
   assert.equal(location.next.searchParams.get('v'), 'A');
+  assert.equal(location.next.searchParams.get('source'), 'video');
+});
+
+test('manual Video reload uses the active video clock and current reader context', t => {
+  const {events, location, audio} = setup(t);
+  audio.currentTime = 17;
+  location.href += '?language=ar';
+  const playback = {activeSource:'video',getCurrentTime:()=>96};
+  document.Stimulus = {getControllerForElementAndIdentifier:()=>({playback})};
+  const select = document.querySelector;
+  document.querySelector = selector => ({
+    '[data-media-show]':{},
+    '#playlist-items':{dataset:{playlistRequestedId:'7'}},
+    '#transcript-segments [data-language]':{dataset:{language:'en'}}
+  })[selector] || select(selector);
+  events.click({target:{closest:()=>true},stopImmediatePropagation(){},preventDefault(){}});
+  assert.deepEqual(Object.fromEntries(location.next.searchParams), {language:'en',list:'7',t:'96',v:'A',source:'video'});
 });
 
 test('a failed player pins its original timestamp to the recording that supplied it', t => {
@@ -157,11 +174,12 @@ test('guest study sign-in keeps only media context and the current language and 
     createElement:()=>({addEventListener:(type,fn)=>handlers[type]=fn}),
     querySelector:selector=>({
       '[data-private]':area,'[data-private]:not([hidden])':area,'[data-study]':{dataset:{study:'1'}},
-      '[data-study] audio':audio,'#transcript-segments [data-language]':{dataset:{language:'en'}}
+      '[data-study] audio':audio,'#transcript-segments [data-language]':{dataset:{language:'en'}},
+      '#playlist-items':{dataset:{playlistRequestedId:'7'}}
     })[selector], addEventListener(){}
   };
   const original = globalThis.fetch;
-  const location = new URL('http://localhost/_desktop/media/1?list=7&language=ar&q=private');
+  const location = new URL('http://localhost/_desktop/media/1?language=ar&q=private');
   Object.assign(globalThis,{document,window:document,location,
     fetch:async()=>new Response('{"signed_in":false}',{headers:{'X-Faqieh-Account-Version':'1'}})});
   t.after(()=>{

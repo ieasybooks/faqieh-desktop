@@ -202,6 +202,32 @@ class WindowTest < DesktopTest
     assert_includes response.body, 'data-media-player-start-time-value="82.0"'
   end
 
+  def test_offline_reload_respects_the_last_live_recording_even_on_a_bare_url
+    url = URI("#{@origin}/en/media/268454")
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    @app.instance_variable_get(:@checks).synchronize do
+      @app.instance_variable_set(:@home, :ready)
+      @app.instance_variable_set(:@online, true)
+      page = Net::HTTPOK.new("1.1", "200", "OK")
+      page["Content-Type"] = "text/html"
+      page["X-Faqieh-Desktop"] = "1"
+      page.instance_variable_set(:@read, true)
+      page.body = "Live media"
+      @catalog.define_singleton_method(:request) { |*| page }
+      %w[none replacement audio-268454].each do |version|
+        page["X-Faqieh-Audio-Version"] = version
+        @profile.set("offline", "0")
+        assert_equal "Live media", Net::HTTP.get_response(url, headers).body
+        @profile.set("offline", "1")
+        body = Net::HTTP.get_response(url, headers).body
+        assert_equal (version == "audio-268454"), body.include?('data-study="268454"'), version
+      end
+      refute_includes Net::HTTP.get_response(URI("#{url}?v="), headers).body, 'data-study="268454"'
+    ensure
+      @profile.set("offline", "1")
+    end
+  end
+
   def test_offline_playlist_link_without_saved_media_redirects_to_downloads
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     url = URI("#{@origin}/ar/playlists/999999")

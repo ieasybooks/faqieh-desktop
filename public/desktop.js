@@ -558,6 +558,7 @@
       const {playbackURL} = await playbackModule;
       const url = playbackURL($('audio'), location.href);
       url.pathname = '/' + state.lang + '/media/' + $('[data-study]').dataset.study;
+      url.searchParams.set('source', 'video');
       location.assign(url);
     } else if (button.matches('a')) {
       const link = new URL(button.href, location.href);

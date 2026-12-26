@@ -1,5 +1,6 @@
 const pending = new WeakMap();
 const listeners = new WeakMap();
+const opening = new WeakMap();
 
 function usableClock(audio) {
   return audio && !audio.error && audio.networkState !== 3 && audio.readyState !== 0 &&
@@ -8,14 +9,32 @@ function usableClock(audio) {
 
 // Both Video buttons and the guest study link need the same position. During
 // a reload WebKit may report zero or the full duration instead of that time.
-export function playbackURL(audio, href) {
+export function playbackURL(audio, href, videoTime) {
   const url = new URL(href);
+  if (url.pathname.startsWith('/_desktop/')) {
+    for (const key of [...url.searchParams.keys()]) {
+      if (!['panel','language','list','t','v'].includes(key)) url.searchParams.delete(key);
+    }
+  }
+  const language = globalThis.document?.querySelector('#transcript-segments [data-language]')?.dataset.language;
+  const list = globalThis.document?.querySelector('#playlist-items')?.dataset.playlistRequestedId;
+  if (language) url.searchParams.set('language', language);
+  if (list) url.searchParams.set('list', list);
   const listener = listeners.get(audio);
   const source = audio?.querySelector('source')?.src || audio?.src;
-  const version = listener?.version ?? (source && new URL(source).searchParams.get('v')) ?? '';
+  const version = listener?.version ?? (source && new URL(source, href).searchParams.get('v')) ?? '';
+  if (source && !version) {
+    // On the site a blank version means video-only. A legacy download
+    // cannot supply a time to that video or to a newly attached recording.
+    url.searchParams.delete('t');
+    url.searchParams.set('v', 'legacy');
+    return url;
+  }
   const position = !listener?.replacing && usableClock(audio)
     ? audio.currentTime : listener?.stop?.position ?? listener?.position;
-  if (position > 0 && Number.isFinite(position) && !(position >= audio.duration)) {
+  if (Number.isFinite(videoTime) && videoTime >= 0) {
+    url.searchParams.set('t', videoTime);
+  } else if ((position > 0 || (position === 0 && listener?.sought)) && Number.isFinite(position) && !(position >= audio?.duration)) {
     url.searchParams.set('t', position);
   } else if (url.searchParams.has('v') && url.searchParams.get('v') !== version) {
     // A stale deep link was rejected by the reader. Never relabel its time.
@@ -51,6 +70,9 @@ function metadata(audio) {
 
 export async function playAt(audio, position) {
   if (!Number.isFinite(position) || position < 0) return;
+  const listener = listeners.get(audio);
+  if (listener?.seek(position, true)) return;
+  if (!listener && !audio.readyState) opening.set(audio, position);
   cancelSeek(audio);
   // WebKitGTK can defer metadata until Play. A local seek needs that metadata
   // before it can start playback at the selected passage.
@@ -60,6 +82,7 @@ export async function playAt(audio, position) {
   }
   if (audio.readyState < 1 && !await metadata(audio)) return;
   if (audio.isConnected === false) return;
+  opening.delete(audio);
   audio.currentTime = position;
   return audio.play();
 }
@@ -76,9 +99,19 @@ export class Listening {
     this.confirm = confirm;
     this.wantsPlay = !player.paused;
     this.retryAt = 0;
-    this.position = usableClock(player) ? player.currentTime : 0;
+    this.position = opening.get(player) ?? (usableClock(player) ? player.currentTime : 0);
+    opening.delete(player);
     this.controller = new AbortController();
     const on = (name, fn) => player.addEventListener(name, fn, {signal:this.controller.signal});
+    on('faqieh:audio-deactivate', () => {
+      // A reloading audio element is already paused, so switching to Video
+      // may not emit a pause event. Withdraw even an in-flight play intent.
+      this.wantsPlay = false;
+      this.clearStop();
+    });
+    on('faqieh:audio-seek', event => {
+      if (this.seek(event.detail.time, event.detail.play)) event.preventDefault();
+    });
     on('play', () => {
       this.wantsPlay = true;
       if (this.expired || this.failed()) this.interrupted();
@@ -97,7 +130,10 @@ export class Listening {
     on('seeking', () => { this.seeking = true; });
     on('seeked', () => {
       this.seeking = false;
-      if (this.stop && !this.failed()) this.stop.position = this.retryStart = player.currentTime;
+      if (!usableClock(player) || this.replacing) return;
+      this.sought = true;
+      this.position = player.currentTime;
+      if (this.stop) this.stop.position = this.retryStart = player.currentTime;
     });
     on('timeupdate', () => {
       if (!usableClock(player) || this.replacing || player.seeking || this.seeking) return;
@@ -135,17 +171,38 @@ export class Listening {
     return this.audio.error || this.audio.networkState === 3; // NETWORK_NO_SOURCE
   }
 
+  needsReload() {
+    // The child source can have failed while the element still reports
+    // NETWORK_LOADING. Recheck only on a new seek or a connection change.
+    return this.expired || this.failed() || (this.lost && this.audio.readyState === 0);
+  }
+
   clearStop() {
     this.retryAt = 0;
     this.stop = null;
     clearTimeout(this.deadline);
   }
 
+  // A failed element can silently ignore currentTime. Hand a passage to the
+  // replacement source instead, even if it is already waiting for metadata.
+  seek(time, play) {
+    this.position = time;
+    this.sought = true;
+    if (!this.replacing && !this.needsReload()) return false;
+    this.wantsPlay = play;
+    this.clearStop();
+    if (!this.replacing) {
+      if (play) this.interrupted();
+      else if (this.saved || (this.state?.online && !this.state.metered)) this.replace(false);
+    }
+    return true;
+  }
+
   interrupted() {
     if (!this.wantsPlay || this.replacing || (this.audio.ended && !this.failed())) return;
     // A seek may have fired waiting before the range request failed.
     if (this.stop) return this.resume();
-    const position = this.expired || this.audio.ended ? this.position : this.audio.currentTime || this.position;
+    const position = this.expired || !usableClock(this.audio) ? this.position : this.audio.currentTime;
     this.stop = {at:this.now(), position};
     this.deadline = setTimeout(() => this.expire(), 30001);
     this.resume();
@@ -181,7 +238,7 @@ export class Listening {
     }
     if (this.stop) this.resume();
     else if (this.wantsPlay && (this.failed() || (this.lost && this.audio.readyState < 2 && !this.audio.paused))) this.interrupted();
-    else if (this.audio.paused && !this.replacing && ((!this.disk && saved) || (this.expired && (reattached || reconnected)))) {
+    else if (this.audio.paused && !this.replacing && ((!this.disk && saved) || ((reattached || reconnected) && this.needsReload()))) {
       this.replace(false);
     }
   }
@@ -233,7 +290,7 @@ export class Listening {
       if (this.controller.signal.aborted || a.isConnected === false) return;
       if (this.stop && this.now() - this.stop.at > 30000) return this.expire();
       // The live player may have applied a pending deep link on loadedmetadata.
-      if (position > 0) a.currentTime = position;
+      if (this.position > 0 || this.sought) a.currentTime = this.position;
       this.position = a.currentTime;
       a.playbackRate = rate;
       this.expired = false;
@@ -244,7 +301,7 @@ export class Listening {
       delete a.dataset.desktopReload;
       this.replacing = false;
     }
-    if (play && this.wantsPlay) a.play().catch(() => this.interrupted());
+    if (this.wantsPlay) a.play().catch(() => this.interrupted());
   }
 }
 

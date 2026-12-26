@@ -23,6 +23,7 @@ module Faqieh
     FRAME = %r{\A/(?:media/\d+/transcript_segments|playlists/\d+/items)\z}
     SEARCH_FRAME = %r{\A/search/(?:results|filters/(?:speakers|channels|playlists))\z}
     STUDY = %r{\A/(ar|en)/desktop/study/\d+/(?:notes|bookmarks|notebook)\z}
+    MEDIA = %r{\A/(?:ar|en)/media/(\d+)\z}
     MODES = %w[GET HEAD].freeze
 
     def initialize(server, profile, catalog:)
@@ -31,6 +32,7 @@ module Faqieh
       @host = "127.0.0.1:#{server.config.fetch(:Port)}"
       @origin = "http://#{@host}"
       @recent = []
+      @recordings = {}
       @launch = SecureRandom.hex(32)
       @session = SecureRandom.hex(32)
       @catalog = catalog
@@ -301,6 +303,11 @@ module Faqieh
       else
         @site.visit(req, res)
       end
+      # A reload can lose the live page's player, including its indication
+      # that the media has no hosted audio. Remember only the recording ID.
+      if req.request_method == "GET" && res.status == 200 && (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"])
+        @bootstrap.synchronize { @recordings[id] = version }
+      end
     end
 
     # WEBrick hands us byte strings, which SQLite would bind as blobs.
@@ -408,11 +415,14 @@ module Faqieh
         end
         return redirect(res, params.empty? ? path : "#{path}?#{URI.encode_www_form(params)}")
       end
-      segment = req.path[%r{\A/(?:ar|en)/media/(\d+)\z}, 1]
+      segment = req.path[MEDIA, 1]
+      recording = @bootstrap.synchronize { @recordings[segment] } if segment
       @storage.use do
         saved = segment && library.saved(segment.to_i)
-        # An unpinned live timestamp cannot be applied to a saved recording.
-        saved = nil if req.query["t"] && req.query["v"].to_s.empty?
+        # A blank live version means video-only. An unpinned timestamp
+        # cannot be applied to a saved recording either.
+        saved = nil if req.query["v"] == "" || (req.query["t"] && !req.query["v"])
+        saved = nil if saved && recording && recording != JSON.parse(saved["metadata"])["audio_version"]
         route = saved ? "/media/#{segment}" : "/downloads"
         page(req, res, route)
       end

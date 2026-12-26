@@ -550,7 +550,7 @@ test('Video keeps the requested or account position until the saved clock is tru
     const initial = new Player();
     initial.append(audio.child);
     Object.assign(initial,{currentTime:0,readyState:0});
-    const bare = playbackURL(initial, base);
+    const bare = playbackURL(initial, base + '&q=private');
     assert.equal(bare.search, '?list=7&v=one');
     const link = base + '&t=42.5&v=one';
     assert.equal(playbackURL(initial, link).searchParams.get('t'),'42.5');
@@ -562,6 +562,137 @@ test('Video keeps the requested or account position until the saved clock is tru
     assert.equal(playbackURL(audio, link).searchParams.get('t'),'43');
     Object.assign(audio, {currentTime:0,readyState:0,networkState:3,error:null});
     assert.equal(playbackURL(audio, link).searchParams.get('t'),'43');
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a deliberate seek to zero overrides the original passage and account resume', () => {
+  const {audio, listening} = setup();
+  try {
+    audio.currentTime = 0;
+    for (const event of ['seeking', 'seeked', 'timeupdate']) audio.dispatchEvent(new Event(event));
+    for (const query of ['', '?t=42&v=one']) {
+      assert.equal(playbackURL(audio, 'http://localhost/en/media/5' + query).searchParams.get('t'), '0');
+    }
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a legacy download cannot supply a timestamp to a live video-only page', () => {
+  const audio = new Player();
+  audio.src = 'http://localhost/_desktop/audio/5?v=';
+  const url = playbackURL(audio, 'http://localhost/_desktop/media/5?t=42&v=');
+  assert.ok(url.searchParams.get('v'));
+  assert.equal(url.searchParams.has('t'), false);
+});
+
+test('the first failed clock at duration cannot become the recovered position', async () => {
+  const {audio, listening} = setup();
+  try {
+    audio.currentTime = 42;
+    audio.dispatchEvent(new Event('timeupdate'));
+    Object.assign(audio, {delay:true, duration:180, currentTime:180, ended:false, error:{code:2}});
+    audio.dispatchEvent(new Event('error'));
+    const link = playbackURL(audio, 'http://localhost/en/media/5');
+    assert.equal(link.searchParams.get('t'), '42');
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 42);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a late audio reload cannot play underneath Video even if pause emits no event', async () => {
+  const {audio, listening, update, stop} = setup();
+  try {
+    audio.delay = true;
+    update(false, false);
+    stop();
+    update(true, false);
+    assert.equal(audio.paused, true);
+    audio.dispatchEvent(new Event('faqieh:audio-deactivate'));
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.plays, 0);
+    assert.equal(listening.stop, null);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('idle reconnect recovers missed child errors and paused stream failures just once', async () => {
+  for (const state of ['loading', 'failed', 'paused']) {
+    const audio = new Player();
+    audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+    const position = state === 'paused' ? 20.5 : 0;
+    Object.assign(audio, {paused:true, delay:true, currentTime:position, readyState:position ? 4 : 0, networkState:state === 'failed' ? 3 : 2});
+    const listening = new Listening(audio, 5, {});
+    try {
+      listening.update({online:false, cards:{}});
+      if (state === 'paused') {
+        audio.error = {code:2};
+        audio.dispatchEvent(new Event('error'));
+      }
+      listening.update({online:true, cards:{}});
+      assert.match(audio.src, /source=stream/);
+      audio.networkState = 2;
+      audio.metadata();
+      await Promise.resolve();
+      listening.update({online:true, cards:{}});
+      assert.equal(audio.currentTime, position);
+      assert.equal(audio.paused, true);
+      assert.equal(listening.replacing, false);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('a passage chosen after expiry or during a reload replaces the pending position', async () => {
+  for (const expired of [true,false]) {
+    const {audio, listening, update, tick, stop} = setup();
+    try {
+      audio.delay = true;
+      update(false, false);
+      stop();
+      if (expired) {
+        tick(31);
+        update(false, false);
+        listening.state.online = true;
+      } else update(true, false);
+      const choose = time => audio.dispatchEvent(new CustomEvent('faqieh:audio-seek', {cancelable:true,detail:{time,play:true}}));
+      assert.equal(choose(80), false);
+      assert.equal(choose(90), false);
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.currentTime, 90);
+      assert.equal(audio.plays, 1);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('saved deep link survives an initial disk error and reattaches paused', async () => {
+  const audio = new Player();
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+  Object.assign(audio,{delay:true, readyState:0, currentTime:0, paused:true});
+  const seek = playAt(audio, 42);
+  audio.networkState = 3;
+  audio.dispatchEvent(new Event('error'));
+  await seek;
+  const listening = new Listening(audio, 5, {});
+  try {
+    listening.update({online:false, manual:true, cards:{}});
+    listening.update({online:false, manual:true, cards:{5:{saved_at:1, audio_version:'one'}}});
+    audio.networkState = 2;
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 42);
+    assert.equal(audio.paused, true);
   } finally {
     listening.disconnect();
   }

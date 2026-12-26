@@ -10,7 +10,7 @@ module Faqieh
     Superseded = Class.new(StandardError)
     Incompatible = Class.new(StandardError)
     REQUEST = %w[Accept Accept-Language Content-Type Turbo-Frame Sec-Fetch-Site Sec-Fetch-Dest Sec-Fetch-Mode X-CSRF-Token X-Requested-With X-Faqieh-Turbo-Visit User-Agent].freeze
-    RESPONSE = %w[content-type content-language content-security-policy content-disposition turbo-location].freeze
+    RESPONSE = %w[content-type content-language content-security-policy content-disposition turbo-location x-faqieh-audio-version].freeze
 
     def initialize(catalog, profile, &on_change)
       @catalog, @profile = catalog, profile
