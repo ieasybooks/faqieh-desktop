@@ -104,38 +104,46 @@ async function testWindow(nativeClicks, stream) {
 // signal can stay active even though the server already returned 204.
 async function testAccountPolling() {
   const original = window.fetch;
-  const report = step => original('/window-test?' + new URLSearchParams({step}));
-  let ready = false, polls = 0;
+  const frame = window.requestAnimationFrame;
+  const report = step => original('/window-test?' + new URLSearchParams({step}), {keepalive:true});
+  let ready, resumed, polls = 0, timer;
+  const first = new Promise(resolve => { ready = resolve; });
+  const recovery = new Promise(resolve => { resumed = resolve; });
+  function deadline(promise, message) {
+    return Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error(message() + ', visibility=' + document.visibilityState)), 10000);
+    })]).finally(() => clearTimeout(timer));
+  }
   try {
-    const form = document.forms[0];
+    const form = document.forms[0], email = form.elements.email;
     window.fetch = async (url, options) => {
-      if (!String(url).startsWith('/_desktop/state?')) return original(url, options);
-      // The cookie is set only by the 204. A response from a state poll
-      // started before the form submitted must not count as a recovery.
-      const after = document.cookie.includes('window_no_content=1');
       const response = await original(url, options);
-      if (response.ok) ready = true;
-      if (after && response.ok) polls++;
+      if (String(url).startsWith('/_desktop/state?') && response.ok) {
+        await response.clone().json();
+        ready();
+        // The server only marks requests carrying the 204's receipt.
+        if (response.headers.has('X-Window-After-204')) {
+          // Check ordinary recovery first, then suspend painting for one poll.
+          if (++polls === 1) window.requestAnimationFrame = () => 0;
+          else resumed();
+        }
+      }
       return response;
     };
-    // Let WebKit finish opening the form before starting another document
-    // navigation. Verify polling works on this page before testing recovery.
-    for (let i = 0; !ready && i < 100; ++i) await new Promise(resolve => setTimeout(resolve, 100));
-    if (!ready) throw Error('No state poll on the sign-in form before submission');
-    form.elements.email.value = 'reader@example.test';
+    // Finish loading the form and prove polling works before submitting it.
+    await deadline(first, () => 'No state poll on the sign-in form before submission');
+    email.value = 'reader@example.test';
     form.requestSubmit();
-    for (let i = 0; i < 100; ++i) {
-      if (polls >= 2 && form.isConnected && form.elements.email.value === 'reader@example.test') {
-        return report('account-polling');
-      }
-      await new Promise(resolve => setTimeout(resolve, 100));
+    await deadline(recovery, () => 'Expected two state polls after sign-in 204, got ' + polls);
+    if (!form.isConnected || form.elements.email !== email || email.value !== 'reader@example.test') {
+      throw Error('Sign-in 204 replaced the original form or its input');
     }
-    throw Error('Expected two state polls after sign-in 204, got ' + polls +
-      ', cookie=' + document.cookie.includes('window_no_content=1') + ', visibility=' + document.visibilityState);
+    await report('account-polling');
   } catch (error) {
     await report(String(error));
   } finally {
     window.fetch = original;
+    window.requestAnimationFrame = frame;
   }
 }
 

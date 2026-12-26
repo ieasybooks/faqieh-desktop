@@ -343,7 +343,9 @@
   // complete snapshot until a later poll can replace it.
   async function readState(query, signal) {
     try {
-      const res = await fetch(root + 'state?' + query, {signal});
+      // WebKit can refuse an ordinary fetch during a provisional form
+      // navigation. Keep polling the local server until pagehide aborts it.
+      const res = await fetch(root + 'state?' + query, {signal, keepalive:true});
       return res.ok ? await res.json() : null;
     } catch { return null; }
   }
@@ -354,16 +356,20 @@
     checking = new AbortController();
     const {signal} = checking;
     try {
-      // WebKit refuses new requests while leaving a form or player. Wait
-      // for a frame, which still arrives after a 204. A minimized player
-      // needs polling for offline recovery even without animation frames.
+      // Give a departing form or player a frame to leave before polling.
+      // A 204 keeps the document, but a visible web view can still stop
+      // painting. Don't let one missing frame block every subsequent poll.
       if (!document.hidden && /\/(?:users\/sign_(in|up)|media\/\d+)$/.test(location.pathname)) {
         await new Promise(resolve => {
           const frame = requestAnimationFrame(done);
+          const timer = setTimeout(done, 1000);
           document.addEventListener('visibilitychange', done, {once:true});
+          signal.addEventListener('abort', done, {once:true});
           function done() {
             cancelAnimationFrame(frame);
+            clearTimeout(timer);
             document.removeEventListener('visibilitychange', done);
+            signal.removeEventListener('abort', done);
             resolve();
           }
         });
