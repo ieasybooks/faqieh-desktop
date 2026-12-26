@@ -30,7 +30,7 @@ module Faqieh
       when "playlist"
         2.times do
           record = detail("playlists", id, "download")
-          return summary(record).merge(record.slice("image", "checkpoint"), members(id))
+          return summary(record).merge(record.slice("image", "image_pending", "checkpoint"), members(id))
         rescue PlaylistChanged
           next
         end
@@ -77,13 +77,21 @@ module Faqieh
       record = response.fetch("data")
       checkpoint = response.dig("meta", "checkpoint")
       raise Catalog::Failure unless record.is_a?(Hash) && record["id"] == id && checkpoint.is_a?(Integer) && checkpoint >= 0
-      record.merge("checkpoint" => checkpoint, "image" => optional_text(record.dig("thumbnail_urls", "card")))
+      record.merge(image(record["thumbnail_urls"]), "checkpoint" => checkpoint)
+    end
+
+    def image(variants)
+      # Rails sends null for no attachment and a hash with null URLs while
+      # an attached image is still being processed.
+      raise Catalog::Failure unless variants.nil? || variants.is_a?(Hash)
+      url = optional_text(variants && (variants["card"] || variants["thumb"]))
+      variants && !url ? {"image" => nil, "image_pending" => true} : {"image" => url}
     end
 
     def authors(rows, images)
       rows.map do |row|
         raise Catalog::Failure unless row["id"].is_a?(Integer) && row["name"].is_a?(String)
-        row.slice("id", "name").merge("image" => optional_text(row.dig(images, "card") || row.dig(images, "thumb")))
+        row.slice("id", "name").merge(image(row[images]))
       end
     end
 
@@ -96,7 +104,7 @@ module Faqieh
       end
       audio = file && {"bytes" => file.fetch("bytes"), "checksum" => optional_text(file.fetch("checksum")),
                        "type" => file.fetch("content_type"), "url" => row["audio_url"]}
-      summary(row).merge(row.slice("image", "checkpoint"), "audio" => audio)
+      summary(row).merge(row.slice("image", "image_pending", "checkpoint"), "audio" => audio)
     end
 
     def members(id)

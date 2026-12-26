@@ -181,6 +181,7 @@ module Faqieh
     def complete(id, digest, record = nil)
       transaction do
         record ||= JSON.parse(item(id).fetch("metadata"))
+        track_artwork("media", record)
         associate(record)
         run("UPDATE media SET metadata=?,title=? WHERE id=?", JSON.generate(record.except("audio", "position")), record.fetch("title"), id)
         run("UPDATE media SET state='saved', transcript_failed=2, digest=?, bytes=total, saved_at=? WHERE id=?", digest, Time.now.to_f, id)

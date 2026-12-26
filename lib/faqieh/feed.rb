@@ -77,6 +77,9 @@ module Faqieh
         break unless cursor
       end
       @library.transaction do
+        # Optional artwork is retried once per successful daily or manual
+        # check. Its variant can become ready without a revision change.
+        @library.run("UPDATE changes SET pending=1,retry_at=0 WHERE pending=2")
         @library.run(<<~SQL)
           INSERT INTO changes(kind,resource_id,revision)
           SELECT kind,resource_id,revision FROM incoming WHERE #{TRACKED}
@@ -119,8 +122,8 @@ module Faqieh
           record = refresh(kind, id, now)
           next if kind == "media" && reading == id
         end
-        @apply.call(kind, id, record)
-        @library.run("UPDATE changes SET pending=0 WHERE kind=? AND resource_id=?", kind, id)
+        pending = @apply.call(kind, id, record) == :retry_artwork ? 2 : 0
+        @library.run("UPDATE changes SET pending=? WHERE kind=? AND resource_id=?", pending, kind, id)
       rescue Deferred
         next
       rescue Catalog::Throttled => error

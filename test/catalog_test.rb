@@ -40,6 +40,22 @@ class CatalogTest < DesktopTest
       "channels" => [{"id" => 3, "name" => "Channel", "profile_urls" => {"card" => "channel"}}]))
   end
 
+  def test_only_attached_pictures_with_unavailable_variants_need_retrying
+    details = medium
+    details["data"]["thumbnail_urls"] = nil
+    details["data"]["speakers"].first["image_urls"] = {"card" => nil, "thumb" => nil}
+    @responses << details
+    record = @catalog.manifest("media", 1)
+    refute record["image_pending"]
+    assert record.dig("speakers", 0, "image_pending")
+    refute record.dig("channels", 0, "image_pending")
+
+    details = playlist
+    details["data"]["thumbnail_urls"] = {"card" => nil}
+    @responses.push(details, page([]))
+    assert @catalog.manifest("playlist", 1)["image_pending"]
+  end
+
   def test_media_metadata_survives_reopen_without_changing_an_existing_checkpoint
     @responses << medium
     record = @catalog.manifest("media", 1)

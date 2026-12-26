@@ -31,6 +31,62 @@ class FeedTest < DesktopTest
 
   def segments(_, lang, **) = [segment(56, lang == "ar" ? "أَحْمَد" : "Knowledge")]
 
+  def picture(source)
+    @pictures ||= []
+    @pictures << source
+    raise Faqieh::Catalog::Failure if @fail_picture
+    ["webp-body", "image/webp"]
+  end
+
+  def test_a_failed_picture_is_retried_once_per_check_without_a_revision_change
+    @record["image"] = "cover"
+    @fail_picture = true
+    @feed.tick(86_401)
+    @feed.tick(86_710)
+    assert_equal ["cover"], @pictures
+    assert_equal "idle", @feed.status
+    assert_equal "Changed", @library.saved(1)["title"]
+    @fail_picture = false
+    @feed.request
+    @feed.tick(86_711)
+    assert @library.picture("media", 1, "cover")
+    @feed.tick(173_111)
+    assert_equal ["cover", "cover"], @pictures
+    assert_equal 2, @requests.count(["media", 1])
+  end
+
+  def test_a_download_waiting_for_a_portrait_retries_after_restart_even_without_a_revision
+    save(media(3).merge("channels" => [{"id" => 8, "name" => "Channel", "image_pending" => true}]))
+    @library.close
+    @library = Faqieh::Library.new(@profile.library_path)
+    feed = Faqieh::Downloads.new(@library, self, active: -> { true }).feed
+    @pages["1"] = page([])
+    @record["channels"] = [{"id" => 8, "name" => "Channel", "image" => "portrait"}]
+    feed.tick(86_401)
+    assert @library.picture("media", 3, "portrait")
+    assert_equal [["media", 3]], @requests.grep(Array)
+    feed.tick(172_801)
+    assert_equal [["media", 3]], @requests.grep(Array)
+  end
+
+  def test_a_pending_playlist_cover_is_refreshed_and_removal_cancels_any_further_retry
+    @pages["1"] = page([])
+    @record = {"id" => 8, "title" => "List", "media" => [], "revision" => "same", "image_pending" => true}
+    @library.store_playlist(@record, confirm: true)
+    @feed.tick(86_401)
+    assert_equal "idle", @feed.status
+    @record.delete("image_pending")
+    @record["image"] = "cover"
+    @feed.tick(172_801)
+    assert @library.picture("playlist", 8, "cover")
+    assert_equal "cover", @library.playlist(8)["image"]
+    assert_equal 2, @requests.count(["playlist", 8])
+    @library.store_playlist(@record, confirm: true)
+    @library.remove([], 8)
+    @feed.tick(259_201)
+    assert_equal 2, @requests.count(["playlist", 8])
+  end
+
   def test_daily_changes_stay_pending_while_reading
     @feed.reading = 1
     @feed.tick(86_400)

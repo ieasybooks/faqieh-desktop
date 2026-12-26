@@ -148,6 +148,7 @@ module Faqieh
       previous = run("SELECT * FROM members WHERE playlist_id=?", id).to_h { [it["media_id"], it] }
       transaction do
         begin_tracking("playlist", record)
+        track_artwork("playlist", record) if confirm
         run(<<~SQL, id, record["title"], record["image"], rows.size, Time.now.to_f)
           INSERT INTO playlists(id,title,image,total,queued_at) VALUES(?,?,?,?,?)
           ON CONFLICT(id) DO UPDATE SET title=excluded.title,image=excluded.image,total=excluded.total,excluded=0
@@ -317,10 +318,25 @@ module Faqieh
       first("SELECT digest FROM pictures WHERE owner=? AND owner_id=? AND source=?", owner, id, source)&.fetch("digest")
     end
 
+    def artwork_items(record)
+      [record, *record.fetch("speakers", []), *record.fetch("channels", [])]
+    end
+
+    # Reserve a retry when committing a download, before the optional
+    # picture requests. A crash or disconnect must not strand the cover.
+    def track_artwork(owner, record)
+      return unless artwork_items(record).any? { it["image"] || it["image_pending"] }
+      run(<<~SQL, owner, record.fetch("id"), record["revision"].to_s)
+        INSERT INTO changes(kind,resource_id,revision,pending) VALUES (?,?,?,2)
+        ON CONFLICT(kind,resource_id) DO UPDATE SET pending=2 WHERE changes.pending=0
+      SQL
+    end
+
     def artwork(owner, record, catalog)
       id = record.fetch("id")
-      sources = [record["image"], *%w[speakers channels].flat_map { |key| record.fetch(key, []).map { it["image"] } }]
-      sources.compact.uniq.each do |source|
+      items = artwork_items(record)
+      missing = items.any? { it["image_pending"] }
+      items.filter_map { it["image"] }.uniq.each do |source|
         data = nil
         shared = first("SELECT * FROM pictures WHERE source=?", source)
         if shared && File.file?(picture_file(shared["digest"]))
@@ -329,13 +345,15 @@ module Faqieh
           data, mime = catalog.picture(source)
           bytes = data.bytesize
           digest = Digest::SHA256.hexdigest(data)
-          path = picture_file(digest)
         end
         @lock.synchronize do
           next unless owner == "playlist" ? playlist(id) : saved(id)
           path = picture_file(digest)
           unless File.exist?(path)
-            next unless data
+            unless data
+              missing = true
+              next
+            end
             FileUtils.mkdir_p(File.dirname(path))
             temp = "#{path}.#{SecureRandom.hex(6)}.part"
             File.binwrite(temp, data)
@@ -346,8 +364,10 @@ module Faqieh
       rescue Errno::ENOSPC
         raise
       rescue *Catalog::TRANSPORT, Catalog::Failure, URI::InvalidURIError, ArgumentError
-        next
+        missing = true
       end
+      return :retry_artwork if missing
+      run("UPDATE changes SET pending=0 WHERE kind=? AND resource_id=? AND pending=2", owner, id)
     end
   end
 end
