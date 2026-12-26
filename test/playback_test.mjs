@@ -539,6 +539,29 @@ test('a user pause while WebKit drains a failed stream cancels automatic resume'
   }
 });
 
+test('a network error while paused cannot swallow a later manual pause offline', async () => {
+  const {audio, listening, update} = setup();
+  try {
+    audio.pause();
+    update(false, false);
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    await audio.play();
+    assert.ok(listening.stop);
+    audio.pause();
+    audio.delay = true;
+    update(true, false);
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.paused, true);
+    assert.equal(audio.plays, 1);
+    assert.equal(listening.stop, null);
+    assert.equal(audio.currentTime, 1450);
+  } finally {
+    listening.disconnect();
+  }
+});
+
 test('the pause Chromium sends after a network error keeps offline and backed-off retries armed', async () => {
   for (const online of [false, true]) {
     const {audio, listening, update, tick} = setup();

@@ -154,6 +154,9 @@ export class Listening {
       if (this.seek(time, play, initial)) event.preventDefault();
     });
     on('play', () => {
+      // A failed range while already paused emits no automatic pause.
+      // The next Play starts a new attempt whose Pause must be honored.
+      pausedByError = null;
       this.wantsPlay = true;
       if (this.replacing && !this.stop) this.waitForPlayback();
       else if (this.expired || this.failed()) this.interrupted();
