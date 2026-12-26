@@ -54,9 +54,11 @@ function usableClock(audio) {
     !audio.ended && Number.isFinite(audio.currentTime) && !(audio.currentTime >= audio.duration);
 }
 
-// Turbo can morph the <source> while WebKit keeps playing the previous
-// recording. The element's clock belongs to the resource it selected.
 function selectedSource(audio) {
+  // Setting audio.src starts a new load immediately. WebKit can still
+  // report the previous currentSrc until the new resource is selected.
+  if (audio?.hasAttribute?.('src')) return audio.src;
+  // Morphing a child <source> leaves the loaded recording and clock intact.
   return audio?.currentSrc || audio?.querySelector('source')?.src || audio?.src;
 }
 

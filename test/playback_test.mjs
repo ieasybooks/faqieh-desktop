@@ -780,6 +780,24 @@ test('manual offline mode can still pause a video-only page without fetching aud
   assert.equal(audio.src, undefined);
 });
 
+test('a direct src assignment starts a new load before WebKit updates currentSrc', () => {
+  const audio = Object.assign(new Player(), {
+    currentSrc:'http://localhost/test-stream?v=previous',
+    src:'http://localhost/test-stream?interrupt=armed&v=next',
+    hasAttribute:name => name === 'src',
+    readyState:0, currentTime:0, paused:true
+  });
+  const listening = new Listening(audio, '99001', {});
+  try {
+    assert.equal(listening.version, 'next');
+    assert.equal(playbackURL(audio, 'http://localhost/en/media/99001').searchParams.get('v'), 'next');
+    listening.update({online:true, cards:{99001:{saved_at:1, audio_version:'previous'}}});
+    assert.equal(listening.saved, false);
+  } finally {
+    listening.disconnect();
+  }
+});
+
 test('a morphed source cannot relabel the loaded recording on a Video or guest link', t => {
   const audio = Object.assign(new Player(), {paused:true, currentTime:24.5, duration:180,
     currentSrc:'http://localhost/_desktop/audio/5?v=one'});

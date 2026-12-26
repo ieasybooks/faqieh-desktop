@@ -681,7 +681,8 @@
   // request. Opening a download must leave the last live recording intact.
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
   function displayed(player) {
-    const current = $('audio', player)?.currentSrc;
+    const audio = $('audio', player);
+    const current = audio?.src || audio?.currentSrc;
     const version = current ? new URL(current).searchParams.get('v') : player.dataset.audioVersion;
     return send('displayed', {id:player.dataset.mediaShow, version:version || 'none'}).catch(warn);
   }
