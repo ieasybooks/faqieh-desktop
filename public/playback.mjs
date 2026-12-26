@@ -162,6 +162,7 @@ export class Listening {
     clearPendingPlay(player);
     if (interruptedAt != null && player.error?.code === 2) {
       this.wantsPlay = true;
+      this.automaticPause = player.paused;
       this.waitForPlayback(performance.now() - interruptedAt);
     }
     this.controller = new AbortController();
@@ -182,7 +183,12 @@ export class Listening {
       // The next Play starts a new attempt whose Pause must be honored.
       pausedByError = null;
       this.wantsPlay = true;
-      if (this.replacing && !this.stop) this.waitForPlayback();
+      // A fresh Play after WebKit drains the failed range has its own
+      // deadline. replace() clears this flag before it retries playback.
+      if (this.automaticPause && this.stop) {
+        this.clearStop();
+        this.waitForPlayback();
+      } else if (this.replacing && !this.stop) this.waitForPlayback();
       else if (this.expired || this.failed()) this.interrupted();
     });
     // WebKit can fail a <source> before metadata without setting audio.error.
@@ -218,7 +224,10 @@ export class Listening {
       // Only the automatic pause from the original failure is exempt.
       const automatic = pausedByError?.();
       pausedByError = null;
-      if (automatic) return;
+      if (automatic) {
+        this.automaticPause = true;
+        return;
+      }
       this.wantsPlay = false;
       this.clearStop();
       // Give the live player's pause listener the current clock for its
@@ -260,6 +269,7 @@ export class Listening {
   }
 
   clearStop() {
+    this.automaticPause = false;
     this.retryAt = 0;
     this.stop = null;
     clearTimeout(this.deadline);
@@ -362,6 +372,7 @@ export class Listening {
     const rate = a.playbackRate;
     cancelSeek(a);
     this.replacing = true;
+    this.automaticPause = false;
     this.seeking = false;
     this.disk = this.saved;
     this.lost = false;
@@ -414,21 +425,44 @@ export function installPlayback({ask,send,text}) {
     listening?.disconnect();
     listening = null;
   }
-  window.addEventListener('pagehide', detach);
-  document.addEventListener('turbo:before-render', detach);
-  return next => {
+  function currentPlayer() {
     const player = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
     const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
-    const hasSource = player?.src || player?.querySelector('source')?.src;
-    if (listening && (listening.audio !== player || listening.id !== id || !hasSource)) detach();
+    const source = player?.querySelector('source');
+    const url = source?.src || player?.src;
+    if (listening) {
+      const version = url && new URL(url, location.href).searchParams.get('v');
+      if (listening.audio !== player || listening.id !== id || !url || version !== listening.version ||
+          (source && source !== listening.source)) detach();
+    }
+    return {player, id, url};
+  }
+  function watchRestoredPlayer() {
+    const {player, id, url} = currentPlayer();
+    if (!listening && id && url) watchPendingPlay(player);
+  }
+  window.addEventListener('pagehide', detach);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) watchRestoredPlayer();
+  });
+  // A morph can leave the same Stimulus controller and audio element in
+  // place. Keep listening across it, including while the next poll waits.
+  document.addEventListener('turbo:before-render', event => {
+    if (event.detail?.renderMethod !== 'morph') detach();
+  });
+  document.addEventListener('turbo:render', event => {
+    if (event.detail?.renderMethod === 'morph') watchRestoredPlayer();
+  });
+  return next => {
+    const {player, id, url} = currentPlayer();
     if (!player || !id) return;
-    if (hasSource) {
+    if (url) {
       listening ||= new Listening(player, id, {confirm});
       listening.update(next);
     }
     // Video-only pages still need the manual offline pause.
     document.dispatchEvent(new CustomEvent('faqieh:playback', {detail:{
-      online:next.online, manual:next.manual, saved:listening?.saved ?? false
+      online:next.online, manual:next.manual, saved:listening?.saved ?? false, accountVersion:next.accountVersion
     }}));
   };
 }

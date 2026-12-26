@@ -503,6 +503,34 @@ test('manual play after a failed end retries at the last good position', () => {
   }
 });
 
+test('Play after a WebKit error pause gets a fresh deadline on either source', async () => {
+  for (const saved of [false, true]) {
+    for (const elapsed of [5, 31]) {
+      const {audio, listening, update, tick} = setup({saved});
+      try {
+        update(false, false);
+        audio.currentTime = 90;
+        audio.dispatchEvent(new Event('timeupdate'));
+        audio.error = {code:2};
+        audio.dispatchEvent(new Event('error'));
+        audio.currentTime = audio.duration = 180;
+        audio.ended = true;
+        audio.pause();
+        audio.dispatchEvent(new Event('ended'));
+        tick(26);
+        await audio.play();
+        tick(elapsed);
+        update(!saved, saved);
+        assert.equal(audio.paused, elapsed > 30);
+        assert.equal(audio.plays, elapsed > 30 ? 1 : 2);
+        assert.equal(audio.currentTime, 90);
+      } finally {
+        listening.disconnect();
+      }
+    }
+  }
+});
+
 test('a failed seek after waiting retries immediately and resets the pending seek', () => {
   const {audio, listening, stop, tick} = setup();
   try {
@@ -747,9 +775,53 @@ test('manual offline mode can still pause a video-only page without fetching aud
   });
   const update = installPlayback({});
   update({online:true, cards:{}});
-  update({online:false, manual:true, cards:{5:{saved_at:1, audio_version:'old'}}});
-  assert.deepEqual(events.at(-1), {online:false,manual:true,saved:false});
+  update({online:false, manual:true, accountVersion:2, cards:{5:{saved_at:1, audio_version:'old'}}});
+  assert.deepEqual(events.at(-1), {online:false,manual:true,saved:false,accountVersion:2});
   assert.equal(audio.src, undefined);
+});
+
+test('a Turbo morph keeps the retained recording covered while the next poll is delayed', async t => {
+  const audio = Object.assign(new Player(), {paused:true, currentTime:0, duration:180});
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+  const document = Object.assign(new EventTarget(), {querySelector:() => audio});
+  Object.assign(globalThis, {document, window:document, location:new URL('http://localhost/en/media/5')});
+  t.after(() => {
+    document.dispatchEvent(new Event('pagehide'));
+    for (const key of ['document','window','location']) delete globalThis[key];
+  });
+  const update = installPlayback({});
+  update({online:false, cards:{}});
+  const render = type => document.dispatchEvent(new CustomEvent(type, {detail:{renderMethod:'morph'}}));
+  render('turbo:before-render');
+  render('turbo:render');
+  await audio.play();
+  audio.currentTime = 90;
+  for (const name of ['seeking','seeked']) audio.dispatchEvent(new Event(name));
+  audio.error = {code:2};
+  audio.paused = true;
+  audio.dispatchEvent(new Event('error'));
+  audio.dispatchEvent(new Event('pause'));
+  assert.equal(playbackURL(audio, location.href).searchParams.get('t'), '90');
+  update({online:false, cards:{5:{saved_at:1, audio_version:'one'}}});
+  assert.equal(audio.currentTime, 90);
+  assert.equal(audio.paused, false);
+  assert.match(audio.src, /source=disk/);
+  audio.error = null;
+  audio.dispatchEvent(new Event('playing'));
+
+  render('turbo:before-render');
+  audio.child.src = 'http://localhost/_desktop/audio/5?v=two';
+  render('turbo:render');
+  assert.equal(audio.faqiehListening, undefined);
+  assert.ok(audio.faqiehPendingPlayback);
+  update({online:true, cards:{}});
+  assert.equal(audio.faqiehPendingPlayback, undefined);
+  document.dispatchEvent(new Event('pagehide'));
+  document.dispatchEvent(Object.assign(new Event('pageshow'), {persisted:true}));
+  assert.ok(audio.faqiehPendingPlayback);
+  update({online:true, cards:{}});
+  document.dispatchEvent(new CustomEvent('turbo:before-render', {detail:{renderMethod:'replace'}}));
+  assert.equal(audio.faqiehListening, undefined);
 });
 
 test('the pending player seek wins over an empty clock on manual Play or an idle reload', async () => {
