@@ -5,7 +5,12 @@ Werb.configure do |app|
   app.identifier = "com.faqieh.desktop.online"
   app.version = ENV.fetch("FAQIEH_VERSION") do
     version = JSON.parse(File.read(File.join(__dir__, ".release-please-manifest.json"))).fetch(".")
-    version == "0.0.0" ? JSON.parse(File.read(File.join(__dir__, "release-please-config.json"))).fetch("initial-version") : version
+    # Release Please rewrites quoted version numbers in this file.
+    if version.split(".").all?("0")
+      JSON.parse(File.read(File.join(__dir__, "release-please-config.json"))).fetch("initial-version")
+    else
+      version
+    end
   end
 
   ignore = %w[
