@@ -260,9 +260,10 @@ async function testDisplayedSelection() {
   player.dataset.audioVersion = version;
   const select = audioVersion => player.dispatchEvent(new CustomEvent('media-player:source-changed',
     {bubbles:true, detail:{audioVersion}}));
-  let outgoing = true, dropped = 0, rendered = false;
+  let outgoing = true, dropped = 0, rendered = false, reports = 0;
   window.fetch = async (url, options) => {
     if (url === '/_desktop/displayed') {
+      reports++;
       if (outgoing) {
         outgoing = false;
         select('');
@@ -276,13 +277,14 @@ async function testDisplayedSelection() {
   try {
     delete document.body.dataset.local;
     document.body.append(player);
-    history.replaceState(history.state, '', path);
     const newBody = document.createElement('body');
     newBody.append(player.cloneNode());
+    const ready = window.faqiehDesktop.preparePlayer(newBody, () => history.replaceState(history.state, '', path));
+    if (!await ready) throw Error('Could not confirm the incoming player before animation');
     const detail = {newBody, renderMethod:'replace', render() { rendered = true; }};
     document.dispatchEvent(new CustomEvent('turbo:before-render', {detail}));
     await detail.render(document.body, newBody);
-    if (!rendered || outgoing || dropped) throw Error('Outgoing player interrupted replacement');
+    if (!rendered || outgoing || dropped || reports !== 1) throw Error('Expected one report for the incoming player');
     select('');
     const pending = () => new URL(location.href).searchParams.get('desktop_recording');
     if (pending() !== 'none') throw Error('Immediate reload could open a different recording');

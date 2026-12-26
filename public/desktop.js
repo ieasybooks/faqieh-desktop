@@ -30,6 +30,7 @@
   const savedSearch = () => $('[data-global-search-url-value^="/_desktop/"]');
   window.faqiehDesktop = {
     openExternal(url) { send('external', {url}).catch(warn); },
+    preparePlayer,
     get searchStorage() {
       if (local() || state?.online === false || savedSearch()) return searchStorage;
     }
@@ -693,6 +694,7 @@
   // request. Opening a download must leave the last live recording intact.
   let display = {document:Number(document.documentElement.dataset.desktopDocument), sequence:0};
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
+  const replacements = new WeakMap();
   let outgoingBody;
   let visit = new AbortController();
 
@@ -722,6 +724,18 @@
   }
   const initialPlayer = displayedPlayer(document.body);
   if (initialPlayer) pendingRecording(initialPlayer.dataset.mediaShow);
+
+  // The live site's navigation adapter can wait before capturing the old
+  // page for animation. Keep its confirmation for Turbo's actual render.
+  function preparePlayer(body, changeHistory) {
+    const player = displayedPlayer(body);
+    if (!player) return;
+    changeHistory();
+    outgoingBody = document.body;
+    const ready = displayed(player, true);
+    replacements.set(body, {ready, signal:visit.signal});
+    return ready;
+  }
 
   async function displayed(player, replacement = false, selected) {
     const {signal} = visit;
@@ -787,7 +801,8 @@
     const {newBody, render} = event.detail;
     const player = displayedPlayer(newBody);
     if (!player) return;
-    const {signal} = visit;
+    const prepared = replacements.get(newBody);
+    const {signal} = prepared || visit;
     event.detail.render = async function(...args) {
       if (signal.aborted) return;
       if (event.detail.renderMethod !== 'morph') {
@@ -795,7 +810,8 @@
         // player must not supersede the incoming player, even on Back.
         outgoingBody = document.body;
         try {
-          if (await displayed(player, true) && !signal.aborted) return await render.apply(this, args);
+          const ready = await (prepared?.ready ?? displayed(player, true));
+          if (ready && !signal.aborted) return await render.apply(this, args);
           return;
         } finally {
           if (!signal.aborted) outgoingBody = null;
@@ -803,7 +819,7 @@
       }
       await render.apply(this, args);
       const retained = displayedPlayer(document.body);
-      if (retained && !signal.aborted) await displayed(retained).catch(warn);
+      if (retained && !signal.aborted) displayed(retained).catch(warn);
     };
   });
   function cancelPoll() {
