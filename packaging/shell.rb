@@ -15,6 +15,7 @@ module Shell
         ffi_func :GetExitCodeProcess, [:ptr, :ptr], :bool
         ffi_func :CloseHandle, [:ptr], :bool
         ffi_func :MoveFileW, [:ptr, :ptr], :bool
+        ffi_func :RemoveDirectoryW, [:ptr], :bool
         ffi_read_u32 :exit_code, 0
     SPINEL
     # The uninstall command runs after the shell exits. Only that child
@@ -157,7 +158,16 @@ module Shell
             Setup.refuse_removal(name, check, silent, false)
           end
         end
-        if replacing && (!File.exist?("#{destination}\\installed.txt") || !WinSetup.MoveFileW(wide(destination), wide(previous)))
+        if replacing && !File.exist?("#{destination}\\installed.txt")
+          # An uninstall can leave an empty folder. Never move it aside for
+          # recursive cleanup: a personal file may have arrived since inspection.
+          unless WinSetup.RemoveDirectoryW(wide(destination))
+            Setup.remove_setup_folder(home)
+            Setup.refuse_removal(name, 7, silent, false)
+          end
+          replacing = false
+        end
+        if replacing && !WinSetup.MoveFileW(wide(destination), wide(previous))
           Setup.remove_setup_folder(home)
           Desktop.alert(name, "Close Faqieh and run Setup again.") unless silent
           exit 1

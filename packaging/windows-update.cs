@@ -17,15 +17,27 @@ class FaqiehUpdate
     static int CheckInstallation(string root, bool uninstall)
     {
         try {
+            var home = new DirectoryInfo(root);
+            if ((home.Attributes & FileAttributes.ReparsePoint) != 0) return InspectionFailed;
+            string inventory = Path.Combine(root, "installed.txt");
+            try {
+                if ((File.GetAttributes(inventory) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    return InspectionFailed;
+            } catch (FileNotFoundException) {
+                // Uninstall keeps personal entries and removes the inventory.
+                // Only Setup can reuse the directory, and only if it is empty.
+                if (uninstall) return InspectionFailed;
+                foreach (FileSystemInfo entry in home.EnumerateFileSystemInfos()) return PersonalFiles;
+                return 0;
+            }
             var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "installed.txt" };
-            foreach (string entry in File.ReadAllLines(Path.Combine(root, "installed.txt")))
+            foreach (string entry in File.ReadAllLines(inventory))
                 installed.Add(entry.TrimEnd('/'));
             var pending = new Stack<DirectoryInfo>();
-            var home = new DirectoryInfo(root);
             pending.Push(home);
             while (pending.Count > 0) {
                 DirectoryInfo folder = pending.Pop();
-                if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return InspectionFailed;
+                if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return PersonalFiles;
                 foreach (FileSystemInfo entry in folder.EnumerateFileSystemInfos()) {
                     if (folder == home && !installed.Contains(entry.Name)) {
                         // Uninstall only removes the listed files and folders.

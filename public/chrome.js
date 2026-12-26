@@ -83,3 +83,56 @@ export async function showDialog({title, message, label, danger, items, size, si
   heading.focus({preventScroll:true});
   return dialog;
 }
+
+export function appUpdate(update, online, {text, toast, retry = false}) {
+  const $ = selector => document.querySelector(selector);
+  const output = $('[data-update-status]');
+  const failure = {
+    install_failed: text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.'),
+    installation_files: text('انقل أي مكتبات أو ملفات شخصية من مجلد تثبيت فقيه إلى مكان آخر، ثم أعد المحاولة.','Move any libraries or personal files out of the Faqieh installation folder, then retry.'),
+    inspection_failed: text('تعذّر فحص مجلد التثبيت. شغّل برنامج تثبيت فقيه مجددًا لإصلاح التطبيق.','Could not check the installation folder. Run Faqieh Setup again to repair the app.')
+  }[update.status];
+  const failed = !!failure;
+  const reopen = update.status === 'restart';
+  const move = ['move_app','reinstall'].includes(update.status);
+  const destination = update.status === 'reinstall'
+    ? text('أعد تثبيت فقيه في المجلد الافتراضي لتلقّي التحديثات.','Reinstall Faqieh in its default folder to receive updates.')
+    : text('انقل تطبيق فقيه إلى مجلد يمكنك الكتابة فيه، ثم افتحه مجددًا لتثبيت التحديث.','Move Faqieh to a writable folder and reopen it to install the update.');
+  if (output) {
+    const labels = {
+      apt: text('يتولّى مدير تحديثات النظام تحديث فقيه.','Your system updater manages Faqieh updates.'),
+      current: text('لديك أحدث إصدار.','Faqieh is up to date.'),
+      checking: text('جارٍ التحقق من التحديثات…','Checking for updates…'),
+      development: text('نسخة تجريبية','Development build'),
+      error: text('تعذّر إكمال التحديث. أعد المحاولة.','Update failed. Try again.'),
+      installing: text('جارٍ تثبيت التحديث…','Installing update…')
+    };
+    const candidate = update.status === 'apt' && update.available ? ' · ' + update.available : '';
+    output.textContent = failed || move || reopen || update.status === 'ready' ? update.version : update.version + ' · ' + labels[update.status] + candidate;
+    const check = $('[data-update-check]');
+    check.hidden = ['development','apt','ready','installing','restart'].includes(update.status);
+    check.disabled = !online || update.status === 'checking';
+  }
+  const ready = $('#desktop-update');
+  if (!failed && !move && !reopen && update.status !== 'ready') return ready?.remove();
+  if (ready?.dataset.status === update.status && ready.dataset.version === update.available) {
+    if (retry && failure) toast(failure);
+    return;
+  }
+  ready?.remove();
+  const notice = document.createElement('aside');
+  notice.id = 'desktop-update';
+  notice.dataset.status = update.status;
+  notice.dataset.version = update.available;
+  notice.setAttribute('role','status');
+  notice.textContent = reopen
+    ? text('تم تحديث فقيه. أغلق التطبيق وافتحه مجددًا لاستخدام الإصدار الجديد.','Faqieh was updated. Quit and reopen it to use the new version.')
+    : move ? destination : failed ? failure : text('تحديث فقيه جاهز','Faqieh update ready') + ' · ' + update.available;
+  if (output) output.after(notice);
+  else document.body.append(notice);
+  if (move || reopen) return;
+  const restart = document.createElement('button');
+  restart.dataset.installUpdate = '';
+  restart.textContent = failed ? text('إعادة محاولة التثبيت','Retry installation') : text('إعادة التشغيل والتحديث','Restart and update');
+  notice.append(restart);
+}

@@ -128,6 +128,12 @@ class UpdatesTest < DesktopTest
     previous.poll(manual: true).join
     assert_equal :installation_files, previous.state[:status]
     assert_nil previous.launched
+    assert_nil @profile.get("install_target")
+    previous.poll(manual: true).join
+    assert_equal :installation_files, previous.state[:status]
+    previous.inspection = 0
+    previous.poll(manual: true).join
+    assert_equal :ready, previous.state[:status]
   end
 
   def test_replacement_keeps_the_receipt_until_the_new_window_reads_state

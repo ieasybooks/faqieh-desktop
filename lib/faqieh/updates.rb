@@ -81,8 +81,9 @@ module Faqieh
         Release.verify!(package, entry, @key)
         # Keep the window open and the verified package available for retry.
         # The updater checks again after the window and server have stopped.
-        if (issue = installation_issue)
-          @status = issue
+        if (@blocked = installation_issue)
+          @profile.set("install_target", nil)
+          @status = @blocked
           return
         end
         @profile.set("install_target", entry["version"])
@@ -139,8 +140,15 @@ module Faqieh
         target = File.expand_path("Programs/Faqieh", ENV["LOCALAPPDATA"])
         return :reinstall unless target.casecmp?(File.expand_path(ENV["WERB_ROOT"]))
       end
-      return :ready unless @profile.get("install_target") == @pending["version"]
-      installation_issue || :install_failed
+      attempted = @profile.get("install_target") == @pending["version"]
+      return :ready unless attempted || @blocked
+      if (@blocked = installation_issue)
+        # The installer refused before replacement. A later clean inspection
+        # should offer the verified update again, without a rollback warning.
+        @profile.set("install_target", nil)
+        return @blocked
+      end
+      attempted ? :install_failed : :ready
     end
 
     def load_pending

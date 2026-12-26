@@ -143,6 +143,20 @@ begin
 ensure
   File.rename("#{installed_helper}.missing", installed_helper)
 end
+inventory = File.join(root, "installed.txt")
+File.rename(inventory, "#{inventory}.original")
+begin
+  Dir.mkdir(inventory)
+  expect_exit(8, helper, "--check-installation", root)
+  expect_exit(8, setup, "--silent")
+  expect_exit(8, env, helper, root, setup, version, digest, "2147483647", "2147483647")
+  raise "Inspection failure disturbed the installation" unless previous_build.call
+ensure
+  Dir.rmdir(inventory) if File.directory?(inventory)
+  File.rename("#{inventory}.original", inventory)
+end
+system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+       "-Command", wait_for_exit, exception: true)
 personal = File.join(root, "notes.txt")
 File.write(personal, "keep")
 expect_exit(7, helper, "--check-installation", root)
@@ -242,6 +256,17 @@ uninstall = wait_for_exit + <<~'POWERSHELL'
   }
   if (!$window.WaitForExit(45000)) { throw 'Faqieh did not exit before uninstall' }
   Wait-FaqiehExit
+  # Uninstall keeps top-level personal files. Setup should explain what to
+  # move, then recover from the empty directory without an inventory.
+  $notes = Join-Path $root 'notes.txt'
+  [IO.File]::WriteAllText($notes, 'keep')
+  Start-Process -Wait -FilePath $exe -ArgumentList '--uninstall','--silent'
+  if (Test-Path (Join-Path $root 'installed.txt')) { throw 'Uninstall left its inventory' }
+  $attempt = Start-Process -Wait -PassThru -FilePath $env:FAQIEH_TEST_SETUP -ArgumentList '--silent'
+  if ($attempt.ExitCode -ne 7 -or [IO.File]::ReadAllText($notes) -ne 'keep') { throw 'Wrong reinstall refusal' }
+  Remove-Item -LiteralPath $notes
+  $attempt = Start-Process -Wait -PassThru -FilePath $env:FAQIEH_TEST_SETUP -ArgumentList '--silent'
+  if ($attempt.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Empty folder blocked reinstall' }
   Start-Process -Wait -FilePath $exe -ArgumentList '--uninstall','--silent'
   foreach ($path in $paths) {
     if (Test-Path -LiteralPath $path) { throw "Left after uninstall: $path" }
