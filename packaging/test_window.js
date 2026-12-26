@@ -105,18 +105,24 @@ async function testWindow(nativeClicks, stream) {
 async function testAccountPolling() {
   const original = window.fetch;
   const report = step => original('/window-test?' + new URLSearchParams({step}));
-  let polls = 0;
+  let ready = false, polls = 0;
   try {
     const form = document.forms[0];
-    form.elements.email.value = 'reader@example.test';
     window.fetch = async (url, options) => {
+      if (!String(url).startsWith('/_desktop/state?')) return original(url, options);
       // The cookie is set only by the 204. A response from a state poll
       // started before the form submitted must not count as a recovery.
-      const after = String(url).startsWith('/_desktop/state?') && document.cookie.includes('window_no_content=1');
+      const after = document.cookie.includes('window_no_content=1');
       const response = await original(url, options);
+      if (response.ok) ready = true;
       if (after && response.ok) polls++;
       return response;
     };
+    // Let WebKit finish opening the form before starting another document
+    // navigation. Verify polling works on this page before testing recovery.
+    for (let i = 0; !ready && i < 100; ++i) await new Promise(resolve => setTimeout(resolve, 100));
+    if (!ready) throw Error('No state poll on the sign-in form before submission');
+    form.elements.email.value = 'reader@example.test';
     form.requestSubmit();
     for (let i = 0; i < 100; ++i) {
       if (polls >= 2 && form.isConnected && form.elements.email.value === 'reader@example.test') {
@@ -124,7 +130,8 @@ async function testAccountPolling() {
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    throw Error('Status polling stopped after a 204 on the sign-in form');
+    throw Error('Expected two state polls after sign-in 204, got ' + polls +
+      ', cookie=' + document.cookie.includes('window_no_content=1') + ', visibility=' + document.visibilityState);
   } catch (error) {
     await report(String(error));
   } finally {

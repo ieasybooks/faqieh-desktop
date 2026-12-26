@@ -63,7 +63,10 @@ if ARGV.first == "--inside"
   end
   requests = []
   server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [],
-    RequestCallback: ->(req, _) { requests << req.path unless requests.include?(req.path) },
+    RequestCallback: ->(req, _) {
+      request = "#{req.request_method} #{req.path}"
+      requests << request unless requests.include?(request)
+    },
     MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge("woff2" => "font/woff2", "js" => "text/javascript"))
   catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { profile.offline? })
   app = Faqieh::App.new(server, profile, catalog:)
@@ -89,9 +92,9 @@ if ARGV.first == "--inside"
       end
       driver = nil
       server.mount_proc("/_desktop/desktop.js") do |_, res|
-        res["Content-Type"] = "text/javascript"
+        res["Content-Type"] = "text/javascript; charset=utf-8"
         res.body = File.read("public/desktop.js") + "\n;" + File.read(File.join(__dir__, "test_window.js")) +
-          "\nif (location.pathname === '/en/users/sign_in') testAccountPolling();" +
+          "\nif (location.pathname === '/en/users/sign_in') window.addEventListener('pageshow', testAccountPolling, {once:true});" +
           "\nelse document.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
       end
       server.mount_proc("/en/users/sign_in") do |req, res|
@@ -99,10 +102,12 @@ if ARGV.first == "--inside"
           raise "Missing form input" unless req.query["email"] == "reader@example.test"
           res["Set-Cookie"] = "window_no_content=1; SameSite=Strict; Path=/"
           res.status = 204
+          warn "Sign-in form returned 204 at #{Time.now.utc}"
         else
-          res["Content-Type"] = "text/html"
+          res["Set-Cookie"] = "window_no_content=; Max-Age=0; Path=/"
+          res["Content-Type"] = "text/html; charset=utf-8"
           res.body = <<~HTML
-            <!doctype html><html lang="en"><head><script defer src="/_desktop/desktop.js"></script></head>
+            <!doctype html><html lang="en"><head><title>Sign in</title><script defer src="/_desktop/desktop.js"></script></head>
             <body><form method="post" action="/en/users/sign_in">
               <input name="email" type="email" required><button>Sign in</button>
             </form></body></html>
@@ -140,7 +145,7 @@ if ARGV.first == "--inside"
       expected.insert(1, "sign-in") if input_port
       expected.insert(1, "stream") if stream
       unless clicked && status == expected
-        raise "Offline window failed: #{status.inspect}, requested paths: #{requests.inspect}"
+        raise "Offline window failed: #{status.inspect}, requests: #{requests.inspect}"
       end
       puts "Native window on #{RUBY_PLATFORM}: #{status.join(", ")}"
       exit
