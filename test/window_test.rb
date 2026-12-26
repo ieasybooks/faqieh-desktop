@@ -6,10 +6,14 @@ class WindowTest < DesktopTest
     save
     @library.close
     @profile.set("offline", "1")
+    @profile.set("updates_at", Time.now.to_i)
     @server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
     @port = @server.config[:Port]
-    @catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { @profile.offline? })
+    @catalog = Faqieh::Catalog.new("https://faqieh.test", offline: -> { @profile.offline? })
     @catalog.define_singleton_method(:reachable?) { true }
+    # A successful probe also wakes the background feed. Only serve requests
+    # for which the test supplies a response.
+    @catalog.define_singleton_method(:request) { |*| raise Faqieh::Catalog::Offline }
     @app = Faqieh::App.new(@server, @profile, catalog: @catalog)
     @server.mount "/", Faqieh::App, @app
     @app.start
