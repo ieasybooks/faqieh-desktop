@@ -228,8 +228,8 @@
     "The library moved. Some files may remain in the old folder. Check them before deleting them."
   ],
   "move_incomplete": [
-    "هذه النسخة من محاولة نقل سابقة. أعد توصيل القرص الذي يحتوي على مكتبتك الحالية أو افتح مجلدها.",
-    "This copy is from an earlier move. Reconnect the drive with your current library or open its folder."
+    "قد يكون هذا المجلد نسخة غير مكتملة من محاولة نقل سابقة. احتفظ بجميع المجلدات وأعد توصيل القرص الأصلي أو افتح مجلد مكتبتك الحالية.",
+    "This folder may be an incomplete copy from an earlier move. Keep all copies and reconnect the original drive or open your current library folder."
   ],
   "library_changed": [
     "تغيّر مجلد المكتبة. أعد توصيل القرص الأصلي أو اختر «فتح مكتبة موجودة» لاستخدام نسخة احتياطية استعدتها.",

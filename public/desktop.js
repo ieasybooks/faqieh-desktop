@@ -467,7 +467,14 @@
       changingLibrary = true;
       for (const item of all('[data-move],[data-existing],[data-restore],[data-create-library]')) item.disabled = true;
       try {
-        const result = await send('library', {action});
+        let result = await send('library', {action});
+        while (action === 'restore' && result.confirmation) {
+          const message = text('يحتوي هذا المجلد على نسخة مختلفة من المكتبة، وقد تكون أقدم. هل تريد استعادتها واستخدامها بدلاً من النسخة الحالية؟',
+            'This folder contains a different copy of your library. It may be older. Restore it and use it in place of your current copy?');
+          const title = text('استعادة المكتبة','Restore library');
+          if (!await ask(message + ' \u2066' + result.folder + '\u2069', text('استعادة هذه النسخة','Restore this copy'), {title})) return;
+          result = await send('library', {action, confirmation:result.confirmation});
+        }
         if (!result.canceled) location.replace(root + 'downloads');
       } catch (error) {
         if (error.error !== 'library' || error.message === 'library') throw error;

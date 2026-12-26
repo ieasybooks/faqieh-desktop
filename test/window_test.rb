@@ -542,6 +542,29 @@ class WindowTest < DesktopTest
     assert_equal false, state["online"]
   end
 
+  def test_restoring_a_different_copy_requires_confirmation_from_the_window
+    path = @profile.library_path
+    @app.instance_variable_get(:@storage).damaged
+    marker = SecureRandom.hex(16)
+    File.write(File.join(path, "library.id"), "Faqieh #{marker}")
+    catalog = File.join(path, "library.sqlite3")
+    File.write(catalog, "damaged")
+    headers = {"Cookie" => @cookie, "Origin" => @origin}
+    url = URI("#{@origin}/_desktop/library")
+    submit = ->(confirmation) do
+      response = Net::HTTP.post(url, JSON.generate(action: "restore", confirmation:), headers)
+      assert_equal "200", response.code
+      JSON.parse(response.body)
+    end
+    prompt = submit.call(nil)
+    assert_equal path, prompt.fetch("folder")
+    assert_equal "damaged", File.read(catalog)
+    refute_equal marker, @profile.get("library_copy")
+    refute submit.call(prompt.fetch("confirmation")).key?("confirmation")
+    assert_equal marker, @profile.get("library_copy")
+    assert @app.library.saved(268454)
+  end
+
   def test_library_is_exclusive_to_the_authorized_window
     assert_equal "403", Net::HTTP.post_form(@launch, @form).code
     assert_equal "403", get("downloads").code

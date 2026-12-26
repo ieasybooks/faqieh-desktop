@@ -501,7 +501,9 @@ module Faqieh
         folder = Dialog.folder
         return json(res, {canceled: true}) unless folder
         @storage.public_send(data.fetch("action"), folder)
-      when "restore" then @storage.restore
+      when "restore"
+        prompt = @storage.restore(confirmation: data["confirmation"])
+        return json(res, prompt) if prompt
       else raise ArgumentError
       end
       @storage.use { json(res, state) }

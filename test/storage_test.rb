@@ -848,7 +848,16 @@ class StorageTest < DesktopTest
     mount
     assert_equal "damaged", @storage.issue
     refute_equal another, @profile.get("library_copy")
-    @storage.restore
+    prompt = @storage.restore
+    assert_equal path, prompt.fetch(:folder)
+    assert_equal "damaged catalog", File.read(File.join(path, "library.sqlite3"))
+    refute_equal another, @profile.get("library_copy")
+    File.write(File.join(path, "library.id"), "Faqieh #{SecureRandom.hex(16)}")
+    changed = @storage.restore(confirmation: prompt.fetch(:confirmation))
+    refute_equal prompt, changed
+    assert_equal "damaged catalog", File.read(File.join(path, "library.sqlite3"))
+    File.write(File.join(path, "library.id"), "Faqieh #{another}")
+    @storage.restore(confirmation: prompt.fetch(:confirmation))
     assert @storage.library.saved(268454)
     assert_equal another, @profile.get("library_copy")
   end
@@ -903,6 +912,64 @@ class StorageTest < DesktopTest
     assert_nil @profile.get("move_leftover")
   end
 
+  def test_move_leaves_a_link_named_like_an_archive_with_a_notice
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    save
+    mount
+    path = @profile.library_path
+    personal = File.join(@dir, "notes")
+    File.write(personal, "keep")
+    name = "library.id.damaged-0123456789ab"
+    File.symlink(personal, File.join(path, name))
+    @storage.move(@dir)
+    assert @storage.library.saved(268454)
+    assert File.symlink?(File.join(path, name))
+    refute File.exist?(File.join(@profile.library_path, name))
+    assert_equal "keep", File.read(personal)
+    assert_includes @profile.move_paths("move_leftover"), File.realpath(path)
+  end
+
+  def test_retry_carries_a_marker_repaired_after_the_final_rename
+    target = interrupt_verified_move
+    from = @profile.library_path
+    File.write(File.join(from, "library.id"), "damage after rename")
+    @storage.poll
+    @storage.open(from)
+    archive = File.basename(Dir[File.join(from, "library.id.damaged-*")].fetch(0))
+    @storage.move(@dir)
+    assert_equal target, @profile.library_path
+    assert_equal "damage after rename", File.read(File.join(target, archive))
+    refute File.exist?(File.join(from, archive))
+    assert_nil @profile.get("move_leftover")
+  end
+
+  def test_an_explicit_open_preserves_unknown_marker_bytes_after_a_remount
+    save
+    mount
+    @storage.stop
+    path = @profile.library_path
+    File.rename(path, "#{path}.before")
+    FileUtils.cp_r("#{path}.before", path)
+    File.write(File.join(path, "library.id"), "unknown damage")
+    mount
+    assert_equal "library_identity", @storage.issue
+    @storage.open(path)
+    assert @storage.library.saved(268454)
+    assert_equal "unknown damage", File.read(Dir[File.join(path, "library.id.damaged-*")].fetch(0))
+  end
+
+  def test_a_stale_source_receipt_is_preserved_and_replaced_before_moving
+    save
+    mount
+    from = @profile.library_path
+    stale = "Faqieh #{SecureRandom.hex(16)}"
+    File.write(File.join(from, "library.source"), stale)
+    @storage.move(@dir)
+    refute File.exist?(File.join(from, "library.source"))
+    assert_equal stale, File.read(Dir[File.join(@profile.library_path, "library.source.damaged-*")].fetch(0))
+    assert_nil @profile.get("move_leftover")
+  end
+
   def test_restore_confirms_the_recovery_database_when_the_catalog_and_identity_are_lost
     save
     mount
@@ -921,7 +988,7 @@ class StorageTest < DesktopTest
   end
 
   %w[library.id library.copy].each do |name|
-    [nil, "\0" * 39, "unrecognized"].each_with_index do |contents, index|
+    [nil, "\0" * 39, "unrecognized", "unexpected" * 512].each_with_index do |contents, index|
       next if !contents && name == "library.copy"
       define_method("test_retry_after_interrupted_#{name.tr('.', '_')}_creation_#{index}") do
         save
@@ -970,6 +1037,29 @@ class StorageTest < DesktopTest
       assert_nil @profile.get("move_partial")
       assert @storage.library.saved(268454)
     end
+  end
+
+  def test_retry_preserves_the_whole_staging_folder_when_its_receipt_conflicts
+    save
+    mount
+    from = @profile.library_path
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    staging = "#{target}.123.part"
+    Dir.mkdir(staging)
+    token = SecureRandom.hex(16)
+    @storage.send(:mark_copy, staging, token, "library.id")
+    @storage.send(:copy_files, from, staging)
+    @storage.send(:mark_copy, staging, SecureRandom.hex(16))
+    @profile.set("move_copy", JSON.generate(from:, target:, staging:, token:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, staging)))
+    @storage.stop
+    mount
+    files = -> { Dir.glob("#{staging}/**/*").select { File.file?(it) }.to_h { [it, File.binread(it)] } }
+    before = files.call
+    @storage.move(@dir)
+    assert @storage.library.saved(268454)
+    assert_equal before, files.call
+    assert_includes @profile.move_paths("move_partial"), staging
   end
 
   def test_opening_an_interrupted_destination_without_the_source_still_needs_a_receipt

@@ -222,20 +222,36 @@ module Faqieh
       [[from, target], [target, from]].each do |original, copy|
         # Only managed entries are moved. Extra files on the source (for
         # example .DS_Store) stay there, but check the entire destination.
-        each_copy(original, copy, entries: copy == from ? copy_entries(from) : nil) do |a, b|
+        each_copy(original, copy, entries: copy == from ? COPY_ENTRIES : nil) do |a, b|
           next if markers.include?(b)
           raise Blocked, "move_changed" unless File.file?(a) && !File.symlink?(a) && FileUtils.compare_file(a, b)
         end
       end
+      # Repairing a marker after the final rename can add an archive to
+      # the source. Carry it over only after verifying both libraries.
+      marker_archives(from).each do |name|
+        file = File.join(target, name)
+        next if File.file?(file) && !File.symlink?(file)
+        raise Blocked, "move_changed" unless token && verified_copy?(target, token)
+        copy_archive(File.join(from, name), file)
+      end
     end
 
-    def restore
+    def restore(confirmation: nil)
       use do
         raise ArgumentError if moving? || issue != "damaged"
         begin
           path, id = @profile.library_path, @profile.get("library_id")
-          check_retired(path, id, restoring: true) if id
           lease = lock_library(path)
+          check_retired(path, id, restoring: true) if id
+          expected = @profile.get("library_copy")
+          token = copy_identity(path)
+          if expected && expected != token && (token || !original_files?(path, restoring: true))
+            # Bind consent to this copy. A different drive may appear at
+            # the same path while the confirmation dialog is on screen.
+            copy = JSON.generate([path, id, token, library_files(path)])
+            return {confirmation: copy, folder: path} unless copy == confirmation
+          end
           check_journal_paths(path)
           # A first launch can find a damaged default library before the
           # profile has ever registered it. Use only its own backup identity.
@@ -253,7 +269,8 @@ module Faqieh
           Recovery.restore(path, id) unless healthy_catalog?(path, id)
           candidate = load_existing(path, id, lease:)
           lease = nil
-          replace(candidate, opening: true, restoring: true)
+          replace(candidate, opening: true)
+          nil
         ensure
           lease&.close
         end
@@ -348,7 +365,12 @@ module Faqieh
     # the usual markers are lost. It never participates in automatic opening.
     def remember_source(path, token)
       file = File.join(path, "library.source")
-      return if !token || File.exist?(file) || File.symlink?(file)
+      return if !token || File.symlink?(file)
+      if File.exist?(file)
+        previous = copy_token(path, "library.source")
+        return if !previous || previous == token
+        File.rename(file, "#{file}.damaged-#{SecureRandom.hex(6)}")
+      end
       mark_copy(path, token, "library.source")
     rescue SystemCallError, IOError
       # A full volume can still be moved. File IDs remain the fallback.
@@ -362,18 +384,13 @@ module Faqieh
       file = File.join(path, name)
       return false if File.symlink?(file) || !File.file?(file) || identity(path) != expected
       contents = File.binread(file, 40).to_s
-      return false if contents.bytesize > 39
       return false if (found = copy_token(path, name)) && found != token
       unless "Faqieh #{token}".start_with?(contents)
         backup = File.join(from, "#{name}.damaged-#{SecureRandom.hex(6)}")
-        File.open(backup, "wbx", 0o600) do |out|
-          out.write(contents)
-          out.fsync
-        end
-        sync_directory(from)
-        return false unless FileUtils.compare_file(file, backup)
+        copy_archive(file, backup)
       end
       return false unless identity(path) == expected && !File.symlink?(file) && File.binread(file, 40).to_s == contents
+      return false if backup && !FileUtils.compare_file(file, backup)
       File.unlink(file)
       true
     end
@@ -485,6 +502,9 @@ module Faqieh
     def clean_staging(previous, from, expected)
       return false if File.symlink?(previous) || identity(previous) != expected
       token = pending_move&.dig("token")
+      # A complete receipt from a different move rules out cleaning any
+      # part of this folder, even if the identity still matches.
+      return false if token && (receipt_token = copy_token(previous)) && receipt_token != token
       if token && copy_identity(previous) != token
         # Before the first marker is durable no files have been copied.
         unless Dir.empty?(previous)
@@ -739,29 +759,30 @@ module Faqieh
       end
     end
 
-    def repair_identity(path, opening, restoring:)
+    def repair_identity(candidate, opening)
+      path = candidate.directory
       marker = File.join(path, "library.id")
       return unless File.exist?(marker) || File.symlink?(marker)
       raise Blocked, "library_identity" if File.symlink?(marker) || !File.file?(marker)
       return File.unlink(marker) if File.zero?(marker)
 
-      # Preserve torn writes. For unrecognized content require both an
-      # explicit selection and the registered catalog and recovery files.
+      # A remount can change all file IDs. Explicit Open and Restore have
+      # already checked the catalog UUID and excluded unfinished moves.
       contents = File.binread(marker, 40).to_s
       managed = contents.match?(/\A(?:Faqieh [0-9a-f]{0,32}|\x00{1,39})\z/) ||
         ("Faqieh ".start_with?(contents) && !contents.empty?) ||
-        (File.identical?(path, @profile.library_path) && original_files?(path, restoring:))
+        (File.identical?(path, @profile.library_path) && candidate.get("uuid") == @profile.get("library_id"))
       raise Blocked, "library_identity" unless opening && managed
       File.rename(marker, "#{marker}.damaged-#{SecureRandom.hex(6)}")
     end
 
-    def replace(candidate, issue = nil, moved_from: nil, opening: false, restoring: false)
+    def replace(candidate, issue = nil, moved_from: nil, opening: false)
       return if issue && issue == @issue
       unless issue
         file_id = identity(File.join(candidate.directory, "library.sqlite3"))
         token = copy_identity(candidate.directory)
         if !candidate.read_only? && (!moved_from || token) && !copy_token(candidate.directory, "library.id")
-          repair_identity(candidate.directory, opening, restoring:)
+          repair_identity(candidate, opening)
           token ||= copy_token(candidate.directory)
           source = copy_token(candidate.directory, "library.source")
           token ||= source if source == @profile.get("library_copy") && File.identical?(candidate.directory, @profile.library_path)
@@ -804,17 +825,28 @@ module Faqieh
       @on_activate&.call(@downloads)
     end
 
-    def copy_entries(path)
-      archives = Dir.children(path).select do |name|
-        name.match?(/\Alibrary\.(?:id|copy)\.damaged-[a-f0-9]{12}\z/) && File.file?(File.join(path, name))
+    def marker_archives(path)
+      Dir.children(path).select do |name|
+        next unless name.match?(/\Alibrary\.(?:id|copy|source)\.damaged-[a-f0-9]{12}\z/)
+        file = File.join(path, name)
+        !File.symlink?(file) && File.file?(file)
       end
-      archives + COPY_ENTRIES
+    end
+
+    def copy_archive(source, target)
+      raise ArgumentError if File.symlink?(source)
+      File.open(target, "wbx", 0o600) do |out|
+        IO.copy_stream(source, out)
+        out.fsync
+      end
+      sync_directory(File.dirname(target))
+      raise Blocked, "move_changed" unless FileUtils.compare_file(source, target)
     end
 
     def copy_files(from, target)
       # A staging folder must not have an openable catalog until the media
       # and recovery files have been copied, even if the folder is renamed.
-      copy_entries(from).each do |name|
+      (marker_archives(from) + COPY_ENTRIES).each do |name|
         original = File.join(from, name)
         next unless File.exist?(original)
         raise ArgumentError if File.symlink?(original)
