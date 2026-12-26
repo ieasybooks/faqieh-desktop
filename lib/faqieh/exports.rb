@@ -115,10 +115,11 @@ module Faqieh
         end
       end
       source = meta.fetch("audio") || raise(ArgumentError)
+      type = Library.audio_type(source)
       uri = URI(source.fetch("url"))
       Tempfile.create(["faqieh", ".webm"], binmode: true) do |file|
         @catalog.request(uri, Net::HTTP::Get.new(uri)) do |response|
-          raise Catalog::Failure unless response.code == "200" && response.content_type.start_with?("audio/")
+          raise Catalog::Failure unless response.code == "200" && Library.media_type(response.content_type) == type
           copy_response(response, file)
         end
         file.close

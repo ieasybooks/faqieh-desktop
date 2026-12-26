@@ -39,11 +39,12 @@ class ExportsTest < DesktopTest
   def test_a_remote_clip_checks_the_manifest_before_encoding_or_replacing_the_destination
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
     body = "wrong"
-    audio = {"bytes" => 5, "checksum" => Digest::MD5.base64digest("right"), "url" => "https://files.faqieh.com/file.webm"}
+    type = "audio/webm"
+    audio = {"type" => type, "bytes" => 5, "checksum" => Digest::MD5.base64digest("right"), "url" => "https://files.faqieh.com/file.webm"}
     catalog.define_singleton_method(:manifest) { |*| {"audio" => audio, "title" => "Recording"} }
     catalog.define_singleton_method(:request) do |*, &receive|
       response = Net::HTTPOK.new("1.1", "200", "OK")
-      response["Content-Type"] = "audio/webm"
+      response["Content-Type"] = type if type
       response.define_singleton_method(:read_body) { |&write| write.call(body) }
       receive.call(response)
     end
@@ -56,10 +57,16 @@ class ExportsTest < DesktopTest
     export.define_singleton_method(:clip) { |input, path, *| encoded << File.read(input); FileUtils.cp(input, path) }
     data = {"format"=>"mp3", "start"=>1, "end"=>3}
     assert_raises(Faqieh::Catalog::VersionChanged) { export.save(data) }
+    body = "right"
+    type = nil
+    assert_raises(Faqieh::Catalog::Failure) { export.save(data) }
+    audio.delete("checksum")
+    type = "audio/mpeg"
+    assert_raises(Faqieh::Catalog::Failure) { export.save(data) }
     assert_empty encoded
     assert_equal "original", File.read(output)
     assert_empty Dir[File.join(@dir, ".faqieh-*")]
-    body = "right"
+    type = "audio/webm; codecs=opus"
     assert export.save(data)[:saved]
     assert_equal ["right"], encoded
   end
