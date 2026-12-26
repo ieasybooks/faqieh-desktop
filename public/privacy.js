@@ -194,6 +194,21 @@ export function installPrivacy({text, toast, refresh}) {
     panel?.dispatchEvent(new CustomEvent('desktop:reset-transcript', {detail:{reload, defer}}));
   }
 
+  // The retained document still has the previous session's form token.
+  // Validate both tags before enabling any writes for the confirmed account.
+  function restoreFormTokens(source) {
+    const tags = ['csrf-param','csrf-token'].map(name => {
+      const selector = 'meta[name="' + name + '"]';
+      return [select(selector,document.head),select(selector,source)];
+    });
+    if (tags.every(([current,fresh]) => !current && !fresh)) return;
+    if (tags.some(([,fresh]) => !fresh?.content)) throw new Error('Missing form token');
+    for (const [current,fresh] of tags) {
+      if (current) current.content = fresh.content;
+      else document.head.append(fresh);
+    }
+  }
+
   function restoreTools(source) {
     for (const selector of [...panels, '#segment-note-modal','#transcript-segment-actions-dialog',
       '[data-media-watched-action]',...accountAreas]) {
@@ -268,6 +283,7 @@ export function installPrivacy({text, toast, refresh}) {
     const body = document.body, url = location.href;
     const live = !body.hasAttribute('data-local');
     const response = await fetch(live ? url : '/desktop/v1/session', {signal, cache:'no-store'});
+    if (signal.aborted || body !== document.body) return;
     if (response.status !== 200 || response.redirected) throw new Error();
     if (response.headers.get('X-Faqieh-Account-Version') !== String(state.accountVersion)) {
       connection = false;
@@ -281,6 +297,7 @@ export function installPrivacy({text, toast, refresh}) {
       template.innerHTML = content;
       const source = template.content;
       if (!select('meta[name="faqieh-desktop"]',source) || (select('#panel-notes') && !select('#panel-notes',source))) throw new Error();
+      restoreFormTokens(source);
       restoreTools(source);
       if (state.signedIn) restoreProgress(signal, state.accountVersion).catch(() => {});
     }

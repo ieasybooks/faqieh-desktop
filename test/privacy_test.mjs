@@ -38,6 +38,48 @@ test('saved frames hide live account actions even before a reconnection', t => {
   assert.equal(actions[0].hidden, false);
 });
 
+for (const result of ['current', 'superseded', 'aborted', 'incomplete']) {
+  test('restoring an account updates form tokens before enabling progress: ' + result, async t => {
+    const {events, update} = setup(t);
+    const param = 'meta[name="csrf-param"]', token = 'meta[name="csrf-token"]';
+    const player = '[data-media-player-progress-url-value]';
+    const tags = {[param]:{content:'old name'}, [token]:{content:'old token'}};
+    const enabled = [];
+    const retained = {dataset:{
+      set mediaPlayerProgressUrlValue(url) {
+        if (url) enabled.push([url,tags[param].content,tags[token].content]);
+      }
+    }};
+    const fresh = {
+      'meta[name="faqieh-desktop"]':{},
+      [param]:{content:'new name'}, [token]:result === 'incomplete' ? null : {content:'new token'},
+      [player]:{dataset:{mediaPlayerProgressUrlValue:'/progress'}}
+    };
+    const locks = new Set();
+    Object.assign(document, {
+      documentElement:{
+        hasAttribute:key => locks.has(key), setAttribute:key => locks.add(key), removeAttribute:key => locks.delete(key)
+      },
+      head:{querySelector:key => tags[key]},
+      querySelector:key => key === player ? retained : tags[key],
+      querySelectorAll:() => [],
+      createElement:() => ({content:{querySelector:key => fresh[key]}})
+    });
+    t.mock.method(globalThis, 'fetch', async () => new Response('live', {
+      headers:{'X-Faqieh-Account-Version':result === 'superseded' ? '1' : '2'}
+    }));
+    update({online:true,accountVersion:1});
+    update({online:true,accountVersion:2,signedIn:true});
+    if (result === 'aborted') events['turbo:before-render']();
+    await new Promise(resolve => setImmediate(resolve));
+    const restored = result === 'current';
+    assert.equal(locks.has('data-privacy-lock'), !restored);
+    assert.deepEqual(enabled, restored ? [['/progress','new name','new token']] : []);
+    assert.equal(tags[token].content, restored ? 'new token' : 'old token');
+    assert.equal(tags[param].content, restored ? 'new name' : 'old name');
+  });
+}
+
 for (const embedded of [false, true]) {
   test('disconnect warns once before discarding the ' + (embedded ? 'embedded' : 'live') + ' notebook', t => {
     const form = {dataset:{},matches:selector => selector === '.dirty,.saving'};
