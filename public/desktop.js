@@ -3,7 +3,7 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
-  let state, monitorPlayer, account, privacy, checking = false, switching = false, revision = 0;
+  let state, monitorPlayer, account, privacy, checking, switching = false, revision = 0;
   let changingLibrary = false;
   const chrome = import('/_desktop/chrome.js');
   const showDialog = async options => (await chrome).showDialog(options);
@@ -384,9 +384,9 @@
 
   // Navigation can cancel an outstanding poll in WebKit. Keep the last
   // complete snapshot until a later poll can replace it.
-  async function readState(query) {
+  async function readState(query, signal) {
     try {
-      const res = await fetch(root + 'state?' + query);
+      const res = await fetch(root + 'state?' + query, {signal});
       return res.ok ? await res.json() : null;
     } catch { return null; }
   }
@@ -394,7 +394,8 @@
   async function refresh() {
     if (checking || switching) return;
     const current = revision;
-    checking = true;
+    checking = new AbortController();
+    const {signal} = checking;
     try {
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
       for (const link of all('[data-search-result-kind] a[href*="/media/"]')) {
@@ -404,20 +405,15 @@
       const reading = location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
       if (reading) ids.unshift(reading);
       const pending = [...new Set(ids)];
-      // Back and a prefetched Turbo visit can show a different player
-      // without a fresh document request. The address can change first.
-      const player = reading && !local() && $('[data-media-show][data-audio-version]');
-      const displayed = player && player.dataset.mediaShow === reading
-        ? '&displayed=' + encodeURIComponent(player.dataset.audioVersion || 'none') : '';
-      const next = await readState('reading=' + reading + displayed + '&ids=' + pending.splice(0, 200).join(','));
+      const next = await readState('reading=' + reading + '&ids=' + pending.splice(0, 200).join(','), signal);
       if (!next) return;
       while (pending.length) {
-        const extra = await readState('ids=' + pending.splice(0, 200).join(','));
+        const extra = await readState('ids=' + pending.splice(0, 200).join(','), signal);
         if (!extra) return;
         Object.assign(next.cards, extra.cards);
       }
-      if (current === revision) draw(next);
-    } finally { checking = false; }
+      if (!signal.aborted && current === revision) draw(next);
+    } finally { if (!signal.aborted) checking = null; }
   }
 
   function updateSelection() {
@@ -714,9 +710,32 @@
   window.addEventListener('global-search:open', () => {
     if (state?.online === false) searchDownloads($('#global-search-overlay')?.closest('[data-global-search-url-value]'));
   }, true);
-  document.addEventListener('turbo:load', refresh);
+  // A prefetched visit or Back can install a player without a new document
+  // request. Tell the proxy before the reader can reload that page offline.
+  const displayedPlayer = body => $('[data-media-show][data-audio-version]', body);
+  function displayed(player) {
+    return send('displayed', {id:player.dataset.mediaShow, version:player.dataset.audioVersion || 'none'}).catch(warn);
+  }
+  document.addEventListener('turbo:before-render', event => {
+    const {newBody, render} = event.detail;
+    const player = displayedPlayer(newBody);
+    if (!player) return;
+    event.detail.render = async function(...args) {
+      await displayed(player);
+      return render.apply(this, args);
+    };
+  });
+  document.addEventListener('turbo:load', () => {
+    checking?.abort();
+    checking = null;
+    refresh();
+  });
   document.addEventListener('turbo:frame-load', refresh);
-  window.addEventListener('pageshow', refresh);
+  window.addEventListener('pageshow', event => {
+    const player = event.persisted && displayedPlayer(document.body);
+    if (player) displayed(player);
+    refresh();
+  });
   window.addEventListener('online', () => {
     if (!state?.manual) send('retry').then(refresh).catch(refresh);
   });

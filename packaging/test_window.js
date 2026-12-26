@@ -32,6 +32,7 @@ async function testWindow(nativeClicks, stream) {
     if (location.pathname === '/_desktop/downloads') {
       await report('downloads');
       testCollectionMorph();
+      await testPrefetchedPlayer();
       if (stream) { await testStreaming(); await report('stream'); }
       for (const [font, text] of [
         ['400 16px Gilroy', 'Test'], ['700 16px Gilroy', 'Bold'],
@@ -116,6 +117,33 @@ function testCollectionMorph() {
     }
   } finally {
     form.remove();
+  }
+}
+
+// A cached Turbo visit must identify the player before the new body appears,
+// even when the previous page's status request is still in flight.
+async function testPrefetchedPlayer() {
+  const original = window.fetch;
+  let displayed;
+  window.fetch = async (url, options) => {
+    const response = await original(url, options);
+    if (url === '/_desktop/displayed' && response.ok) displayed = JSON.parse(options.body);
+    return response;
+  };
+  try {
+    for (const version of ['', 'a'.repeat(64)]) {
+      const newBody = document.createElement('body');
+      newBody.innerHTML = '<div data-media-show="987" data-audio-version="' + version + '"></div>';
+      const detail = {newBody, render() {
+        if (displayed?.id !== '987' || displayed.version !== (version || 'none')) {
+          throw Error('Prefetched media rendered before recording the displayed source');
+        }
+      }};
+      document.dispatchEvent(new CustomEvent('turbo:before-render', {detail}));
+      await detail.render(document.body, newBody);
+    }
+  } finally {
+    window.fetch = original;
   }
 }
 

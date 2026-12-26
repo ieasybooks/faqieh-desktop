@@ -142,6 +142,16 @@ module Faqieh
           probe
           prepare(req) if connected? && unavailable?
           @storage.use { json(res, state) }
+        elsif path == "/displayed" && req.request_method == "POST"
+          # Turbo may reuse a prefetched or cached page without contacting
+          # Rails again. A busy library poll must not delay this handoff.
+          data = JSON.parse(req.body)
+          raise ArgumentError unless data.is_a?(Hash)
+          id, version = data.values_at("id", "version")
+          raise ArgumentError unless id.is_a?(String) && id.match?(/\A[1-9]\d*\z/)
+          raise ArgumentError unless version.is_a?(String) && version.match?(/\A(?:none|[0-9a-f]{64})\z/)
+          @bootstrap.synchronize { @recordings[id] = version }
+          json(res, {})
         elsif path == "/offline" && req.request_method == "POST"
           @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
           if @profile.offline?
@@ -339,9 +349,6 @@ module Faqieh
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         if req.query.key?("reading")
           reading = req.query["reading"].to_i
-          if reading.positive? && (version = req.query["displayed"]) && version.match?(/\A(?:none|[0-9a-f]{64})\z/)
-            @bootstrap.synchronize { @recordings[reading.to_s] = version }
-          end
           @disk_id = @stream_approval = nil unless @disk_id == reading
           downloads.feed.reading = reading
         end

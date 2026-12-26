@@ -234,10 +234,20 @@ class WindowTest < DesktopTest
         refute_includes Net::HTTP.get_response(URI("#{url}?v=none"), headers).body, 'data-study="268454"'
       end
       refute_includes Net::HTTP.get_response(URI("#{url}?v="), headers).body, 'data-study="268454"'
-      # Turbo can render a prefetched video-only page without a new visit.
-      assert_equal "200", get("state?reading=268454&displayed=none", headers).code
+      # Turbo can render a prefetched page while another poll is outstanding.
+      report = URI("#{@origin}/_desktop/displayed")
+      record = ->(version) do
+        Net::HTTP.post(report, JSON.generate(id: "268454", version:), headers.merge("Origin" => @origin))
+      end
+      assert_equal "422", record.call("invalid").code
+      assert_equal "200", record.call("none").code
       refute_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
       assert_includes Net::HTTP.get_response(URI("#{url}?v=audio-268454"), headers).body, 'data-study="268454"'
+      version = "a" * 64
+      @app.library.run("UPDATE media SET metadata=json_set(metadata,'$.audio_version',?) WHERE id=268454", version)
+      assert_equal "200", record.call(version).code
+      assert_equal "200", get("state?reading=268454&displayed=none", headers).code
+      assert_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
     ensure
       @profile.set("offline", "1")
     end
