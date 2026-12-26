@@ -12,7 +12,12 @@ module Faqieh
       @profile, @catalog, @active = profile, catalog, active
       @lock = Monitor.new
       @generation = 0
-      recover_mkdir
+      begin
+        recover_mkdir
+      rescue SQLite3::Exception, SystemCallError, IOError
+        # Leave the intent intact for the next start or move. A cleanup
+        # notice must not prevent the registered library from opening.
+      end
       connect
     end
 
@@ -36,9 +41,12 @@ module Faqieh
         file = File.join(path, "library.sqlite3")
         if !issue && File.file?(file) && @identity == identity(file) && File.zero?(file)
           damaged
-        elsif %w[missing move_incomplete library_busy journal_path journal_readonly].include?(issue)
+        elsif issue == "move_incomplete"
+          connect
+        elsif %w[missing library_busy journal_path journal_readonly].include?(issue)
           connect if File.file?(file)
-        elsif !issue && (!File.file?(file) || writable?(path) == library.read_only? || @identity != identity(file))
+        elsif !issue && (!File.file?(file) || writable?(path) == library.read_only? ||
+            @identity != identity(file) || @copy_token != copy_token(path))
           connect
         end
       end
@@ -50,11 +58,11 @@ module Faqieh
       use do
         raise ArgumentError if moving?
         path = File.realpath(folder)
-        return if !issue && library.mounted? && File.identical?(path, library.directory)
+        return if !issue && library.mounted? && File.identical?(path, library.directory) && @copy_token == copy_token(path)
         pending = pending_move
         retired = retired_copies
         # Profiles created before copy identities were recorded have only a path.
-        leftover = retired.any? { |_, id, location| !id && location && File.identical?(path, location) }
+        leftover = retired.any? { |_, id, location| !id && location && File.identical?(path, location) } && !copy_token(path)
         if File.basename(path).match?(/\AFaqieh Library\.[0-9a-f]+\.part\z/i) ||
             leftover || (pending && File.identical?(path, pending["staging"]))
           raise Blocked, "move_incomplete"
@@ -63,7 +71,9 @@ module Faqieh
             File.identical?(@profile.library_path, pending["from"]) && library.mounted?
           verify_existing(pending["from"], path)
         end
-        retired << [pending["identity"], pending["id"]] if pending && !File.identical?(path, pending["target"])
+        if pending && !File.identical?(path, pending["target"])
+          retired << pending.values_at("identity", "id", "staging", "token")
+        end
         candidate = load_existing(path) { |uuid| check_retired(path, uuid, retired) }
         replace(candidate)
       ensure
@@ -124,8 +134,9 @@ module Faqieh
         unless resumed
           raise Blocked, "destination_exists" if File.exist?(target)
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
-          intent = {from:, target:, staging:, id:}
+          intent = {from:, target:, staging:, id:, token: SecureRandom.hex(16)}
           # Keep the provisional path separate from actual cleanup notices.
+          recover_mkdir
           @profile.set("move_mkdir", JSON.generate([staging, identity(File.dirname(staging))]))
           begin
             Dir.mkdir(staging, 0o700)
@@ -144,13 +155,22 @@ module Faqieh
           copy_files(from, staging)
           raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
           load_existing(staging, id).close
+          mark_copy(staging, intent[:token])
           File.rename(staging, target)
           staging = target
           sync_directory(File.dirname(target))
         end
+        expected_token = resumed ? pending["token"] : intent[:token]
+        if expected_token && copy_token(target) != expected_token
+          # Even the folder number can be reused after a drive swap.
+          # Leave an unrecognized destination alone on the failure path.
+          staged = nil
+          raise Blocked, "move_changed"
+        end
         candidate = load_existing(target, id)
+        source_token = @copy_token
         use do
-          raise IOError unless library.equal?(source) && source.mounted?
+          raise IOError unless library.equal?(source) && source.mounted? && copy_token(from) == source_token
           replace(candidate, moved_from: from)
           staged = nil
         end
@@ -158,9 +178,10 @@ module Faqieh
         # The switch is committed. A locked file on the old volume should
         # leave a cleanup notice, never report a failed move or undo it.
         begin
-          if source.mounted? && candidate.mounted?
+          if source.mounted? && candidate.mounted? && copy_token(from) == source_token && copy_token(target) == expected_token
             lease = lock_library(from)
             clear_source(from, target)
+            remove_copy_marker(from, source_token)
             if (Dir.children(from) - ["library.lock"]).empty?
               @profile.update_move_paths("move_leftover") { it - [from] }
             end
@@ -193,10 +214,13 @@ module Faqieh
     end
 
     def verify_existing(from, target)
+      token = pending_move&.dig("token")
+      raise Blocked, "move_changed" if token && copy_token(target) != token
       [[from, target], [target, from]].each do |original, copy|
         # Only managed entries are moved. Extra files on the source (for
         # example .DS_Store) stay there, but check the entire destination.
         each_copy(original, copy, entries: copy == from ? COPY_ENTRIES : nil) do |a, b|
+          next if token && b == File.join(target, "library.copy")
           raise Blocked, "move_changed" unless File.file?(a) && !File.symlink?(a) && FileUtils.compare_file(a, b)
         end
       end
@@ -207,6 +231,7 @@ module Faqieh
         raise ArgumentError if moving? || issue != "damaged"
         begin
           path, id = @profile.library_path, @profile.get("library_id")
+          check_retired(path, id) if id
           lease = lock_library(path)
           check_journal_paths(path)
           # A first launch can find a damaged default library before the
@@ -265,12 +290,41 @@ module Faqieh
       false
     end
 
+    # A moved library keeps its UUID. Give each verified destination a
+    # separate identity that survives remounts without changing either
+    # database, so a retry can still compare both files byte for byte.
+    def mark_copy(path, token)
+      File.open(File.join(path, "library.copy"), "wbx", 0o600) do |file|
+        file.write("Faqieh #{token}")
+        file.fsync
+      end
+      sync_directory(path)
+    end
+
+    def copy_token(path)
+      file = File.join(path, "library.copy")
+      return unless File.file?(file) && !File.symlink?(file)
+      File.binread(file, 64).to_s[/\AFaqieh ([a-f0-9]{32})\z/, 1]
+    end
+
+    def remove_copy_marker(path, token)
+      return unless token && !File.exist?(File.join(path, "library.sqlite3")) && copy_token(path) == token
+      File.unlink(File.join(path, "library.copy"))
+    end
+
     def check_retired(path, uuid, retired = retired_copies)
-      # Manual opens and automatic reconnects must reject the same copy.
-      # A rename preserves the inode, a remount can preserve only the path.
+      token = copy_token(path)
       folder_id = identity(path)
-      if retired.any? { |folder, id, location| (!id || uuid == id) && (folder == folder_id || location == path) }
-        raise Blocked, "move_incomplete"
+      registered = File.identical?(path, @profile.library_path)
+      retired.each do |folder, id, location, retired_token|
+        next if id && uuid != id
+        if token
+          raise Blocked, "move_incomplete" if retired_token == token
+        elsif location == path || (folder == folder_id && !(registered && location))
+          # Older copies have no token. Never reject the registered library
+          # solely because its drive reused a number from another folder.
+          raise Blocked, "move_incomplete"
+        end
       end
     end
 
@@ -292,15 +346,15 @@ module Faqieh
       # Downloads shows a notice only while the folder is actually present.
       # If it is absent we cannot tell which side of the rename it reached.
       @profile.update_move_paths("move_partial") { it | (previous ? [previous] : candidates) }
-      copy = [pending["identity"], pending["id"], previous || pending["target"]]
+      copy = [pending["identity"], pending["id"], previous || pending["target"], pending["token"]]
       @profile.set("move_retired", JSON.generate(retired | [copy]))
     end
 
     def forget_verified_copy(path, uuid)
       folder_id = identity(path)
       retired = retired_copies
-      remaining = retired.filter_map do |folder, id, location|
-        next [folder, id, location] if id && id != uuid
+      remaining = retired.filter_map do |folder, id, location, token|
+        next [folder, id, location, token] if token || (id && id != uuid)
         # A new move can reuse the path of a renamed copy or the inode of
         # a disconnected drive. Only retire the part known to be reused.
         location = nil if location == path
@@ -329,6 +383,7 @@ module Faqieh
         preserve_database(catalog)
       end
       clear_source(previous, from)
+      remove_copy_marker(previous, pending_move&.dig("token"))
       if lease && lease.size.zero? && Dir.children(previous) == ["library.lock"]
         lease.close if Gem.win_platform?
         return false if identity(previous) != expected || File.symlink?(lock) || identity(lock) != lock_id || !File.zero?(lock)
@@ -521,6 +576,7 @@ module Faqieh
       return candidate.close if issue && issue == @issue
       unless issue
         file_id = identity(File.join(candidate.directory, "library.sqlite3"))
+        token = copy_token(candidate.directory)
         @profile.transaction do
           default = File.join(@profile.directory, "Library")
           @profile.set("library", File.identical?(candidate.directory, default) ? nil : candidate.directory)
@@ -529,7 +585,7 @@ module Faqieh
             @profile.set("move_copy", nil)
           end
           if moved_from
-            forget_verified_copy(candidate.directory, candidate.get("uuid"))
+            forget_verified_copy(candidate.directory, candidate.get("uuid")) unless token
             @profile.update_move_paths("move_leftover") { it | [moved_from] }
           end
           %w[move_leftover move_partial].each do |key|
@@ -538,6 +594,7 @@ module Faqieh
           @profile.set("library_id", candidate.get("uuid"))
         end
         @identity = file_id
+        @copy_token = token
       end
       stop
       @library, @issue = candidate, issue

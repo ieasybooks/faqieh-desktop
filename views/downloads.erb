@@ -16,7 +16,7 @@
 <% if (pending = @profile.get("move_copy")) %>
   <% target, staging, from = JSON.parse(pending).values_at("target", "staging", "from") %>
   <% if File.identical?(from, @profile.library_path) && (copy = [staging, target].find { File.directory?(it) }) %>
-    <p role="status"><%= t(copy == staging ? :move_incomplete : :move_interrupted) %> <bdi dir="ltr"><%= h(copy) %></bdi></p>
+    <p role="status"><%= t(copy == staging ? :move_retry : :move_interrupted) %> <bdi dir="ltr"><%= h(copy) %></bdi></p>
   <% end %>
 <% end %>
 <%= library_tabs %>

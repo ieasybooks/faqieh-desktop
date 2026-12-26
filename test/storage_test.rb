@@ -486,6 +486,137 @@ class StorageTest < DesktopTest
     assert @storage.library.saved(2)
   end
 
+  def test_a_reused_folder_number_cannot_lock_out_the_registered_library
+    save
+    mount
+    path = File.realpath(@profile.library_path)
+    retired = [@storage.send(:identity, path), @profile.get("library_id"), File.join(@dir, "old", "Faqieh Library.123.part")]
+    @profile.set("move_retired", JSON.generate([retired]))
+    @storage.stop
+    mount
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+  end
+
+  def test_only_the_verified_copy_can_return_at_a_reused_mount_path_with_new_file_ids
+    drive = interrupted_move
+    File.rename(drive, "#{drive}.first")
+    Dir.mkdir(drive)
+    mount
+    @storage.move(drive)
+    @library = @storage.library
+    save(media(2))
+    @storage.stop
+    File.rename(drive, "#{drive}.second")
+    FileUtils.cp_r("#{drive}.first", drive)
+    mount
+    assert_equal "move_incomplete", @storage.issue
+    refute @storage.library.mounted?
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(@profile.library_path) }.message
+    File.rename(drive, "#{drive}.old")
+    @storage.poll
+    assert_equal "missing", @storage.issue
+    FileUtils.cp_r("#{drive}.second", drive)
+    @storage.poll
+    assert_nil @storage.issue
+    assert @storage.library.saved(2)
+    @storage.stop
+    File.rename(drive, "#{drive}.current")
+    FileUtils.cp_r("#{drive}.first", drive)
+    @storage.poll
+    assert_equal "move_incomplete", @storage.issue
+    refute @storage.library.mounted?
+  end
+
+  def test_a_failed_write_of_the_staging_notice_leaves_it_for_the_next_start
+    save
+    staging = File.join(@dir, "Faqieh Library.123.part")
+    Dir.mkdir(staging)
+    intent = JSON.generate([staging, File.stat(@dir).then { [it.dev, it.ino] }])
+    @profile.set("move_mkdir", intent)
+    @profile.define_singleton_method(:set) do |key, value|
+      if key == "move_partial" && !@failed_once
+        @failed_once = true
+        raise Errno::ENOSPC
+      end
+      super(key, value)
+    end
+    mount
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+    assert_equal intent, @profile.get("move_mkdir")
+    @storage.stop
+    mount
+    assert_nil @profile.get("move_mkdir")
+    assert_equal staging, @profile.get("move_partial")
+  end
+
+  def interrupt_verified_move
+    save
+    mount
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    # Model losing power after the rename and before committing the profile.
+    @profile.define_singleton_method(:transaction) do |&change|
+      if !@interrupted && File.file?(File.join(target, "library.sqlite3"))
+        @interrupted = true
+        raise Errno::ENOSPC
+      end
+      super(&change)
+    end
+    @storage.define_singleton_method(:discard_copy) { |*| false }
+    assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+    assert_equal JSON.parse(@profile.get("move_copy"))["token"], @storage.send(:copy_token, target)
+    @storage.stop
+    mount
+    target
+  end
+
+  def test_a_verified_copy_can_resume_and_move_again_after_the_final_rename
+    target = interrupt_verified_move
+    original = File.binread(File.join(target, "library.copy"))
+    File.write(File.join(target, "library.copy"), "another copy")
+    assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.move(@dir) }.message
+    File.binwrite(File.join(target, "library.copy"), original)
+    @storage.move(@dir)
+    assert_equal target, @profile.library_path
+    elsewhere = File.join(@dir, "elsewhere")
+    Dir.mkdir(elsewhere)
+    @storage.move(elsewhere)
+    refute File.exist?(File.join(target, "library.copy"))
+    assert_nil @profile.get("move_leftover")
+    refute_equal original, File.binread(File.join(@profile.library_path, "library.copy"))
+    assert @storage.library.saved(268454)
+  end
+
+  def test_a_retired_move_is_identified_after_both_a_rename_and_a_remount
+    target = interrupt_verified_move
+    elsewhere = File.join(@dir, "elsewhere")
+    Dir.mkdir(elsewhere)
+    @storage.move(elsewhere)
+    retired = File.join(@dir, "returned")
+    FileUtils.cp_r(target, retired)
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(retired) }.message
+    assert @storage.library.saved(268454)
+  end
+
+  def test_a_changed_destination_marker_blocks_activation_and_cleanup_even_with_the_same_folder_id
+    save
+    mount
+    source = @profile.library_path
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    @storage.define_singleton_method(:sync_directory) do |path|
+      super(path)
+      if path == File.dirname(target) && File.directory?(target)
+        File.binwrite(File.join(target, "library.copy"), "different drive")
+      end
+    end
+    assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.move(@dir) }.message
+    assert_equal source, @profile.library_path
+    assert @storage.library.saved(268454)
+    assert_equal "different drive", File.binread(File.join(target, "library.copy"))
+    assert File.file?(File.join(target, "library.sqlite3"))
+  end
+
   def test_interruption_either_side_of_mkdir_only_leaves_a_notice_for_a_real_orphan
     parent = File.realpath(@dir)
     staging = File.join(parent, "Faqieh Library.123.part")
