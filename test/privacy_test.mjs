@@ -84,10 +84,20 @@ test('manual Video reload uses the active video clock and current reader context
   document.querySelector = selector => ({
     '[data-media-show]':{},
     '#playlist-items':{dataset:{playlistRequestedId:'7'}},
-    '#transcript-segments [data-language]':{dataset:{language:'en'}}
+    '[data-transcript-target="languageInput"]':{value:'en'},
+    '#transcript-segments [data-language]':{dataset:{language:'ar'}}
   })[selector] || select(selector);
   events.click({target:{closest:()=>true},stopImmediatePropagation(){},preventDefault(){}});
   assert.deepEqual(Object.fromEntries(location.next.searchParams), {language:'en',list:'7',t:'96',v:'A',source:'video'});
+});
+
+test('a video-only reload distinguishes the live video from a legacy audio link', t => {
+  const {events, location, audio} = setup(t);
+  audio.querySelector = () => null;
+  audio.currentTime = 0;
+  location.href += '?t=42';
+  events.click({target:{closest:()=>true},stopImmediatePropagation(){},preventDefault(){}});
+  assert.deepEqual(Object.fromEntries(location.next.searchParams), {t:'42',v:'none',source:'video'});
 });
 
 test('a failed player pins its original timestamp to the recording that supplied it', t => {

@@ -16,16 +16,18 @@ export function playbackURL(audio, href, videoTime) {
       if (!['panel','language','list','t','v'].includes(key)) url.searchParams.delete(key);
     }
   }
-  const language = globalThis.document?.querySelector('#transcript-segments [data-language]')?.dataset.language;
+  // The selected language changes before its passages finish loading.
+  const language = globalThis.document?.querySelector('[data-transcript-target="languageInput"]')?.value ||
+    globalThis.document?.querySelector('#transcript-segments [data-language]')?.dataset.language;
   const list = globalThis.document?.querySelector('#playlist-items')?.dataset.playlistRequestedId;
   if (language) url.searchParams.set('language', language);
   if (list) url.searchParams.set('list', list);
   const listener = listeners.get(audio);
   const source = audio?.querySelector('source')?.src || audio?.src;
-  const version = listener?.version ?? (source && new URL(source, href).searchParams.get('v')) ?? '';
+  const version = listener?.version ?? (source ? new URL(source, href).searchParams.get('v') : 'none');
   if (source && !version) {
-    // On the site a blank version means video-only. A legacy download
-    // cannot supply a time to that video or to a newly attached recording.
+    // A legacy download cannot supply a time to the live video or to
+    // a newly attached recording.
     url.searchParams.delete('t');
     url.searchParams.set('v', 'legacy');
     return url;

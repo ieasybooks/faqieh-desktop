@@ -303,11 +303,18 @@ module Faqieh
       else
         @site.visit(req, res)
       end
-      # A reload can lose the live page's player, including its indication
-      # that the media has no hosted audio. Remember only the recording ID.
-      if req.request_method == "GET" && res.status == 200 && (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"])
+      # Only a navigation replaces the player. A reconnect fetch of the same
+      # URL refreshes account controls and can see a different recording.
+      if res.status == 200 && (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"]) && navigation?(req)
         @bootstrap.synchronize { @recordings[id] = version }
       end
+    end
+
+    def navigation?(req)
+      return false unless req.request_method == "GET" && req["Accept"].to_s.include?("text/html")
+      return false if req["Turbo-Frame"] || req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
+      # Some webviews omit Fetch Metadata on the loopback origin.
+      req["Sec-Fetch-Dest"].to_s != "empty" || req["X-Faqieh-Turbo-Visit"] == "true"
     end
 
     # WEBrick hands us byte strings, which SQLite would bind as blobs.
@@ -332,6 +339,9 @@ module Faqieh
         ids = req.query["ids"].to_s.scan(/\d+/).first(200).map(&:to_i)
         if req.query.key?("reading")
           reading = req.query["reading"].to_i
+          if reading.positive? && (version = req.query["displayed"]) && version.match?(/\A(?:none|[0-9a-f]{64})\z/)
+            @bootstrap.synchronize { @recordings[reading.to_s] = version }
+          end
           @disk_id = @stream_approval = nil unless @disk_id == reading
           downloads.feed.reading = reading
         end
@@ -419,10 +429,13 @@ module Faqieh
       recording = @bootstrap.synchronize { @recordings[segment] } if segment
       @storage.use do
         saved = segment && library.saved(segment.to_i)
-        # A blank live version means video-only. An unpinned timestamp
-        # cannot be applied to a saved recording either.
-        saved = nil if req.query["v"] == "" || (req.query["t"] && !req.query["v"])
-        saved = nil if saved && recording && recording != JSON.parse(saved["metadata"])["audio_version"]
+        # Explicit links identify their own recording, checked by View. Only
+        # a bare reload depends on the last live player for this media.
+        if req.query.key?("v")
+          saved = nil if req.query["v"].to_s.empty? || req.query["v"] == "none"
+        elsif req.query["t"] || (saved && recording && recording != JSON.parse(saved["metadata"])["audio_version"])
+          saved = nil
+        end
         route = saved ? "/media/#{segment}" : "/downloads"
         page(req, res, route)
       end

@@ -404,7 +404,12 @@
       const reading = location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
       if (reading) ids.unshift(reading);
       const pending = [...new Set(ids)];
-      const next = await readState('reading=' + reading + '&ids=' + pending.splice(0, 200).join(','));
+      // Back and a prefetched Turbo visit can show a different player
+      // without a fresh document request. The address can change first.
+      const player = reading && !local() && $('[data-media-show][data-audio-version]');
+      const displayed = player && player.dataset.mediaShow === reading
+        ? '&displayed=' + encodeURIComponent(player.dataset.audioVersion || 'none') : '';
+      const next = await readState('reading=' + reading + displayed + '&ids=' + pending.splice(0, 200).join(','));
       if (!next) return;
       while (pending.length) {
         const extra = await readState('ids=' + pending.splice(0, 200).join(','));

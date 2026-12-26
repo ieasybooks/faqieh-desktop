@@ -193,7 +193,7 @@ class WindowTest < DesktopTest
   def test_offline_navigation_only_applies_a_live_timestamp_to_its_recording
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     path = "#{@origin}/en/media/268454?t=82&panel=transcript"
-    ["", "&v=other", "&v="].each do |query|
+    ["", "&v=other", "&v=", "&v=none"].each do |query|
       response = Net::HTTP.get_response(URI(path + query), headers)
       refute_includes response.body, 'data-media-player-start-time-value="82.0"'
       assert response.code == "302" || response.body.include?("data-library-heading")
@@ -214,15 +214,30 @@ class WindowTest < DesktopTest
       page.instance_variable_set(:@read, true)
       page.body = "Live media"
       @catalog.define_singleton_method(:request) { |*| page }
-      %w[none replacement audio-268454].each do |version|
+      %w[none replacement audio-268454].each_with_index do |version, index|
         page["X-Faqieh-Audio-Version"] = version
         @profile.set("offline", "0")
-        assert_equal "Live media", Net::HTTP.get_response(url, headers).body
+        navigation = index.zero? ? headers : headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
+        assert_equal "Live media", Net::HTTP.get_response(url, navigation).body
+        # Reconnecting refreshes the account controls without changing the player.
+        page["X-Faqieh-Audio-Version"] = version == "audio-268454" ? "none" : "audio-268454"
+        refresh = headers.merge("Accept" => "*/*")
+        assert_equal "Live media", Net::HTTP.get_response(url, refresh).body
+        assert_equal "Live media", Net::HTTP.get_response(url, headers.merge("Sec-Fetch-Dest" => "empty")).body
+        prefetch = headers.merge("X-Faqieh-Turbo-Visit" => "true", "X-Sec-Purpose" => "prefetch")
+        assert_equal "Live media", Net::HTTP.get_response(url, prefetch).body
         @profile.set("offline", "1")
         body = Net::HTTP.get_response(url, headers).body
         assert_equal (version == "audio-268454"), body.include?('data-study="268454"'), version
+        link = Net::HTTP.get_response(URI("#{url}?t=42&v=audio-268454"), headers)
+        assert_includes link.body, 'data-media-player-start-time-value="42.0"'
+        refute_includes Net::HTTP.get_response(URI("#{url}?v=none"), headers).body, 'data-study="268454"'
       end
       refute_includes Net::HTTP.get_response(URI("#{url}?v="), headers).body, 'data-study="268454"'
+      # Turbo can render a prefetched video-only page without a new visit.
+      assert_equal "200", get("state?reading=268454&displayed=none", headers).code
+      refute_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
+      assert_includes Net::HTTP.get_response(URI("#{url}?v=audio-268454"), headers).body, 'data-study="268454"'
     ensure
       @profile.set("offline", "1")
     end
