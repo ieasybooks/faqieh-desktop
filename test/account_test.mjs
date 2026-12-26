@@ -29,10 +29,14 @@ test('saved media sign-in keeps the public passage and strips the pending record
   t.after(() => {
     for (const key of ['document','location','window']) delete globalThis[key];
   });
-  installAccount({})({online:true, signedIn:false, lang:'en'});
+  const update = installAccount({});
+  update({online:true, signedIn:false, lang:'en'});
   assert.equal(new URL(link.href, location).searchParams.get('return_to'),
     '/en/media/3?panel=transcript&language=ar&t=32&v=A#segment-17');
   assert.equal(location.searchParams.get('desktop_recording'), 'B');
+  location.href = 'http://localhost/en/help#downloads';
+  update({online:true, signedIn:false, lang:'en'});
+  assert.equal(new URL(link.href, location).searchParams.get('return_to'), '/en/help#downloads');
 });
 
 test('sign-out waits for live progress and proceeds even if the save fails', async t => {

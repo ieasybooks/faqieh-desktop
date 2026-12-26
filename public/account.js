@@ -151,6 +151,9 @@ export function installAccount({send, text, toast, warn, showDialog}) {
           link.removeAttribute('data-sign-in-return');
           const url = new URL(location.href);
           if (url.searchParams.has('desktop_recording')) url.searchParams.delete('desktop_recording');
+          // The navbar returns to the current page, including ordinary
+          // anchors. A study tool builds a new address for one passage
+          // and only carries a numeric segment anchor across to it.
           const destination = localSearch() ? resume : url.pathname + url.search + url.hash;
           link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(destination);
         }
