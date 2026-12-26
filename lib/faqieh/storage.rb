@@ -4,6 +4,7 @@ require_relative "dialog"
 module Faqieh
   class Storage
     Blocked = Class.new(StandardError)
+    COPY_ENTRIES = %w[media images queue.paused queue.reserve recovery.sqlite3 library.sqlite3].freeze
     attr_reader :library, :downloads, :issue, :generation, :moving, :journal_path
 
     def initialize(profile, catalog, active:, &on_activate)
@@ -129,15 +130,22 @@ module Faqieh
         unless resumed
           raise Blocked, "destination_exists" if File.exist?(target)
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
-          # Remember even an empty directory if killed just after mkdir.
           intent = {from:, target:, staging:, id:}
-          @profile.transaction do
-            retire_copy(pending) if pending
-            @profile.set("move_copy", JSON.generate(intent))
+          # A crash just after mkdir can leave an empty folder. Record only
+          # that path until the new destination exists and can be identified.
+          @profile.update_move_paths("move_partial") { [staging] | it }
+          begin
+            Dir.mkdir(staging, 0o700)
+          rescue SystemCallError
+            @profile.update_move_paths("move_partial") { it - [staging] }
+            raise
           end
-          Dir.mkdir(staging, 0o700)
           staged = identity(staging)
-          @profile.set("move_copy", JSON.generate(intent.merge(identity: staged)))
+          @profile.transaction do
+            @profile.update_move_paths("move_partial") { it - [staging] }
+            retire_copy(pending) if pending
+            @profile.set("move_copy", JSON.generate(intent.merge(identity: staged)))
+          end
           copy_files(from, staging)
           raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
           load_existing(staging, id).close
@@ -171,6 +179,7 @@ module Faqieh
         begin
           candidate&.close unless candidate.equal?(library)
           if staged && library.equal?(source) && discard_copy(staging, staged)
+            @profile.update_move_paths("move_partial") { it - [intent[:staging]] }
             @profile.set("move_copy", nil) if pending_move&.dig("staging") == intent[:staging]
           end
         ensure
@@ -185,7 +194,9 @@ module Faqieh
 
     def verify_existing(from, target)
       [[from, target], [target, from]].each do |original, copy|
-        each_copy(original, copy) do |a, b|
+        # Only managed entries are moved. Extra files on the source (for
+        # example .DS_Store) stay there, but check the entire destination.
+        each_copy(original, copy, entries: copy == from ? COPY_ENTRIES : nil) do |a, b|
           raise Blocked, "move_changed" unless File.file?(a) && !File.symlink?(a) && FileUtils.compare_file(a, b)
         end
       end
@@ -243,11 +254,13 @@ module Faqieh
 
     def retire_copy(pending)
       retired = retired_copies
-      paths = pending.values_at("staging", "target").select { File.directory?(it) && !File.symlink?(it) }
+      candidates = pending.values_at("staging", "target")
+      paths = candidates.select { File.directory?(it) && !File.symlink?(it) }
       previous = paths.find { identity(it) == pending["identity"] } || paths.first
       # An unplugged drive can return after the user moved elsewhere.
       # Downloads shows a notice only while the folder is actually present.
-      @profile.update_move_paths("move_partial") { it | [previous || pending["staging"]] }
+      # If it is absent we cannot tell which side of the rename it reached.
+      @profile.update_move_paths("move_partial") { it | (previous ? [previous] : candidates) }
       copy = [pending["identity"], pending["id"], previous || pending["target"]]
       @profile.set("move_retired", JSON.generate(retired | [copy]))
     end
@@ -510,7 +523,7 @@ module Faqieh
     def copy_files(from, target)
       # A staging folder must not have an openable catalog until the media
       # and recovery files have been copied, even if the folder is renamed.
-      %w[media images queue.paused queue.reserve recovery.sqlite3 library.sqlite3].each do |name|
+      COPY_ENTRIES.each do |name|
         original = File.join(from, name)
         next unless File.exist?(original)
         raise ArgumentError if File.symlink?(original)
@@ -538,9 +551,9 @@ module Faqieh
       # Some removable filesystems don't support directory fsync.
     end
 
-    def each_copy(from, target, sync: false)
+    def each_copy(from, target, sync: false, entries: nil)
       Dir.each_child(target) do |name|
-        next if name == "library.lock"
+        next if name == "library.lock" || (entries && !entries.include?(name))
         source, copy = File.join(from, name), File.join(target, name)
         raise ArgumentError if File.symlink?(copy)
         if File.directory?(copy)
@@ -579,9 +592,16 @@ module Faqieh
         File.delete(source)
       end
       return unless drives == [identity(from), identity(target)]
-      Dir.glob("{media,images}{,/**/*}", base: from).sort.reverse_each do |name|
+      root = File.realpath(from) + File::SEPARATOR
+      %w[media images].each do |name|
         folder = File.join(from, name)
-        Dir.rmdir(folder) if !File.symlink?(folder) && File.directory?(folder) && Dir.empty?(folder)
+        next if File.symlink?(folder) || !File.directory?(folder) || !File.realpath(folder).start_with?(root)
+        Dir.glob("**/*", base: folder).sort.reverse_each do |child|
+          path = File.join(folder, child)
+          next if File.symlink?(path) || !File.directory?(path) || !File.realpath(path).start_with?(root)
+          Dir.rmdir(path) if Dir.empty?(path)
+        end
+        Dir.rmdir(folder) if Dir.empty?(folder)
       end
     end
   end

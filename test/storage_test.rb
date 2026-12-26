@@ -394,6 +394,7 @@ class StorageTest < DesktopTest
     target = File.join(File.realpath(@dir), "Faqieh Library")
     Dir.mkdir(target)
     @storage.send(:copy_files, from, target)
+    File.write(File.join(from, ".DS_Store"), "keep")
     @profile.set("move_copy", JSON.generate(from:, target:, id: @profile.get("library_id"),
       identity: @storage.send(:identity, target), staging: "#{target}.unused.part"))
     @storage.stop
@@ -405,6 +406,33 @@ class StorageTest < DesktopTest
     assert_equal target, @profile.library_path
     assert @storage.library.saved(268454)
     assert_nil @profile.get("move_copy")
+    assert_equal "keep", File.read(File.join(from, ".DS_Store"))
+    refute File.exist?(File.join(target, ".DS_Store"))
+  end
+
+  def test_a_failed_mkdir_leaves_no_notice_and_does_not_retire_an_earlier_move
+    save
+    mount
+    invalid = File.join(@dir, "not-a-folder")
+    File.write(invalid, "file")
+    assert_raises(SystemCallError) { @storage.move(invalid) }
+    assert_nil @profile.get("move_copy")
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    Dir.mkdir(target)
+    @storage.send(:copy_files, from, target)
+    pending = JSON.generate(from:, target:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, target), staging: "#{target}.123.part")
+    @profile.set("move_copy", pending)
+    @storage.stop
+    mount
+    assert_raises(SystemCallError) { @storage.move(invalid) }
+    assert_equal pending, @profile.get("move_copy")
+    assert_nil @profile.get("move_partial")
+    assert_nil @profile.get("move_retired")
+    @storage.move(@dir)
+    assert_equal target, @profile.library_path
+    assert @storage.library.saved(268454)
   end
 
   def test_a_long_move_allows_reads_and_recovers_after_a_failed_copy
@@ -645,6 +673,49 @@ class StorageTest < DesktopTest
     assert_includes page, staging
     assert_equal "keep", File.read(File.join(staging, "media"))
     assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(old) }.message
+  end
+
+  def test_an_unplugged_completed_copy_is_named_after_the_drive_returns
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    drive = File.join(File.realpath(@dir), "drive")
+    target = File.join(drive, "Faqieh Library")
+    FileUtils.mkdir_p(target)
+    @storage.send(:copy_files, from, target)
+    @profile.set("move_copy", JSON.generate(from:, target:, staging: "#{target}.123.part",
+      id: @profile.get("library_id"), identity: @storage.send(:identity, target)))
+    @storage.stop
+    File.rename(drive, "#{drive}.absent")
+    mount
+    @storage.move(@dir)
+    page = -> { Faqieh::View.new(@storage.library, @profile, false).render("/downloads", {}) }
+    refute_includes page.call, target
+    File.rename("#{drive}.absent", drive)
+    @storage.stop
+    mount
+    assert_includes page.call, target
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(target) }.message
+  end
+
+  def test_cleanup_does_not_prune_directories_through_a_staging_symlink
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    save
+    mount
+    from = File.realpath(@profile.library_path)
+    target = File.join(File.realpath(@dir), "Faqieh Library")
+    staging = "#{target}.123.part"
+    Dir.mkdir(staging)
+    other = File.join(@dir, "other")
+    empty = File.join(other, "keep", "empty")
+    FileUtils.mkdir_p(empty)
+    File.symlink(other, File.join(staging, "media"))
+    @profile.set("move_copy", JSON.generate(from:, target:, staging:, id: @profile.get("library_id"),
+      identity: @storage.send(:identity, staging)))
+    @storage.move(@dir)
+    assert File.directory?(empty)
+    assert_equal staging, @profile.get("move_partial")
+    assert @storage.library.saved(268454)
   end
 
   def test_an_unsafe_staging_lock_is_left_alone_and_a_new_move_can_finish
