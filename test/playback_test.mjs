@@ -955,6 +955,45 @@ test('a failed range before Desktop attaches retains the requested position and 
   }
 });
 
+test('an early seeked event keeps the last good clock through a network failure before the first poll', async () => {
+  for (const action of ['seeked', 'advanced', 'pause before poll', 'pause after poll']) {
+    const audio = new Player();
+    audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+    await playAt(audio, 42);
+    audio.dispatchEvent(new Event('seeked'));
+    if (action === 'advanced') {
+      audio.currentTime = 43.5;
+      audio.dispatchEvent(new Event('timeupdate'));
+    }
+    const expected = audio.currentTime;
+    Object.assign(audio, {delay:true, paused:true, currentTime:0, error:{code:2}});
+    for (const name of ['error','pause','timeupdate']) audio.dispatchEvent(new Event(name));
+    if (action === 'pause before poll') {
+      await audio.play();
+      audio.pause();
+    }
+    assert.equal(playbackURL(audio, 'http://localhost/en/media/5').searchParams.get('t'), String(expected));
+    const listening = new Listening(audio, 5, {});
+    try {
+      listening.update({online:false, cards:{}});
+      if (action === 'pause after poll') {
+        await audio.play();
+        audio.pause();
+      }
+      listening.update({online:true, cards:{}});
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.currentTime, expected, action);
+      assert.equal(audio.paused, action.startsWith('pause'), action);
+      audio.dispatchEvent(new Event('timeupdate'));
+      assert.equal(audio.faqiehPendingSeek, undefined);
+      assert.equal(audio.faqiehInterruptedAt, undefined);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
 test('saved deep link survives an initial disk error and reattaches paused', async () => {
   const audio = new Player();
   audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {Listening} from '../public/playback.mjs';
 import {installPrivacy} from '../public/privacy.js';
 
 function setup(t) {
@@ -143,8 +144,9 @@ test('a reconnected bookmark frame cannot seek a different recording', t => {
 test('a saved reader checks the version on the actual bookmark in its study frame', async t => {
   const events = {}, toasts = [];
   const area = {dataset:{private:'bookmarks'}, getAttribute:() => 'bookmarks', replaceChildren(frame) { this.frame = frame; }};
+  const source = Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/1?v=A'});
   const audio = Object.assign(new EventTarget(), {
-    readyState:1, currentTime:12, play() {}, querySelector:() => ({src:'http://localhost/_desktop/audio/1?v=A'})
+    readyState:1, currentTime:12, play() {}, querySelector:() => source
   });
   const frame = {
     isConnected:true,
@@ -175,6 +177,10 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   events['transcript:seek']({detail:{audioVersion:'A', time:15}});
   assert.equal(audio.currentTime, 15);
   audio.dispatchEvent(new Event('seeked'));
+  assert.equal(audio.faqiehPendingSeek, 15);
+  const listening = new Listening(audio, 1, {});
+  t.after(() => listening.disconnect());
+  assert.equal(listening.position, 15);
   assert.equal(audio.faqiehPendingSeek, undefined);
 });
 
