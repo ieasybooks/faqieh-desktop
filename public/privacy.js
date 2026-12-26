@@ -159,9 +159,9 @@ export function installPrivacy({text, toast, refresh}) {
     area.replaceChildren(frame);
   }
 
-  function invalidateTranscript(reload = false) {
+  function invalidateTranscript(reload = false, defer = false) {
     const panel = select('[data-controller=transcript]');
-    panel?.dispatchEvent(new CustomEvent('desktop:reset-transcript', {detail:{reload}}));
+    panel?.dispatchEvent(new CustomEvent('desktop:reset-transcript', {detail:{reload, defer}}));
   }
 
   function restoreTools(source) {
@@ -199,7 +199,7 @@ export function installPrivacy({text, toast, refresh}) {
       // account panels now and let the reader choose the next live search.
       const input = select('[name=q]', transcript);
       if (reload && input?.value.trim()) input.dataset.savedQuery = '';
-      invalidateTranscript(reload && !input?.value.trim());
+      invalidateTranscript(reload, !!input?.value.trim());
     }
     const player = select('[data-media-player-progress-url-value]');
     if (player) player.dataset.mediaPlayerProgressUrlValue = select('[data-media-player-progress-url-value]',source)?.dataset.mediaPlayerProgressUrlValue || '';
