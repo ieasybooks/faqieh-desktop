@@ -443,7 +443,7 @@ test('guest study sign-in keeps only media context and the current language and 
     })[selector], addEventListener(){}
   };
   const original = globalThis.fetch;
-  const location = new URL('http://localhost/_desktop/media/1?language=ar&q=private');
+  const location = new URL('http://localhost/_desktop/media/1?language=ar&q=private&desktop_recording=B#segment-956569699');
   Object.assign(globalThis,{document,window:document,location,
     fetch:async()=>new Response('{"signed_in":false}',{headers:{'X-Faqieh-Account-Version':'1'}})});
   t.after(()=>{
@@ -458,6 +458,10 @@ test('guest study sign-in keeps only media context and the current language and 
   const url = new URL(path,location);
   assert.equal(url.pathname,'/ar/media/1');
   assert.deepEqual(Object.fromEntries(url.searchParams),{panel:'notes',list:'7',language:'en',t:'47',v:'A'});
+  assert.equal(url.hash,'#segment-956569699');
+  location.hash = '#segment-12-private';
+  handlers.contextmenu();
+  assert.equal(new URL(area.link.href,location).searchParams.get('return_to'),url.pathname + url.search);
 });
 
 test('Video recovery leaves the offline policy document even after Skip to content', t => {

@@ -155,7 +155,8 @@ export function installPrivacy({text, toast, refresh}) {
         for (const key of ['list','language','t','v']) {
           if (url.searchParams.has(key)) params.set(key, url.searchParams.get(key));
         }
-        const path = '/' + state.lang + '/media/' + id + '?' + params;
+        const passage = /^#segment-\d+$/.test(url.hash) ? url.hash : '';
+        const path = '/' + state.lang + '/media/' + id + '?' + params + passage;
         link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(path);
       };
       destination();
