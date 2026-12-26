@@ -120,6 +120,101 @@ test('a completed seek without playback progress still times out', () => {
   listening.disconnect();
 });
 
+test('a failed range request keeps the new passage through a stall, expiry and reconnect', async () => {
+  for (const local of [true, false]) {
+    for (const expire of [true, false]) {
+      const {audio, listening, tick, update, stop} = setup({saved:local});
+      try {
+        audio.currentTime = 42;
+        update(false, false);
+        stop();
+        if (local) await playAt(audio, 90);
+        else {
+          const seek = new CustomEvent('faqieh:audio-seek', {cancelable:true, detail:{time:90, play:true}});
+          if (audio.dispatchEvent(seek)) audio.currentTime = 90;
+        }
+        audio.dispatchEvent(new Event('seeking'));
+        audio.error = {code:2};
+        audio.dispatchEvent(new Event('error'));
+        const urlTime = () => playbackURL(audio, 'http://localhost/en/media/5').searchParams.get('t');
+        assert.equal(urlTime(), '90');
+        if (expire) {
+          tick(31);
+          update(false, false);
+          assert.equal(urlTime(), '90');
+        }
+        audio.delay = true;
+        update(!local, local);
+        audio.metadata();
+        await Promise.resolve();
+        assert.equal(audio.currentTime, 90);
+        assert.equal(audio.paused, expire);
+      } finally {
+        listening.disconnect();
+      }
+    }
+  }
+});
+
+test('a fresh seek during metadata recovery has its own thirty-second deadline', async () => {
+  for (const seconds of [25,35]) {
+    const {audio, listening, update, tick, stop} = setup();
+    try {
+      audio.delay = true;
+      update(false,false);
+      stop();
+      tick(20);
+      update(true,false);
+      await playAt(audio,90);
+      tick(seconds);
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.paused, seconds > 30);
+      assert.equal(playbackURL(audio, 'http://localhost/en/media/5').searchParams.get('t'), '90');
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('expiry during a pending reload still restores the passage paused when metadata arrives', async () => {
+  const {audio, listening, update, stop} = setup();
+  try {
+    audio.delay = true;
+    update(false,false);
+    stop();
+    update(true,false);
+    await playAt(audio,90);
+    listening.expire();
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 90);
+    assert.equal(audio.paused, true);
+    assert.equal(audio.plays, 0);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a deferred timeout at reconnect restores metadata without autoplay', async () => {
+  const {audio, listening, update, tick, stop} = setup();
+  try {
+    audio.delay = true;
+    update(false,false);
+    stop();
+    audio.error = {code:2};
+    tick(35);
+    update(true,false);
+    assert.equal(listening.replacing, true);
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.paused, true);
+    assert.equal(audio.currentTime, 1450);
+  } finally {
+    listening.disconnect();
+  }
+});
+
 test('WebKit playing buffered audio at HAVE_CURRENT_DATA survives an outage', () => {
   const {audio,listening,update} = setup();
   audio.readyState = 2;
@@ -169,11 +264,15 @@ test('user pause and leaving the page both cancel automatic resume', () => {
   }
 });
 
-test('switch a stream on pause, keep a downloaded player untouched offline', () => {
+test('switch a stream after the pause save, keep a downloaded player untouched offline', async () => {
   const {audio,listening,update} = setup();
   update(true,true);
   assert.equal(audio.src, undefined);
+  let savedAt;
+  audio.addEventListener('pause', () => { if (!audio.src) savedAt = audio.currentTime; });
   audio.pause();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(savedAt,1450);
   assert.match(audio.src, /source=disk/);
   assert.equal(audio.paused,true);
   assert.equal(audio.currentTime,1450);
@@ -283,6 +382,7 @@ test('source changes wait for metadata and restore the paused position and speed
   audio.delay = true;
   update(true,true);
   audio.pause();
+  await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(audio.readyState, 0);
   audio.metadata();
   await Promise.resolve();
@@ -524,8 +624,12 @@ test('the pending player seek wins over an empty clock on manual Play or an idle
       listening.update({online:manualPlay, cards:{}});
       audio.child.dispatchEvent(new Event('error'));
       audio.addEventListener('loadedmetadata', () => {
-        audio.currentTime = 42;
-        if (audio.dataset.desktopReload === undefined) audio.play();
+        const play = audio.dataset.desktopReload === undefined;
+        const seek = new CustomEvent('faqieh:audio-seek', {cancelable:true, detail:{time:42, play, initial:true}});
+        if (audio.dispatchEvent(seek)) {
+          audio.currentTime = 42;
+          if (play) audio.play();
+        }
       });
       if (manualPlay) await audio.play();
       else listening.update({online:true, cards:{}});
@@ -567,7 +671,11 @@ test('Video keeps the requested or account position until the saved clock is tru
   }
 });
 
-test('a deliberate seek to zero overrides the original passage and account resume', () => {
+test('a deliberate seek to zero overrides the original passage and account resume', async () => {
+  const early = new Player();
+  early.src = 'http://localhost/_desktop/audio/5?v=one';
+  await playAt(early, 0);
+  assert.equal(playbackURL(early, 'http://localhost/en/media/5?t=42').searchParams.get('t'), '0');
   const {audio, listening} = setup();
   try {
     audio.currentTime = 0;
@@ -670,6 +778,31 @@ test('a passage chosen after expiry or during a reload replaces the pending posi
       await Promise.resolve();
       assert.equal(audio.currentTime, 90);
       assert.equal(audio.plays, 1);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('a failed range before Desktop attaches retains the requested position for live and saved media', async () => {
+  for (const local of [false, true]) {
+    const audio = new Player();
+    audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+    if (local) await playAt(audio, 42);
+    else audio.faqiehPendingSeek = 42;
+    Object.assign(audio, {delay:true, currentTime:0, paused:true, error:{code:2}});
+    const time = () => playbackURL(audio, 'http://localhost/en/media/5').searchParams.get('t');
+    assert.equal(time(), '42');
+    const listening = new Listening(audio, 5, {});
+    try {
+      listening.update({online:false, cards:{}});
+      assert.equal(time(), '42');
+      listening.update({online:true, cards:local ? {5:{saved_at:1, audio_version:'one'}} : {}});
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.currentTime, 42);
+      assert.equal(audio.paused, true);
+      assert.equal(audio.faqiehPendingSeek, undefined);
     } finally {
       listening.disconnect();
     }

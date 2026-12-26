@@ -143,7 +143,9 @@ test('a reconnected bookmark frame cannot seek a different recording', t => {
 test('a saved reader checks the version on the actual bookmark in its study frame', async t => {
   const events = {}, toasts = [];
   const area = {dataset:{private:'bookmarks'}, getAttribute:() => 'bookmarks', replaceChildren(frame) { this.frame = frame; }};
-  const audio = {readyState:1, currentTime:12, play() {}, querySelector:() => ({src:'http://localhost/_desktop/audio/1?v=A'})};
+  const audio = Object.assign(new EventTarget(), {
+    readyState:1, currentTime:12, play() {}, querySelector:() => ({src:'http://localhost/_desktop/audio/1?v=A'})
+  });
   const frame = {
     isConnected:true,
     contentWindow:{addEventListener:(event, handler) => events[event] = handler},
@@ -172,6 +174,8 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   assert.equal(audio.currentTime, 12);
   events['transcript:seek']({detail:{audioVersion:'A', time:15}});
   assert.equal(audio.currentTime, 15);
+  audio.dispatchEvent(new Event('seeked'));
+  assert.equal(audio.faqiehPendingSeek, undefined);
 });
 
 test('guest study sign-in keeps only media context and the current language and position', async t => {
