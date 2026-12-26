@@ -36,6 +36,34 @@ class ExportsTest < DesktopTest
     assert_equal "original", File.read(output)
   end
 
+  def test_a_remote_clip_checks_the_manifest_before_encoding_or_replacing_the_destination
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    body = "wrong"
+    audio = {"bytes" => 5, "checksum" => Digest::MD5.base64digest("right"), "url" => "https://files.faqieh.com/file.webm"}
+    catalog.define_singleton_method(:manifest) { |*| {"audio" => audio, "title" => "Recording"} }
+    catalog.define_singleton_method(:request) do |*, &receive|
+      response = Net::HTTPOK.new("1.1", "200", "OK")
+      response["Content-Type"] = "audio/webm"
+      response.define_singleton_method(:read_body) { |&write| write.call(body) }
+      receive.call(response)
+    end
+    output = File.join(@dir, "existing.mp3")
+    File.write(output, "original")
+    dialog = Object.new
+    dialog.define_singleton_method(:save) { |_| output }
+    export = Faqieh::Exports.new(@library, catalog, id: 999, dialog:)
+    encoded = []
+    export.define_singleton_method(:clip) { |input, path, *| encoded << File.read(input); FileUtils.cp(input, path) }
+    data = {"format"=>"mp3", "start"=>1, "end"=>3}
+    assert_raises(Faqieh::Catalog::VersionChanged) { export.save(data) }
+    assert_empty encoded
+    assert_equal "original", File.read(output)
+    assert_empty Dir[File.join(@dir, ".faqieh-*")]
+    body = "right"
+    assert export.save(data)[:saved]
+    assert_equal ["right"], encoded
+  end
+
   def test_remote_export_requires_the_displayed_revision_and_recording
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
     requests = []

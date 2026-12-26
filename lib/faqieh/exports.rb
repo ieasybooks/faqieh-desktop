@@ -123,6 +123,9 @@ module Faqieh
         end
         file.close
         raise Catalog::Failure unless File.size(file.path) == source["bytes"]
+        if source["checksum"] && Digest::MD5.file(file.path).base64digest != source["checksum"]
+          raise Catalog::VersionChanged
+        end
         yield file.path
       end
     end

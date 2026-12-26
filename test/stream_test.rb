@@ -105,6 +105,27 @@ class StreamTest < Minitest::Test
     thread&.join(3)
   end
 
+  def test_pipelined_bytes_cannot_hide_a_disconnect_during_an_upstream_wait
+    server = TCPServer.new("127.0.0.1", 0)
+    reader = TCPSocket.new("127.0.0.1", server.local_address.ip_port)
+    socket = server.accept
+    stream = Faqieh::Stream.new(nil)
+    request = "GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    reader.write("first\n" + request)
+    assert_equal "first\n", socket.gets
+    2.times { refute stream.send(:disconnected?, socket) }
+    reader.write(request)
+    refute stream.send(:disconnected?, socket)
+    assert_equal request, socket.read(request.bytesize)
+    reader.close
+    Timeout.timeout(2) { Thread.pass until stream.send(:disconnected?, socket) }
+    assert_equal request, socket.read(request.bytesize)
+  ensure
+    socket&.close
+    reader&.close
+    server&.close
+  end
+
   def test_offline_and_shutdown_cancel_a_stalled_header_read
     [:offline, :shutdown].each do |action|
       started, done = Queue.new, Queue.new

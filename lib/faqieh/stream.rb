@@ -118,8 +118,21 @@ module Faqieh
     private
 
     def disconnected?(socket)
-      # Readability alone can also mean a pipelined request. Leave it intact.
-      socket && socket.wait_readable(0) && socket.eof?
+      return false unless socket && socket.wait_readable(0)
+      # A pipelined request can hide EOF in either Ruby's buffer or the
+      # socket. Look past a bounded amount, then put it back for WEBrick.
+      buffered = +"".b
+      begin
+        while buffered.bytesize < 65_536
+          chunk = socket.read_nonblock(8192, exception: false)
+          return true if chunk.nil?
+          return false if chunk == :wait_readable
+          buffered << chunk
+        end
+        false
+      ensure
+        socket.ungetbyte(buffered) unless buffered.empty?
+      end
     rescue IOError, SystemCallError
       true
     end
