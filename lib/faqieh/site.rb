@@ -66,7 +66,10 @@ module Faqieh
          (request["Sec-Fetch-Dest"] == "document" || uri.path.match?(%r{\A/(ar|en)\z}) || upstream.body.to_s.match?(/\A\s*<!doctype html/i))
         raise Incompatible
       end
-      response["X-Faqieh-Account-Version"] = accept_response(generation, uri, upstream).to_s unless asset
+      unless asset
+        prefetch = request["X-Sec-Purpose"] == "prefetch" || request["Sec-Purpose"].to_s.start_with?("prefetch")
+        response["X-Faqieh-Account-Version"] = accept_response(generation, uri, upstream, prefetch:).to_s
+      end
       response.status = upstream.code.to_i
       if asset && %w[200 304].include?(upstream.code)
         %w[cache-control etag last-modified].each { |key| response[key] = upstream[key] if upstream[key] }
@@ -82,13 +85,13 @@ module Faqieh
 
     private
 
-    def accept_response(generation, uri, upstream)
+    def accept_response(generation, uri, upstream, prefetch:)
       @lock.synchronize do
         raise Superseded unless generation == @generation
         raise Catalog::Offline if @catalog.offline?
         # Protect a new form's return location from late frame responses.
         # A poll of the old form can redirect while the signed-in page loads.
-        @generation += 1 if upstream.code == "200" && uri.path.end_with?("/users/sign_in", "/users/sign_up")
+        @generation += 1 if !prefetch && upstream.code == "200" && uri.path.end_with?("/users/sign_in", "/users/sign_up")
         account(upstream["X-Faqieh-Account"]) if upstream["X-Faqieh-Account"]
         if (values = upstream.get_fields("Set-Cookie"))
           values.each { |value| @jar.parse(value, uri) }

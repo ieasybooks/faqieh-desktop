@@ -83,9 +83,9 @@ class AccountTest < DesktopTest
   def test_redirect_from_an_auth_page_does_not_cancel_the_sign_in_destination
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
     site = Faqieh::Site.new(catalog, @profile)
-    visit = lambda do |path|
+    visit = lambda do |path, headers = {}|
       response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
-      site.visit(Net::HTTP::Get.new(path), response, path:, method: "GET")
+      site.visit(Net::HTTP::Get.new(path, headers), response, path:, method: "GET")
       response
     end
     page = Net::HTTPOK.new("1.1", "200", "OK")
@@ -95,11 +95,12 @@ class AccountTest < DesktopTest
     redirect["Location"] = "/en"
     def redirect.body = ""
     auth_response = redirect
+    prefetch = nil
     catalog.define_singleton_method(:request) do |uri, _|
       case uri.path
       when "/en"
         # A status poll refreshes the old document while Home is loading.
-        visit.call("/en/users/sign_in")
+        prefetch ? visit.call("/en/users/sign_up", prefetch) : visit.call("/en/users/sign_in")
         page
       when "/en/users/sign_in" then auth_response
       else page
@@ -107,6 +108,12 @@ class AccountTest < DesktopTest
     end
     visit.call("/desktop/v1/session")
     assert_equal "Home", visit.call("/en").body
+
+    [{ "X-Sec-Purpose" => "prefetch" }, { "Sec-Purpose" => "prefetch;prerender" }].each do |headers|
+      prefetch = headers
+      assert_equal "Home", visit.call("/en").body
+    end
+    prefetch = nil
 
     # An actual form must still protect its return path from older responses.
     auth_response = page

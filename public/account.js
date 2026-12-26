@@ -2,6 +2,11 @@ export function installAccount({send, text, toast, warn, showDialog}) {
   const signout = /\/users\/sign_out$/;
   const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
 
+  // Hovering another form during sign-in must not change the return page.
+  document.addEventListener('turbo:before-prefetch', event => {
+    if (/\/users\/sign_(in|up)$/.test(event.target.pathname)) event.preventDefault();
+  });
+
   // Keep the search and its filters in this window, out of the Rails return URL.
   const resume = '/_desktop/search?resume=1';
   const searchKey = 'faqieh-sign-in-search';

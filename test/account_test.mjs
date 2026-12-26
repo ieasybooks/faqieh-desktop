@@ -2,6 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installAccount} from '../public/account.js';
 
+test('hovering an account form does not prefetch it during a submission', t => {
+  const document = new EventTarget();
+  Object.assign(globalThis, {document, location:new URL('http://localhost/en/users/sign_in'), window:{}});
+  t.after(() => {
+    for (const key of ['document','location','window']) delete globalThis[key];
+  });
+  installAccount({});
+  for (const pathname of ['/en/users/sign_up','/ar/users/sign_in','/en/media/5']) {
+    document.pathname = pathname;
+    const event = new Event('turbo:before-prefetch', {cancelable:true});
+    document.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, pathname.includes('users'));
+  }
+});
+
 test('sign-out waits for live progress and proceeds even if the save fails', async t => {
   const document = new EventTarget();
   const location = new URL('http://localhost/en/media/1');
