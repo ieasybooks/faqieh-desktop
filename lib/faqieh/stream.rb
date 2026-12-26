@@ -119,22 +119,21 @@ module Faqieh
 
     def disconnected?(socket)
       return false unless socket && socket.wait_readable(0)
-      # A pipelined request can hide EOF in either Ruby's buffer or the
-      # socket. Look past a bounded amount, then put it back for WEBrick.
+      # WEBrick has already called gets. Ruby can put back at most one
+      # 8 KiB read buffer after that. Leave longer pipelines on the socket
+      # and peek for EOF at the boundary without consuming another byte.
       buffered = +"".b
-      begin
-        while buffered.bytesize < 65_536
-          chunk = socket.read_nonblock(8192, exception: false)
-          return true if chunk.nil?
-          return false if chunk == :wait_readable
-          buffered << chunk
-        end
-        false
-      ensure
-        socket.ungetbyte(buffered) unless buffered.empty?
+      while buffered.bytesize < 8192
+        chunk = socket.read_nonblock(8192 - buffered.bytesize, exception: false)
+        return true if chunk.nil?
+        return false if chunk == :wait_readable
+        buffered << chunk
       end
+      socket.recv_nonblock(1, Socket::MSG_PEEK, exception: false) == ""
     rescue IOError, SystemCallError
       true
+    ensure
+      socket.ungetbyte(buffered) if buffered && !buffered.empty?
     end
 
     def stopping? = @catalog.offline? || @server&.status == :Shutdown

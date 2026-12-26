@@ -299,7 +299,9 @@ module Faqieh
       if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
         @profile.set("language", utf8(lang)) unless @profile.language == lang
       end
-      res["Referrer-Policy"] = "strict-origin-when-cross-origin"
+      # Preserve YouTube's required embedding origin without exposing the
+      # previous loopback path or query to scripts after a full navigation.
+      res["Referrer-Policy"] = "strict-origin"
       prepared = @bootstrap.synchronize do
         value = @prepared
         @prepared = nil

@@ -218,7 +218,9 @@ class WindowTest < DesktopTest
         page["X-Faqieh-Audio-Version"] = version
         @profile.set("offline", "0")
         navigation = index.zero? ? headers : headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
-        assert_equal "Live media", Net::HTTP.get_response(url, navigation).body
+        response = Net::HTTP.get_response(url, navigation)
+        assert_equal "Live media", response.body
+        assert_equal "strict-origin", response["Referrer-Policy"]
         # Reconnecting refreshes the account controls without changing the player.
         page["X-Faqieh-Audio-Version"] = version == "audio-268454" ? "none" : "audio-268454"
         refresh = headers.merge("Accept" => "*/*")

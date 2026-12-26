@@ -88,11 +88,12 @@ class StreamTest < Minitest::Test
     require_relative "../packaging/test_stream"
     server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
     StreamFixture.mount(server, "a" * 24_000)
-    server.mount_proc("/next") { |_, response| response.body = "next page" }
+    server.mount_proc("/next") { |request, response| response.body = request["X-Last"] }
     thread = Thread.new { server.start }
     reader = TCPSocket.new("127.0.0.1", server.config[:Port])
     reader.write("GET /test-stream HTTP/1.1\r\nHost: localhost\r\n\r\n" \
-                 "GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                 "GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" \
+                 "#{"X-Padding: #{"a" * 3000}\r\n" * 3}X-Last: next page\r\n\r\n")
     Timeout.timeout(5) do
       assert_match(/200 OK/, reader.gets("\r\n\r\n"))
       assert_equal "a" * 24_000, reader.read(24_000)
