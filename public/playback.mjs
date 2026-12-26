@@ -2,8 +2,23 @@ const pending = new WeakMap();
 const listeners = new WeakMap();
 const resumeWindow = 30000;
 
-function clearPendingSeek(event) {
-  delete event.currentTarget.faqiehPendingSeek;
+// Chromium (including WebView2) stops on a network error. The paused flag
+// can change on either side of the error event. WebKit drains its buffer.
+function networkPause(audio) {
+  return audio.error?.code === 2 && (audio.paused || /Chrome\//.test(navigator.userAgent));
+}
+
+// An early playAt can fail before the first library poll installs Listening.
+function pendingPlayEvent(event) {
+  const audio = event.target;
+  audio.removeEventListener('error', pendingPlayEvent);
+  audio.removeEventListener('pause', pendingPlayEvent);
+  if (event.type === 'seeked') {
+    delete audio.faqiehPendingSeek;
+    delete audio.faqiehInterruptedAt;
+  } else if (event.type === 'error' && audio.faqiehPendingSeek != null && networkPause(audio)) {
+    audio.faqiehInterruptedAt = performance.now();
+  }
 }
 
 function usableClock(audio) {
@@ -56,7 +71,7 @@ export function cancelSeek(audio) {
   pending.get(audio)?.abort();
 }
 
-function metadata(audio) {
+function metadata(audio, {cancelOnPause = true} = {}) {
   return new Promise(resolve => {
     const controller = new AbortController();
     pending.set(audio, controller);
@@ -69,9 +84,9 @@ function metadata(audio) {
       resolve(true);
       controller.abort();
     }, {signal});
-    for (const name of ['error', 'pause']) {
-      audio.addEventListener(name, () => controller.abort(), {signal, capture:true});
-    }
+    const cancel = () => controller.abort();
+    audio.addEventListener('error', cancel, {signal, capture:true});
+    if (cancelOnPause) audio.addEventListener('pause', cancel, {signal, capture:true});
   });
 }
 
@@ -81,7 +96,8 @@ export async function playAt(audio, position) {
   if (listener?.seek(position, true)) return;
   if (!listener) {
     audio.faqiehPendingSeek = position;
-    audio.addEventListener('seeked', clearPendingSeek, {once:true});
+    delete audio.faqiehInterruptedAt;
+    audio.addEventListener('seeked', pendingPlayEvent, {once:true});
   }
   cancelSeek(audio);
   // WebKitGTK can defer metadata until Play. A local seek needs that metadata
@@ -92,6 +108,10 @@ export async function playAt(audio, position) {
   }
   if (audio.readyState < 1 && !await metadata(audio)) return;
   if (audio.isConnected === false) return;
+  if (!listeners.has(audio)) {
+    audio.addEventListener('pause', pendingPlayEvent);
+    audio.addEventListener('error', pendingPlayEvent);
+  }
   audio.currentTime = position;
   return audio.play();
 }
@@ -112,7 +132,15 @@ export class Listening {
     // library status arrives. A failed range may never emit seeked.
     this.sought = player.faqiehPendingSeek != null;
     this.position = player.faqiehPendingSeek ?? (usableClock(player) ? player.currentTime : 0);
+    const interruptedAt = player.faqiehInterruptedAt;
     delete player.faqiehPendingSeek;
+    delete player.faqiehInterruptedAt;
+    let pausedByError;
+    if (interruptedAt != null && player.error?.code === 2) {
+      pausedByError = player.error;
+      this.wantsPlay = true;
+      this.waitForPlayback(performance.now() - interruptedAt);
+    }
     this.controller = new AbortController();
     const on = (name, fn) => player.addEventListener(name, fn, {signal:this.controller.signal});
     on('faqieh:audio-deactivate', () => {
@@ -127,7 +155,8 @@ export class Listening {
     });
     on('play', () => {
       this.wantsPlay = true;
-      if (this.expired || this.failed()) this.interrupted();
+      if (this.replacing && !this.stop) this.waitForPlayback();
+      else if (this.expired || this.failed()) this.interrupted();
     });
     // WebKit can fail a <source> before metadata without setting audio.error.
     this.source.addEventListener('error', () => {
@@ -140,9 +169,9 @@ export class Listening {
       // the backoff and the original deadline until playback makes progress.
       if (!this.failed() && !this.retryAt) this.clearStop();
     });
-    on('seeking', () => { this.seeking = true; });
-    on('seeked', () => {
-      this.seeking = false;
+    // A native scrub can fail before seeked or even waiting is delivered.
+    for (const name of ['seeking','seeked']) on(name, () => {
+      this.seeking = name === 'seeking';
       if (!usableClock(player) || this.replacing) return;
       this.sought = true;
       this.position = player.currentTime;
@@ -158,6 +187,10 @@ export class Listening {
       if (!this.stop) this.position = player.currentTime;
     });
     on('pause', () => {
+      if (pausedByError && player.error === pausedByError) {
+        pausedByError = null;
+        return;
+      }
       if (this.failed() && player.ended) return;
       this.wantsPlay = false;
       this.clearStop();
@@ -173,7 +206,11 @@ export class Listening {
       this.wantsPlay = false;
       this.clearStop();
     });
-    for (const name of ['waiting','error']) on(name, () => this.interrupted());
+    on('waiting', () => this.interrupted());
+    on('error', () => {
+      pausedByError = networkPause(player) ? player.error : null;
+      this.interrupted();
+    });
   }
 
   disconnect() {
@@ -210,12 +247,15 @@ export class Listening {
     // Applying a deep link on loadedmetadata must not change a pending
     // manual Play or extend an existing retry window.
     if (initial && this.replacing) return true;
-    if (!this.replacing && !this.needsReload()) return false;
+    // A new passage also renews the deadline while the old range is
+    // waiting, before the browser knows whether it has failed.
+    const reload = this.replacing || this.needsReload();
+    if (!reload && (!this.stop || initial)) return false;
     this.wantsPlay = play;
     this.clearStop();
     if (play) this.waitForPlayback();
-    else if (this.saved || (this.state?.online && !this.state.metered)) this.replace(false);
-    return true;
+    else if (reload && (this.saved || (this.state?.online && !this.state.metered))) this.replace(false);
+    return reload || this.replacing;
   }
 
   interrupted() {
@@ -226,9 +266,9 @@ export class Listening {
     this.waitForPlayback();
   }
 
-  waitForPlayback() {
-    this.stop = {at:this.now()};
-    this.deadline = setTimeout(() => this.expire(), resumeWindow + 1);
+  waitForPlayback(elapsed = 0) {
+    this.stop = {at:this.now() - elapsed};
+    this.deadline = setTimeout(() => this.expire(), Math.max(0, resumeWindow + 1 - elapsed));
     this.resume();
   }
 
@@ -311,7 +351,8 @@ export class Listening {
       if (!this.source.parentNode) a.append(this.source);
       a.removeAttribute('src');
       a.load();
-      if (a.readyState < 1 && !await metadata(a)) {
+      // A pause or an expired Play can still restore the requested position.
+      if (a.readyState < 1 && !await metadata(a, {cancelOnPause:false})) {
         this.lost = true;
         return;
       }

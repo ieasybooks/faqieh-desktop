@@ -539,6 +539,121 @@ test('a user pause while WebKit drains a failed stream cancels automatic resume'
   }
 });
 
+test('the pause Chromium sends after a network error keeps offline and backed-off retries armed', async () => {
+  for (const online of [false, true]) {
+    const {audio, listening, update, tick} = setup();
+    try {
+      audio.delay = true;
+      update(online, false);
+      const fail = () => {
+        Object.assign(audio, {paused:true, error:{code:2}});
+        audio.dispatchEvent(new Event('error'));
+        if (audio.error) audio.dispatchEvent(new Event('pause'));
+      };
+      if (online) {
+        fail();
+        audio.metadata();
+        await Promise.resolve();
+      }
+      fail();
+      assert.equal(listening.wantsPlay, true);
+      assert.ok(listening.stop);
+      tick(3);
+      update(true, false);
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.currentTime, 1450);
+      assert.equal(audio.paused, false);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('WebView2 can set paused only after it dispatches the network error', t => {
+  t.mock.getter(globalThis, 'navigator', () => ({userAgent:'Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0'}));
+  const {audio, listening, update} = setup();
+  try {
+    update(false, false);
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    audio.pause();
+    update(true, false);
+    assert.equal(audio.plays, 1);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a native seek is remembered even if the range fails before seeked', async () => {
+  for (const stalled of [true, false]) {
+    const {audio, listening, update, stop} = setup();
+    try {
+      audio.currentTime = 42;
+      audio.dispatchEvent(new Event('timeupdate'));
+      update(false, false);
+      if (stalled) stop();
+      audio.currentTime = 90;
+      audio.dispatchEvent(new Event('seeking'));
+      Object.assign(audio, {currentTime:0, error:{code:2}, delay:true});
+      audio.dispatchEvent(new Event('error'));
+      assert.equal(playbackURL(audio, 'http://localhost/en/media/5').searchParams.get('t'), '90');
+      update(true, false);
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.currentTime, 90);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('a passage chosen while waiting starts a fresh deadline before a network error arrives', async () => {
+  const {audio, listening, update, tick, stop} = setup();
+  try {
+    update(false, false);
+    stop();
+    tick(25);
+    await playAt(audio, 90);
+    tick(6);
+    audio.delay = true;
+    update(true, false);
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 90);
+    assert.equal(audio.paused, false);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('manual Play while metadata is pending has a deadline, even after the first attempt expired', async () => {
+  for (const idle of [false, true]) {
+    for (const seconds of [2, 31]) {
+      const {audio, listening, update, tick, stop} = setup();
+      try {
+        audio.delay = true;
+        if (idle) {
+          audio.pause();
+          listening.replace(false);
+        } else {
+          update(false, false);
+          stop();
+          update(true, false);
+          listening.expire();
+        }
+        await audio.play();
+        tick(seconds);
+        audio.metadata();
+        await Promise.resolve();
+        assert.equal(audio.paused, seconds > 30);
+      } finally {
+        listening.disconnect();
+      }
+    }
+  }
+});
+
 test('a failed source stays idle after expiry and a later Play restores its position', async () => {
   for (const reconnect of [false, true]) {
     const {audio, listening, update, tick} = setup();
@@ -784,13 +899,20 @@ test('a passage chosen after expiry or during a reload replaces the pending posi
   }
 });
 
-test('a failed range before Desktop attaches retains the requested position for live and saved media', async () => {
-  for (const local of [false, true]) {
+test('a failed range before Desktop attaches retains the requested position and play intent', async () => {
+  for (const intent of ['paused', 'playing', 'local', 'expired']) {
     const audio = new Player();
     audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+    const local = intent === 'local';
     if (local) await playAt(audio, 42);
-    else audio.faqiehPendingSeek = 42;
+    else {
+      audio.faqiehPendingSeek = 42;
+      if (intent === 'playing') audio.faqiehInterruptedAt = performance.now();
+      if (intent === 'expired') audio.faqiehInterruptedAt = performance.now() - 31000;
+    }
     Object.assign(audio, {delay:true, currentTime:0, paused:true, error:{code:2}});
+    audio.dispatchEvent(new Event('error'));
+    audio.dispatchEvent(new Event('pause'));
     const time = () => playbackURL(audio, 'http://localhost/en/media/5').searchParams.get('t');
     assert.equal(time(), '42');
     const listening = new Listening(audio, 5, {});
@@ -801,8 +923,9 @@ test('a failed range before Desktop attaches retains the requested position for 
       audio.metadata();
       await Promise.resolve();
       assert.equal(audio.currentTime, 42);
-      assert.equal(audio.paused, true);
+      assert.equal(audio.paused, intent === 'paused' || intent === 'expired');
       assert.equal(audio.faqiehPendingSeek, undefined);
+      assert.equal(audio.faqiehInterruptedAt, undefined);
     } finally {
       listening.disconnect();
     }
