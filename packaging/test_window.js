@@ -35,6 +35,7 @@ async function testWindow(nativeClicks, stream) {
       testCollectionMorph();
       await testPrefetchedPlayer();
       await testDisplayedSelection();
+      await testSupersededPlayer();
       if (stream) { await testStreaming(); await report('stream'); }
       for (const [font, text] of [
         ['400 16px Gilroy', 'Test'], ['700 16px Gilroy', 'Bold'],
@@ -216,6 +217,33 @@ async function testPrefetchedPlayer() {
     }
     const stale = await original('/_desktop/displayed', {method:'POST', body:first});
     if (!stale.ok || (await stale.json()).accepted !== false) throw Error('Accepted an older display report');
+  } finally {
+    window.fetch = original;
+  }
+}
+
+// Back can return to a page with no player while the confirmation is
+// outstanding. Neither its response nor a retry may revive the old visit.
+async function testSupersededPlayer() {
+  const original = window.fetch;
+  try {
+    for (const accepted of [false, true]) {
+      let reports = 0, rendered = false;
+      window.fetch = async (url, options) => {
+        if (url !== '/_desktop/displayed') return original(url, options);
+        if (++reports === 1) {
+          document.dispatchEvent(new Event('navigation:leave'));
+          if (!accepted) throw new TypeError('Lost confirmation');
+        }
+        return new Response(JSON.stringify({accepted:true}));
+      };
+      const newBody = document.createElement('body');
+      newBody.innerHTML = '<div data-media-show="987" data-audio-version=""></div>';
+      const detail = {newBody, renderMethod:'replace', render() { rendered = true; }};
+      document.dispatchEvent(new CustomEvent('turbo:before-render', {detail}));
+      await detail.render(document.body, newBody);
+      if (reports !== 1 || rendered) throw Error('Superseded player interrupted Back');
+    }
   } finally {
     window.fetch = original;
   }

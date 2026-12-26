@@ -694,6 +694,19 @@
   let display = {document:Number(document.documentElement.dataset.desktopDocument), sequence:0};
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
   let outgoingBody;
+  let visit = new AbortController();
+
+  // Back and cached visits can take over without displaying another player.
+  // Stop waiting for the old confirmation before Turbo renders the new visit.
+  function leave() {
+    visit.abort();
+    visit = new AbortController();
+    outgoingBody = null;
+  }
+  document.addEventListener('navigation:leave', () => {
+    leave();
+    delete document.documentElement.dataset.desktopReloading;
+  });
 
   // Reload can beat the loopback POST. Keep an unconfirmed selection
   // separate from an intentional v= link and its timestamp. A full live
@@ -711,9 +724,10 @@
   if (initialPlayer) pendingRecording(initialPlayer.dataset.mediaShow);
 
   async function displayed(player, replacement = false, selected) {
+    const {signal} = visit;
     const {mediaShow:id, audioVersion} = player.dataset;
     const report = {id, version:audioVersion || 'none', document:display.document, sequence:++display.sequence};
-    const current = () => report.document === display.document && report.sequence === display.sequence;
+    const current = () => !signal.aborted && report.document === display.document && report.sequence === display.sequence;
     // A replacement has no controller yet. Its initial version comes from
     // the incoming page, even if the playback module is still loading.
     if (selected !== undefined) {
@@ -728,7 +742,8 @@
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!current()) return false;
       try {
-        const result = await send('displayed', report, {}, AbortSignal.timeout(2000));
+        const timeout = AbortSignal.timeout(2000);
+        const result = await send('displayed', report, {}, AbortSignal.any?.([signal, timeout]) ?? timeout);
         if (result.accepted && current()) {
           pendingRecording(id);
           return true;
@@ -744,6 +759,9 @@
     if (replacement) {
       replacingPage = true;
       cancelPoll();
+      // Turbo can finish before the reload commits. Only the document
+      // that actually shows the destination should count a page view.
+      document.documentElement.dataset.desktopReloading = '';
       if (location.pathname.endsWith('/media/' + id)) {
         // Replacing only a hash would stay in this document. Reload the
         // destination entry so the transcript fragment also survives.
@@ -769,21 +787,23 @@
     const {newBody, render} = event.detail;
     const player = displayedPlayer(newBody);
     if (!player) return;
+    const {signal} = visit;
     event.detail.render = async function(...args) {
+      if (signal.aborted) return;
       if (event.detail.renderMethod !== 'morph') {
         // Turbo has already changed the URL. An event from the outgoing
         // player must not supersede the incoming player, even on Back.
         outgoingBody = document.body;
         try {
-          if (await displayed(player, true)) return await render.apply(this, args);
+          if (await displayed(player, true) && !signal.aborted) return await render.apply(this, args);
           return;
         } finally {
-          outgoingBody = null;
+          if (!signal.aborted) outgoingBody = null;
         }
       }
       await render.apply(this, args);
       const retained = displayedPlayer(document.body);
-      if (retained) await displayed(retained).catch(warn);
+      if (retained && !signal.aborted) await displayed(retained).catch(warn);
     };
   });
   function cancelPoll() {
@@ -791,6 +811,7 @@
     checking = null;
   }
   window.addEventListener('pagehide', () => {
+    leave();
     cancelPoll();
     // Back/Forward can reactivate an older JavaScript heap. Carry the
     // latest document and last issued sequence across the transition.
@@ -804,6 +825,7 @@
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
     replacingPage = false;
+    delete document.documentElement.dataset.desktopReloading;
     if (event.persisted) {
       // If storage is unavailable the proxy will reject the old document
       // and the versioned reload fallback still protects this recording.
