@@ -145,6 +145,10 @@ uninstall = <<~'POWERSHELL'
   $root = $env:FAQIEH_TEST_ROOT
   $paths = @(
     $root
+    (Join-Path $root 'installed.txt')
+    (Join-Path $root 'desktop.conf')
+    (Join-Path $root 'app\server.rb')
+    (Join-Path $root 'runtime\bin\ruby.exe')
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Faqieh.lnk')
     (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Faqieh.lnk')
     'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Faqieh'
@@ -152,10 +156,25 @@ uninstall = <<~'POWERSHELL'
   foreach ($path in $paths) {
     if (!(Test-Path -LiteralPath $path)) { throw "Missing before uninstall: $path" }
   }
-  Start-Process -Wait -FilePath (Join-Path $root 'Faqieh.exe') -ArgumentList '--uninstall','--silent'
+  $exe = Join-Path $root 'Faqieh.exe'
+  $window = Start-Process -FilePath $exe -PassThru
+  $deadline = [DateTime]::UtcNow.AddSeconds(15)
+  $mutex = $null
+  while (![Threading.Mutex]::TryOpenExisting('Local\FaqiehWindow', [ref]$mutex)) {
+    if ($window.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'Missing Faqieh window mutex' }
+    Start-Sleep -Milliseconds 100
+  }
+  $mutex.Dispose()
+  $attempt = Start-Process -Wait -PassThru -FilePath $exe -ArgumentList '--uninstall','--silent'
+  if ($attempt.ExitCode -ne 1 -or $window.HasExited) { throw 'Uninstall did not refuse an open app' }
+  foreach ($path in $paths) {
+    if (!(Test-Path -LiteralPath $path)) { throw "Removed while running: $path" }
+  }
+  if (!$window.WaitForExit(45000)) { throw 'Faqieh did not exit before uninstall' }
+  Start-Process -Wait -FilePath $exe -ArgumentList '--uninstall','--silent'
   foreach ($path in $paths) {
     if (Test-Path -LiteralPath $path) { throw "Left after uninstall: $path" }
   }
 POWERSHELL
-system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
+system(env.merge("FAQIEH_TEST_ROOT"=>root), "pwsh", "-NoProfile", "-NonInteractive",
        "-Command", uninstall, exception: true)

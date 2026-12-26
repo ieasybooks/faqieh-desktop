@@ -10,6 +10,7 @@ module Shell
         ffi_lib "shell32"
         ffi_func :SHGetFolderPathW, [:ptr, :int, :ptr, :uint32, :ptr], :int
         ffi_func :CreateMutexW, [:ptr, :int, :ptr], :ptr
+        ffi_func :OpenMutexW, [:uint32, :int, :ptr], :ptr
         ffi_func :GetExitCodeProcess, [:ptr, :ptr], :bool
         ffi_func :CloseHandle, [:ptr], :bool
         ffi_func :MoveFileW, [:ptr, :ptr], :bool
@@ -43,6 +44,21 @@ module Shell
         ["#{ENV["APPDATA"] || "."}\\Microsoft\\Windows\\Start Menu\\Programs\\#{name}.lnk",
          "#{desktop}\\#{name}.lnk"]
       end
+    SPINEL
+    # Each window holds a handle until process exit. Check after confirmation
+    # and before Werb removes shortcuts, registration or any installed files.
+    main = File.join(source, "shell.rb")
+    entry = File.read(main)
+    raise "Check the Werb Windows launch" unless entry.sub!(/^    Setup\.install\(target == "--silent"\)\n    exit 0\n  end$/) { |setup| setup + <<~'SPINEL'.rstrip }
+
+      WinSetup.CreateMutexW(nil, 0, wide("Local\\FaqiehWindow"))
+    SPINEL
+    File.write(main, entry)
+    raise "Check the Werb uninstall entry" unless code.sub!(/^    shortcuts_for\(name\).*WinSetup\.DeleteFileW.*$/) { |remove| <<~'SPINEL' + remove }
+        if WinSetup.OpenMutexW(0x0010_0000, 0, wide("Local\\FaqiehWindow")) != nil
+          Desktop.alert(name, "Close Faqieh and run Uninstall again.") unless silent
+          exit 1
+        end
     SPINEL
     # del and rmdir may fail while an executable is locked. Leave the
     # installation marker for a later reinstall if any tracked item remains.
