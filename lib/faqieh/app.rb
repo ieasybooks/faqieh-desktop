@@ -319,7 +319,11 @@ module Faqieh
         @profile.set("language", utf8(lang)) unless @profile.language == lang
       end
       if (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"])
-        @bootstrap.synchronize { @recordings[id] = version }
+        # A Turbo response can morph the page around an existing player.
+        # Keep its recording until the rendered player confirms a switch.
+        @bootstrap.synchronize do
+          @recordings[id] = version unless req["X-Faqieh-Turbo-Visit"] == "true" && @recordings.key?(id)
+        end
       end
     end
 

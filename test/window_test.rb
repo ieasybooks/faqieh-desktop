@@ -250,7 +250,7 @@ class WindowTest < DesktopTest
       %w[none replacement audio-268454].each_with_index do |version, index|
         page["X-Faqieh-Audio-Version"] = version
         @profile.set("offline", "0")
-        navigation = index.zero? ? headers : headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
+        navigation = index.zero? ? headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true") : headers
         response = Net::HTTP.get_response(url, navigation)
         assert_equal "Live media", response.body
         assert_equal "strict-origin", response["Referrer-Policy"]
@@ -261,6 +261,10 @@ class WindowTest < DesktopTest
         assert_equal "Live media", Net::HTTP.get_response(url, headers.merge("Sec-Fetch-Dest" => "empty")).body
         prefetch = headers.merge("X-Faqieh-Turbo-Visit" => "true", "X-Sec-Purpose" => "prefetch")
         assert_equal "Live media", Net::HTTP.get_response(url, prefetch).body
+        # A morph can leave the old player mounted. Go offline before its
+        # displayed POST arrives, or with that request lost altogether.
+        turbo = headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
+        assert_equal "Live media", Net::HTTP.get_response(url, turbo).body
         @profile.set("offline", "1")
         body = Net::HTTP.get_response(url, headers).body
         assert_equal (version == "audio-268454"), body.include?('data-study="268454"'), version
