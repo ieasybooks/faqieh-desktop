@@ -93,6 +93,7 @@ if ARGV.first == "--inside"
         res.body = File.read("public/desktop.js") + "\n;" + File.read(File.join(__dir__, "test_window.js")) +
           "\ndocument.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
       end
+      server.mount_proc("/window-no-content") { |_, res| res.status = 204 }
       server.mount_proc("/window-test") do |req, res|
         status << req.query.fetch("step")
         if input_port && status == ["downloads"]

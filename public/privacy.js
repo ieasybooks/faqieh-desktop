@@ -272,7 +272,10 @@ export function installPrivacy({text, toast, refresh}) {
     const {signal} = restore;
     const body = document.body, url = location.href;
     const live = !body.hasAttribute('data-local');
-    const response = await fetch(live ? url : '/desktop/v1/session', {signal, cache:'no-store'});
+    // The previous form can still be visible while Home loads. Once signed
+    // in it can only redirect, so leave the next page to the navigation.
+    if (live && state.signedIn && /\/users\/sign_(in|up)$/.test(location.pathname)) return;
+    const response = await fetch(live ? url : '/desktop/v1/session', {signal, cache:'no-store', redirect:'manual'});
     if (signal.aborted || body !== document.body) return;
     if (response.status !== 200 || response.redirected) throw new Error();
     if (response.headers.get('X-Faqieh-Account-Version') !== String(state.accountVersion)) {

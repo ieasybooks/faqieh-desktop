@@ -83,6 +83,7 @@ async function testWindow(nativeClicks, stream) {
           if (previous - hit.time < 30) throw Error('Playback stalled after seek');
         }
         audio.pause();
+        if (!hits[index + 1]) await testAccountPolling();
         await report(hit.name);
         if (hits[index + 1]) search(hits[index + 1]);
         return;
@@ -94,6 +95,31 @@ async function testWindow(nativeClicks, stream) {
       ', seeking=' + audio.seeking + ', visibility=' + document.visibilityState);
   } catch (error) {
     await report(String(error));
+  }
+}
+
+// A superseded navigation leaves the original form on screen. Its navigation
+// signal can stay active even though the server already returned 204.
+async function testAccountPolling() {
+  const page = location.href;
+  const original = window.fetch;
+  let polled = false;
+  try {
+    history.replaceState(history.state, '', '/en/users/sign_in');
+    location.assign('/window-no-content');
+    window.fetch = async (url, options) => {
+      const response = await original(url, options);
+      if (String(url).startsWith('/_desktop/state?') && response.ok) polled = true;
+      return response;
+    };
+    for (let i = 0; i < 60; ++i) {
+      if (polled) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error('Status polling stopped after a 204 on the sign-in form');
+  } finally {
+    window.fetch = original;
+    history.replaceState(history.state, '', page);
   }
 }
 

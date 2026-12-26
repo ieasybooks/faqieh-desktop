@@ -347,22 +347,18 @@
     } catch { return null; }
   }
 
-  // During a full sign-in navigation the old form is still visible. A
-  // WebKit poll can fail here, or cause a second request for the form.
-  let leavingForm;
-  window.navigation?.addEventListener('navigate', event => {
-    if (event.destination.sameDocument || event.downloadRequest != null || !/\/users\/sign_(in|up)$/.test(location.pathname)) return;
-    leavingForm = event.signal;
-    checking?.abort();
-    checking = null;
-  });
-
   async function refresh() {
-    if (checking || switching || (leavingForm && !leavingForm.aborted)) return;
+    if (checking || switching) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
     try {
+      // WebKit suspends rendering and refuses new requests while leaving
+      // an account form. A 204 keeps the form and its next frame alive.
+      if (/\/users\/sign_(in|up)$/.test(location.pathname)) {
+        await new Promise(requestAnimationFrame);
+        if (signal.aborted) return;
+      }
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
       for (const link of all('[data-search-result-kind] a[href*="/media/"]')) {
         const id = link.pathname.match(/\/media\/(\d+)/)?.[1];
@@ -704,15 +700,17 @@
       if (retained) await displayed(retained);
     };
   });
-  document.addEventListener('turbo:load', () => {
-    leavingForm = null;
+  function cancelPoll() {
     checking?.abort();
     checking = null;
+  }
+  window.addEventListener('pagehide', cancelPoll);
+  document.addEventListener('turbo:load', () => {
+    cancelPoll();
     refresh();
   });
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
-    leavingForm = null;
     const player = event.persisted && displayedPlayer(document.body);
     if (player) displayed(player);
     refresh();

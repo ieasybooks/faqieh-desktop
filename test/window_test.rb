@@ -206,6 +206,35 @@ class WindowTest < DesktopTest
     assert_includes response.body, 'data-media-player-start-time-value="82.0"'
   end
 
+  def test_only_a_displayed_page_changes_the_library_language
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    @app.instance_variable_get(:@checks).synchronize do
+      @profile.set("offline", "0")
+      @app.instance_variable_set(:@home, :ready)
+      @app.instance_variable_set(:@online, true)
+      page = Net::HTTPOK.new("1.1", "200", "OK")
+      page["Content-Type"] = "text/html"
+      page["X-Faqieh-Desktop"] = Faqieh::Site::VERSION
+      def page.body = "Home"
+      @catalog.define_singleton_method(:request) { |*| page }
+      assert_equal "Home", Net::HTTP.get_response(URI("#{@origin}/en"), headers).body
+      assert_equal "en", @profile.language
+
+      # The old sign-in form may refresh and redirect to /ar during sign-in.
+      arabic = URI("#{@origin}/ar")
+      [{"Accept" => "*/*"}, {"Sec-Fetch-Dest" => "empty"}, {"Turbo-Frame" => "items"},
+       {"X-Sec-Purpose" => "prefetch"}, {"Sec-Purpose" => "prefetch;prerender"}].each do |extra|
+        assert_equal "Home", Net::HTTP.get_response(arabic, headers.merge(extra)).body
+        assert_equal "en", @profile.language, extra.inspect
+      end
+      turbo = headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
+      assert_equal "Home", Net::HTTP.get_response(arabic, turbo).body
+      assert_equal "ar", @profile.language
+    ensure
+      @profile.set("offline", "1")
+    end
+  end
+
   def test_offline_reload_respects_the_last_live_recording_even_on_a_bare_url
     url = URI("#{@origin}/en/media/268454")
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}

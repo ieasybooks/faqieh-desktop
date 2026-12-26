@@ -296,9 +296,6 @@ module Faqieh
         return fallback(req, res) if req["Accept"].to_s.include?("text/html")
         raise Catalog::Offline
       end
-      if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
-        @profile.set("language", utf8(lang)) unless @profile.language == lang
-      end
       # Preserve YouTube's required embedding origin without exposing the
       # previous loopback path or query to scripts after a full navigation.
       res["Referrer-Policy"] = "strict-origin"
@@ -315,9 +312,13 @@ module Faqieh
       else
         @site.visit(req, res)
       end
-      # Only a navigation replaces the player. A reconnect fetch of the same
-      # URL refreshes account controls and can see a different recording.
-      if res.status == 200 && (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"]) && navigation?(req)
+      # A background account refresh can redirect to another language or
+      # see a different recording without replacing the displayed page.
+      return unless res.status == 200 && navigation?(req)
+      if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
+        @profile.set("language", utf8(lang)) unless @profile.language == lang
+      end
+      if (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"])
         @bootstrap.synchronize { @recordings[id] = version }
       end
     end

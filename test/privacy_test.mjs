@@ -52,6 +52,28 @@ test('saved frames hide live account actions even before a reconnection', t => {
   assert.equal(actions[0].hidden, false);
 });
 
+test('the old form leaves the sign-in redirect to the full navigation', async t => {
+  const {location, update} = setup(t);
+  location.pathname = '/en/users/sign_in';
+  location.href = 'http://localhost' + location.pathname;
+  document.querySelectorAll = () => [];
+  document.documentElement.setAttribute = () => {};
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, options.redirect]);
+    return {status:0, type:'opaqueredirect'};
+  });
+  update({online:true, accountVersion:1, signedIn:false});
+  update({online:true, accountVersion:2, signedIn:true});
+  await new Promise(setImmediate);
+  update({online:true, accountVersion:2, signedIn:true});
+  assert.deepEqual(requests, []);
+  // A still-guest refresh can race with sign-in. Never follow it to Home.
+  update({online:true, accountVersion:3, signedIn:false});
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, [[location.href, 'manual']]);
+});
+
 for (const result of ['current', 'superseded', 'aborted', 'incomplete']) {
   test('restoring an account updates form tokens before enabling progress: ' + result, async t => {
     const {events, update} = setup(t);
