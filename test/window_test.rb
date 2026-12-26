@@ -275,18 +275,37 @@ class WindowTest < DesktopTest
       refute_includes Net::HTTP.get_response(URI("#{url}?v="), headers).body, 'data-study="268454"'
       # Turbo can render a prefetched page while another poll is outstanding.
       report = URI("#{@origin}/_desktop/displayed")
-      record = ->(version) do
-        Net::HTTP.post(report, JSON.generate(id: "268454", version:), headers.merge("Origin" => @origin))
+      generation = ->(response) { Integer(response.body[/data-desktop-document="(\d+)"/, 1]) }
+      document = generation.call(get("downloads", headers))
+      record = ->(version, sequence, page = document) do
+        data = {id: "268454", version:, document: page, sequence:}
+        Net::HTTP.post(report, JSON.generate(data), headers.merge("Origin" => @origin))
       end
-      assert_equal "422", record.call("invalid").code
-      assert_equal "200", record.call("none").code
-      refute_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
-      assert_includes Net::HTTP.get_response(URI("#{url}?v=audio-268454"), headers).body, 'data-study="268454"'
+      accepted = ->(*args) { JSON.parse(record.call(*args).body).fetch("accepted") }
+      assert_equal "422", record.call("invalid", 1).code
+      assert_equal "422", record.call("none", 0).code
+      assert accepted.call("none", 1)
+      assert accepted.call("none", 1), "lost acknowledgement"
       version = "a" * 64
       @app.library.run("UPDATE media SET metadata=json_set(metadata,'$.audio_version',?) WHERE id=268454", version)
-      assert_equal "200", record.call(version).code
+      assert accepted.call(version, 3)
+      refute accepted.call("none", 2), "late morph after selecting Audio"
+      refute accepted.call("none", 3), "conflicting retry"
       assert_equal "200", get("state?reading=268454&displayed=none", headers).code
       assert_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
+
+      # A full visit to a different recording supersedes every request
+      # issued from the previous document, including one still in transit.
+      @profile.set("offline", "0")
+      page.body = '<html lang="en"><head></head><body>Live media</body></html>'
+      page["X-Faqieh-Audio-Version"] = "none"
+      current = generation.call(Net::HTTP.get_response(url, headers))
+      assert_operator current, :>, document
+      refute accepted.call(version, 4)
+      assert accepted.call("none", 1, current)
+      @profile.set("offline", "1")
+      refute_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
+      assert_includes Net::HTTP.get_response(URI("#{url}?v=#{version}"), headers).body, 'data-study="268454"'
     ensure
       @profile.set("offline", "1")
     end

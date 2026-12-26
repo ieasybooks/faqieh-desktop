@@ -4,7 +4,7 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let state, monitorPlayer, account, privacy, checking, switching = false, revision = 0;
-  let changingLibrary = false;
+  let changingLibrary = false, replacingPage = false;
   const chrome = import('/_desktop/chrome.js');
   const showDialog = async options => (await chrome).showDialog(options);
   const playbackModule = import('/_desktop/playback.mjs');
@@ -110,9 +110,9 @@
     notice.timer = setTimeout(() => notice.remove(), 5000);
   }
 
-  async function send(action, data = {}, headers = {}) {
+  async function send(action, data = {}, headers = {}, signal) {
     const response = await fetch(root + action, {
-      method: 'POST', keepalive: action === 'recent', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
+      method: 'POST', signal, keepalive: action === 'recent', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
     const body = await response.json();
     if (!response.ok) throw Object.assign(new Error(body.error), body);
@@ -348,15 +348,24 @@
   }
 
   async function refresh() {
-    if (checking || switching) return;
+    if (checking || switching || replacingPage) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
     try {
-      // WebKit suspends rendering and refuses new requests while leaving
-      // an account form. A 204 keeps the form and its next frame alive.
-      if (/\/users\/sign_(in|up)$/.test(location.pathname)) {
-        await new Promise(requestAnimationFrame);
+      // WebKit refuses new requests while leaving a form or player. Wait
+      // for a frame, which still arrives after a 204. A minimized player
+      // needs polling for offline recovery even without animation frames.
+      if (!document.hidden && /\/(?:users\/sign_(in|up)|media\/\d+)$/.test(location.pathname)) {
+        await new Promise(resolve => {
+          const frame = requestAnimationFrame(done);
+          document.addEventListener('visibilitychange', done, {once:true});
+          function done() {
+            cancelAnimationFrame(frame);
+            document.removeEventListener('visibilitychange', done);
+            resolve();
+          }
+        });
         if (signal.aborted) return;
       }
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
@@ -682,16 +691,55 @@
   }, true);
   // A prefetched visit or Back can install a player without a new document
   // request. Opening a download must leave the last live recording intact.
+  let display = {document:Number(document.documentElement.dataset.desktopDocument), sequence:0};
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
-  async function displayed(player) {
-    const {activeRecording, livePlayback} = await playbackModule;
-    const version = activeRecording(livePlayback(player), $('audio', player)) ?? player.dataset.audioVersion;
-    return send('displayed', {id:player.dataset.mediaShow, version:version || 'none'}).catch(warn);
+  async function displayed(player, replacement = false) {
+    const {mediaShow:id, audioVersion} = player.dataset;
+    const report = {id, version:audioVersion || 'none', document:display.document, sequence:++display.sequence};
+    const current = () => report.document === display.document && report.sequence === display.sequence;
+    // A replacement has no controller yet. Its initial version comes from
+    // the incoming page, even if the playback module is still loading.
+    if (!replacement) {
+      const {activeRecording, livePlayback} = await playbackModule;
+      const version = activeRecording(livePlayback(player), $('audio', player)) ?? audioVersion;
+      report.version = version || 'none';
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!current()) return false;
+      try {
+        const result = await send('displayed', report, {}, AbortSignal.timeout(2000));
+        if (result.accepted) return current();
+        break;
+      } catch {
+        // A lost acknowledgement can be retried with the same sequence.
+      }
+    }
+    if (!current()) return false;
+    // Don't install a replacement with the previous player's offline
+    // fallback. A document navigation records its version at the proxy.
+    const url = new URL(location.href);
+    if (replacement) {
+      replacingPage = true;
+      cancelPoll();
+      if (!url.pathname.endsWith('/media/' + id)) {
+        url.pathname = '/' + document.documentElement.lang + '/media/' + id;
+        url.search = '';
+      }
+      if (!url.searchParams.has('v')) url.searchParams.set('v', report.version);
+      url.hash = '';
+      location.replace(url);
+      requestAnimationFrame(() => { replacingPage = false; });
+    } else if (player.isConnected && url.pathname.endsWith('/media/' + id)) {
+      if (url.searchParams.get('v') !== report.version) url.searchParams.delete('t');
+      url.searchParams.set('v', report.version);
+      history.replaceState(history.state, '', url);
+    }
+    return false;
   }
   // After a morph the listener can explicitly switch to the new recording.
   document.addEventListener('media-player:source-changed', event => {
     const player = displayedPlayer(document.body);
-    if (player && event.target === player) displayed(player);
+    if (player && event.target === player) displayed(player).catch(warn);
   });
   document.addEventListener('turbo:before-render', event => {
     const {newBody, render} = event.detail;
@@ -699,27 +747,39 @@
     if (!player) return;
     event.detail.render = async function(...args) {
       if (event.detail.renderMethod !== 'morph') {
-        await displayed(player);
-        return render.apply(this, args);
+        if (await displayed(player, true)) return render.apply(this, args);
+        return;
       }
       await render.apply(this, args);
       const retained = displayedPlayer(document.body);
-      if (retained) await displayed(retained);
+      if (retained) await displayed(retained).catch(warn);
     };
   });
   function cancelPoll() {
     checking?.abort();
     checking = null;
   }
-  window.addEventListener('pagehide', cancelPoll);
+  window.addEventListener('pagehide', () => {
+    cancelPoll();
+    // Back/Forward can reactivate an older JavaScript heap. Carry the
+    // latest document and last issued sequence across the transition.
+    try { sessionStorage.setItem('faqieh-display', JSON.stringify(display)); } catch {}
+    display.sequence++;
+  });
   document.addEventListener('turbo:load', () => {
     cancelPoll();
     refresh();
   });
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
+    replacingPage = false;
+    if (event.persisted) {
+      // If storage is unavailable the proxy will reject the old document
+      // and the versioned reload fallback still protects this recording.
+      try { display = JSON.parse(sessionStorage.getItem('faqieh-display')) || display; } catch {}
+    }
     const player = event.persisted && displayedPlayer(document.body);
-    if (player) displayed(player);
+    if (player) displayed(player).catch(warn);
     refresh();
   });
   window.addEventListener('online', () => {

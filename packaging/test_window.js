@@ -177,8 +177,12 @@ function testCollectionMorph() {
 // even when the previous page's status request is still in flight.
 async function testPrefetchedPlayer() {
   const original = window.fetch;
-  let displayed;
+  let displayed, first;
   window.fetch = async (url, options) => {
+    if (url === '/_desktop/displayed' && !first) {
+      first = options.body;
+      throw new TypeError('Dropped display report');
+    }
     const response = await original(url, options);
     if (url === '/_desktop/displayed' && response.ok) displayed = JSON.parse(options.body);
     return response;
@@ -194,11 +198,16 @@ async function testPrefetchedPlayer() {
           if (displayed) throw Error('A download replaced the last live recording');
         } else if (displayed?.id !== '987' || displayed.version !== (version || 'none')) {
           throw Error('Prefetched media rendered before recording the displayed source');
+        } else if (!version && JSON.stringify(displayed) !== first) {
+          throw Error('Retried a different display report');
         }
       }};
       document.dispatchEvent(new CustomEvent('turbo:before-render', {detail}));
       await detail.render(document.body, newBody);
+      if (!local && !displayed) throw Error('Replacement skipped after a dropped report');
     }
+    const stale = await original('/_desktop/displayed', {method:'POST', body:first});
+    if (!stale.ok || (await stale.json()).accepted !== false) throw Error('Accepted an older display report');
   } finally {
     window.fetch = original;
   }

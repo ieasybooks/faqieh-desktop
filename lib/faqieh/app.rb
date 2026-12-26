@@ -33,6 +33,8 @@ module Faqieh
       @origin = "http://#{@host}"
       @recent = []
       @recordings = {}
+      @document = 0
+      @display_order = {}
       @launch = SecureRandom.hex(32)
       @session = SecureRandom.hex(32)
       @catalog = catalog
@@ -152,13 +154,7 @@ module Faqieh
         elsif path == "/displayed" && req.request_method == "POST"
           # Turbo may reuse a prefetched or cached page without contacting
           # Rails again. A busy library poll must not delay this handoff.
-          data = JSON.parse(req.body)
-          raise ArgumentError unless data.is_a?(Hash)
-          id, version = data.values_at("id", "version")
-          raise ArgumentError unless id.is_a?(String) && id.match?(/\A[1-9]\d*\z/)
-          raise ArgumentError unless version.is_a?(String) && version.match?(/\A(?:none|[0-9a-f]{64})\z/)
-          @bootstrap.synchronize { @recordings[id] = version }
-          json(res, {})
+          json(res, {accepted: displayed(JSON.parse(req.body))})
         elsif path == "/offline" && req.request_method == "POST"
           @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
           if @profile.offline?
@@ -325,12 +321,39 @@ module Faqieh
       if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
         @profile.set("language", utf8(lang)) unless @profile.language == lang
       end
-      if (id = req.path[MEDIA, 1]) && (version = res["X-Faqieh-Audio-Version"])
-        # A Turbo response can morph the page around an existing player.
-        # Keep its recording until the rendered player confirms a switch.
-        @bootstrap.synchronize do
-          @recordings[id] = version unless req["X-Faqieh-Turbo-Visit"] == "true" && @recordings.key?(id)
+      document(req, res, req.path[MEDIA, 1], res["X-Faqieh-Audio-Version"])
+    end
+
+    # A full navigation supersedes in-flight reports from the old window.
+    # Turbo can morph around the same player, so the browser confirms which
+    # recording survived instead of trusting the incoming page's version.
+    def document(req, res, id = nil, version = nil)
+      @bootstrap.synchronize do
+        if req["X-Faqieh-Turbo-Visit"] == "true"
+          @recordings[id] ||= version if id && version
+          return
         end
+        @document += 1
+        @display_order.clear
+        @recordings[id] = version if id && version
+        res.body = res.body.sub(/<html(?=[\s>])/i, %(<html data-desktop-document="#{@document}"))
+      end
+    end
+
+    def displayed(data)
+      raise ArgumentError unless data.is_a?(Hash)
+      id, version, document, sequence = data.values_at("id", "version", "document", "sequence")
+      raise ArgumentError unless id.is_a?(String) && id.match?(/\A[1-9]\d*\z/)
+      raise ArgumentError unless version.is_a?(String) && version.match?(/\A(?:none|[0-9a-f]{64})\z/)
+      raise ArgumentError unless document.is_a?(Integer) && sequence.is_a?(Integer) && sequence.positive?
+      @bootstrap.synchronize do
+        return false unless document == @document
+        last = @display_order.fetch(id, 0)
+        # A retry after a lost reply is safe only for the same selection.
+        return sequence == last && @recordings[id] == version if sequence <= last
+        @display_order[id] = sequence
+        @recordings[id] = version
+        true
       end
     end
 
@@ -469,6 +492,7 @@ module Faqieh
       recent, version = @site.with_account { [@recent.dup, it] }
       view = View.new(library, @profile, online?, issue: @storage.issue, journal_path: @storage.journal_path, recent:, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
+      document(req, res) if navigation?(req) && res.body.match?(/<html[\s>]/i)
     rescue WEBrick::HTTPStatus::NotFound
       # Back and Forward can point into a previous library or a removed download.
       query = params["q"] if %w[/speakers /channels /playlists].include?(path)
