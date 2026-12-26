@@ -211,6 +211,10 @@
     "إنشاء مكتبة جديدة في مجلد آخر",
     "Create a new library in another folder"
   ],
+  "installation_folder": [
+    "اختر مجلدًا للمكتبة خارج مجلد تثبيت فقيه.",
+    "Choose a library folder outside the Faqieh installation folder."
+  ],
   "destination_exists": [
     "يحتوي هذا المجلد على مكتبة فقيه. افتحها أو اختر مجلدًا آخر.",
     "A Faqieh Library folder already exists here. Open it or choose another folder."

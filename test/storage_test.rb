@@ -599,6 +599,154 @@ class StorageTest < DesktopTest
     assert @storage.library.saved(268454)
   end
 
+  def test_a_changed_staging_identity_prevents_activation_and_cleanup
+    save
+    mount
+    @storage.define_singleton_method(:copy_files) do |from, to|
+      super(from, to)
+      File.binwrite(File.join(to, "library.id"), "different folder")
+    end
+    assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.move(@dir) }.message
+    partial = JSON.parse(@profile.get("move_copy")).fetch("staging")
+    refute File.exist?(File.join(partial, "library.copy"))
+    @storage.stop
+    mount
+    @storage.move(@dir)
+    assert @storage.library.saved(268454)
+    assert_equal "different folder", File.binread(File.join(partial, "library.id"))
+    assert File.file?(File.join(partial, "library.sqlite3"))
+  end
+
+  def test_existing_identity_file_is_never_overwritten_and_a_refusal_releases_the_lock
+    save
+    mount
+    path = File.join(@dir, "other")
+    Faqieh::Library.new(path).close
+    marker = File.join(path, "library.id")
+    File.write(marker, "personal")
+    assert_raises(Errno::EEXIST) { @storage.open(path) }
+    assert_equal "personal", File.read(marker)
+    assert @storage.library.saved(268454)
+    File.rename(marker, "#{marker}.saved")
+    @storage.open(path)
+    assert_equal File.realpath(path), @profile.library_path
+    assert_equal "personal", File.read("#{marker}.saved")
+  end
+
+  def test_pending_destination_cannot_auto_mount_in_place_of_its_source
+    target = interrupt_verified_move
+    source = @profile.library_path
+    @library = @storage.library
+    save(media(2))
+    @storage.stop
+    File.rename(source, "#{source}.original")
+    FileUtils.cp_r(target, source)
+    mount
+    assert_equal "move_incomplete", @storage.issue
+    refute @storage.library.mounted?
+    File.rename(source, "#{source}.other")
+    File.rename("#{source}.original", source)
+    @storage.poll
+    assert_nil @storage.issue
+    assert @storage.library.saved(2)
+    refute_nil @profile.get("move_copy")
+  end
+
+  def test_opening_an_interrupted_destination_without_the_source_still_needs_a_receipt
+    target = interrupt_verified_move
+    source = @profile.library_path
+    @storage.stop
+    File.rename(source, "#{source}.offline")
+    marker = File.join(target, "library.copy")
+    File.rename(marker, "#{target}.receipt")
+    mount
+    assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.open(target) }.message
+    File.rename("#{target}.receipt", marker)
+    @storage.open(target)
+    assert @storage.library.saved(268454)
+    assert_nil @profile.get("move_copy")
+  end
+
+  def test_copy_interrupted_before_verification_is_blocked_after_rename_over_current_folder
+    save
+    mount
+    @storage.define_singleton_method(:discard_copy) { |*| false }
+    @storage.define_singleton_method(:copy_files) do |from, to|
+      super(from, to)
+      raise Errno::ENOSPC
+    end
+    assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+    partial = JSON.parse(@profile.get("move_copy")).fetch("staging")
+    @storage.stop
+    mount
+    other = File.join(@dir, "verified")
+    Dir.mkdir(other)
+    @storage.move(other)
+    current = @profile.library_path
+    @storage.stop
+    File.rename(current, "#{current}.original")
+    File.rename(partial, current)
+    mount
+    assert_equal "move_incomplete", @storage.issue
+    refute @storage.library.mounted?
+  end
+
+  def test_losing_the_verification_marker_cannot_exchange_retired_and_active_copies
+    retired = interrupt_verified_move
+    other = File.join(@dir, "verified")
+    Dir.mkdir(other)
+    @storage.move(other)
+    current = @profile.library_path
+    @library = @storage.library
+    save(media(2))
+    @storage.stop
+    [retired, current].each { File.unlink(File.join(it, "library.copy")) }
+    File.rename(current, "#{current}.original")
+    FileUtils.cp_r(retired, current)
+    mount
+    assert_equal "move_incomplete", @storage.issue
+    assert_raises(Faqieh::Storage::Blocked) { @storage.open(current) }
+    File.rename(current, "#{current}.wrong")
+    File.rename("#{current}.original", current)
+    @storage.poll
+    assert_nil @storage.issue
+    assert @storage.library.saved(2)
+  end
+
+  def test_reused_folder_numbers_do_not_block_opening_a_renamed_original_library
+    save
+    mount
+    original = @profile.library_path
+    uuid = @profile.get("library_id")
+    @storage.create(@dir)
+    renamed = "#{original}.renamed"
+    File.rename(original, renamed)
+    @profile.set("move_retired", JSON.generate([[@storage.send(:identity, renamed), uuid]]))
+    @storage.open(renamed)
+    assert @storage.library.saved(268454)
+  end
+
+  def test_the_windows_installation_cannot_become_a_library_destination
+    save
+    mount
+    root = File.join(@dir, "Programs", "Faqieh")
+    nested = File.join(root, "app", "data")
+    Faqieh::Library.new(nested).close
+    @storage.define_singleton_method(:installation_folder) { root }
+    [root, nested].each do |path|
+      %i[open create move].each do |action|
+        error = assert_raises(Faqieh::Storage::Blocked) { @storage.public_send(action, path) }
+        assert_equal "installation_folder", error.message
+      end
+      refute File.exist?(File.join(path, "Faqieh Library"))
+    end
+    assert @storage.library.saved(268454)
+    sibling = "#{root} Documents"
+    Dir.mkdir(sibling)
+    @storage.move(sibling)
+    assert @storage.library.saved(268454)
+  end
+
   def test_a_changed_destination_marker_blocks_activation_and_cleanup_even_with_the_same_folder_id
     save
     mount

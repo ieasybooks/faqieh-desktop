@@ -26,6 +26,12 @@ A writable library builds the Arabic index in batches from saved passages. The s
 
 The [offline comparison tools](docs/arabic-search.md) measure both indexes on the same library and are excluded from installers.
 
+## Moving a library
+
+Choose **Move library** in Settings and keep the original drive connected until the move finishes. After an interruption, retry the move to the same folder. Faqieh compares the files with the original before switching to a completed copy. Include `library.id` and `library.copy` in backups when present. They identify the folder and record that a move finished copying.
+
+On Windows, keep libraries outside `%LOCALAPPDATA%\Programs\Faqieh`. Setup and the updater replace this directory. If a library is already inside it, move the library out before reinstalling, updating or uninstalling.
+
 ## Build a package
 
 Run on the target operating system and CPU architecture. Development and packaging use the same upstream Werb revision. Werb starts the local server and bundles Ruby with the app.
