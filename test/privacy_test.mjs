@@ -278,12 +278,13 @@ test('guest study sign-in keeps only media context and the current language and 
   assert.deepEqual(Object.fromEntries(url.searchParams),{panel:'notes',list:'7',language:'en',t:'47',v:'A'});
 });
 
-test('Retry and Reload Video both leave the offline policy document after reconnect', t => {
+test('Video recovery leaves the offline policy document even after Skip to content', t => {
   const {events,location} = setup(t);
-  for (const button of ['[data-media-api-retry]','[data-media-api-reload]']) {
+  const video = location.href + '?t=42&v=A&source=video';
+  location.href = video + '#main-content';
+  for (const button of ['[data-source-tab=video]','[data-media-player-target=facade]','[data-media-api-retry]','[data-media-api-reload]']) {
     location.next = null;
     events.click({target:{closest:selectors => selectors.split(',').includes(button)},stopImmediatePropagation(){},preventDefault(){}});
-    assert.equal(location.next.searchParams.get('source'), 'video');
-    assert.equal(location.next.searchParams.get('t'), '42');
+    assert.equal(location.next.href, video);
   }
 });

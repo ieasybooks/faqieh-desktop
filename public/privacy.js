@@ -321,6 +321,8 @@ export function installPrivacy({text, toast, refresh}) {
       const audio = select('[data-media-player-target="audioElement"]');
       const url = playbackURL(audio, location.href, videoTime(livePlayback()));
       url.searchParams.set('source', 'video');
+      // A fragment can keep us in the document that still blocks frames.
+      url.hash = '';
       location.replace(url);
     }
   }, true);
