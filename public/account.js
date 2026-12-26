@@ -61,6 +61,11 @@ export function installAccount({send, text, toast, warn, showDialog}) {
 
   async function leave() {
     storedSearch();
+    // Live pages pause and finish pending progress saves before we clear
+    // the account. Downloads has no account progress to flush.
+    const detail = {};
+    document.dispatchEvent(new CustomEvent('faqieh:before-signout', {detail}));
+    await detail.pending?.catch(() => {});
     await send('signout');
     window.Turbo?.cache.clear();
     location.replace('/_desktop/home');

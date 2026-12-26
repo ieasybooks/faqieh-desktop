@@ -2,6 +2,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installAccount} from '../public/account.js';
 
+test('sign-out waits for live progress and proceeds even if the save fails', async t => {
+  const document = new EventTarget();
+  const location = new URL('http://localhost/en/media/1');
+  document.action = new URL('/en/users/sign_out', location).href;
+  const calls = [];
+  location.replace = path => calls.push(path);
+  Object.assign(globalThis, {document, location, window:{}});
+  t.after(() => {
+    for (const key of ['document', 'location', 'window']) delete globalThis[key];
+  });
+  installAccount({send: async action => calls.push(action), warn:assert.fail});
+  for (const failure of [false, true]) {
+    const save = Promise.withResolvers();
+    document.addEventListener('faqieh:before-signout', event => {
+      calls.push('save');
+      event.detail.pending = save.promise;
+    }, {once:true});
+    document.dispatchEvent(new Event('submit', {cancelable:true}));
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, ['save']);
+    if (failure) save.reject(new Error('offline'));
+    else save.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(calls.splice(0), ['save', 'signout', '/_desktop/home']);
+  }
+});
+
 function signIn(t, path, {restricted = false, input, controls, collection, live = false, local = false, edit, menu = false} = {}) {
   const listeners = {};
   const store = new Map();

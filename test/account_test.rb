@@ -80,6 +80,39 @@ class AccountTest < DesktopTest
     refute site.signed_in?
   end
 
+  def test_redirect_from_an_auth_page_does_not_cancel_the_sign_in_destination
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    site = Faqieh::Site.new(catalog, @profile)
+    visit = lambda do |path|
+      response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+      site.visit(Net::HTTP::Get.new(path), response, path:, method: "GET")
+      response
+    end
+    page = Net::HTTPOK.new("1.1", "200", "OK")
+    page["X-Faqieh-Account"] = "12"
+    def page.body = "Home"
+    redirect = Net::HTTPFound.new("1.1", "302", "Found")
+    redirect["Location"] = "/en"
+    def redirect.body = ""
+    auth_response = redirect
+    catalog.define_singleton_method(:request) do |uri, _|
+      case uri.path
+      when "/en"
+        # A status poll refreshes the old document while Home is loading.
+        visit.call("/en/users/sign_in")
+        page
+      when "/en/users/sign_in" then auth_response
+      else page
+      end
+    end
+    visit.call("/desktop/v1/session")
+    assert_equal "Home", visit.call("/en").body
+
+    # An actual form must still protect its return path from older responses.
+    auth_response = page
+    assert_raises(Faqieh::Site::Superseded) { visit.call("/en") }
+  end
+
   def test_a_web_deployment_must_accept_the_desktop_protocol_before_display
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
     site = Faqieh::Site.new(catalog, @profile)

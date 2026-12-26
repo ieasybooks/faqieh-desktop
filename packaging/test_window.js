@@ -31,6 +31,7 @@ async function testWindow(nativeClicks, stream) {
     if (!document.querySelector('[data-local]')) throw Error('Expected a local page');
     if (location.pathname === '/_desktop/downloads') {
       await report('downloads');
+      if (nativeClicks) { await testSignIn(); await report('sign-in'); }
       testCollectionMorph();
       await testPrefetchedPlayer();
       if (stream) { await testStreaming(); await report('stream'); }
@@ -93,6 +94,32 @@ async function testWindow(nativeClicks, stream) {
       ', seeking=' + audio.seeking + ', visibility=' + document.visibilityState);
   } catch (error) {
     await report(String(error));
+  }
+}
+
+// Exercise a real form redirect while the old page refreshes in parallel.
+// Keep the disposable account separate from the offline playback fixture.
+async function testSignIn() {
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  frame.name = 'sign-in-test';
+  const form = document.createElement('form');
+  form.target = frame.name;
+  form.method = 'post';
+  form.action = '/test-account/users/sign_in';
+  document.body.append(frame, form);
+  try {
+    form.submit();
+    const poll = await fetch(form.action, {redirect:'manual'});
+    if (poll.type !== 'opaqueredirect') throw Error('Expected the old form to redirect');
+    for (let i = 0; i < 60; ++i) {
+      if (frame.contentDocument?.body?.textContent.trim() === 'Home') return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error('Sign-in did not reach Home');
+  } finally {
+    form.remove();
+    frame.remove();
   }
 }
 

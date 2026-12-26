@@ -391,8 +391,18 @@
     } catch { return null; }
   }
 
+  // During a full sign-in navigation the old form is still visible. A
+  // WebKit poll can fail here, or cause a second request for the form.
+  let leavingForm;
+  window.navigation?.addEventListener('navigate', event => {
+    if (event.destination.sameDocument || event.downloadRequest != null || !/\/users\/sign_(in|up)$/.test(location.pathname)) return;
+    leavingForm = event.signal;
+    checking?.abort();
+    checking = null;
+  });
+
   async function refresh() {
-    if (checking || switching) return;
+    if (checking || switching || (leavingForm && !leavingForm.aborted)) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
@@ -726,12 +736,14 @@
     };
   });
   document.addEventListener('turbo:load', () => {
+    leavingForm = null;
     checking?.abort();
     checking = null;
     refresh();
   });
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
+    leavingForm = null;
     const player = event.persisted && displayedPlayer(document.body);
     if (player) displayed(player);
     refresh();

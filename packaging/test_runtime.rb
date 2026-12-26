@@ -82,6 +82,11 @@ if ARGV.first == "--inside"
         StreamFixture.mount(server, StreamFixture.recording(profile.directory))
       end
       input_port = ENV["FAQIEH_TEST_INPUT_PORT"]
+      if input_port
+        require_relative "test_sign_in"
+        account = Faqieh::Database.new(nil, nil)
+        SignInFixture.mount(server, account)
+      end
       driver = nil
       server.mount_proc("/_desktop/desktop.js") do |_, res|
         res["Content-Type"] = "text/javascript"
@@ -112,6 +117,7 @@ if ARGV.first == "--inside"
       system(env, shell, "http://127.0.0.1:#{port}/", chdir: root, exception: true)
       clicked = !input_port || (driver && Process.wait2(driver).last.success?)
       expected = %w[downloads fonts search wav webm-ar webm-en]
+      expected.insert(1, "sign-in") if input_port
       expected.insert(1, "stream") if stream
       unless clicked && status == expected
         raise "Offline window failed: #{status.inspect}, requested paths: #{requests.inspect}"
@@ -150,6 +156,7 @@ if ARGV.first == "--inside"
   ensure
     server.shutdown
     thread&.join
+    account&.close
     app.stop
   end
   exit
