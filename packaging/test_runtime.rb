@@ -91,11 +91,27 @@ if ARGV.first == "--inside"
       server.mount_proc("/_desktop/desktop.js") do |_, res|
         res["Content-Type"] = "text/javascript"
         res.body = File.read("public/desktop.js") + "\n;" + File.read(File.join(__dir__, "test_window.js")) +
-          "\ndocument.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
+          "\nif (location.pathname === '/en/users/sign_in') testAccountPolling();" +
+          "\nelse document.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
       end
-      server.mount_proc("/window-no-content") { |_, res| res.status = 204 }
+      server.mount_proc("/en/users/sign_in") do |req, res|
+        if req.request_method == "POST"
+          raise "Missing form input" unless req.query["email"] == "reader@example.test"
+          res["Set-Cookie"] = "window_no_content=1; SameSite=Strict; Path=/"
+          res.status = 204
+        else
+          res["Content-Type"] = "text/html"
+          res.body = <<~HTML
+            <!doctype html><html lang="en"><head><script defer src="/_desktop/desktop.js"></script></head>
+            <body><form method="post" action="/en/users/sign_in">
+              <input name="email" type="email" required><button>Sign in</button>
+            </form></body></html>
+          HTML
+        end
+      end
       server.mount_proc("/window-test") do |req, res|
         status << req.query.fetch("step")
+        warn "Native window reached #{status.last} at #{Time.now.utc}"
         if input_port && status == ["downloads"]
           driver = Process.spawn("node", File.join(__dir__, "test_webview2.cjs"), input_port, origin.to_s)
         end
@@ -107,7 +123,10 @@ if ARGV.first == "--inside"
       # In URL mode Werb defaults to the host:port as its window title. That
       # colon is illegal in the WebView2 data folder, which uses the title.
       root = File.expand_path("..")
-      env = {"FAQIEH_DATA"=>profile.directory, "WERB_QUIT_AFTER"=>input_port ? "45" : "110", "WERB_DEBUG"=>"1",
+      # Linux also runs all stream interruptions before the 35-second
+      # playback check. Leave the final sign-in form time for two polls.
+      seconds = stream ? 150 : 110
+      env = {"FAQIEH_DATA"=>profile.directory, "WERB_QUIT_AFTER"=>input_port ? "45" : seconds.to_s, "WERB_DEBUG"=>"1",
              "WERB_CONFIG"=>File.join(root, "desktop.conf")}
       if Gem.win_platform? && !input_port
         # WebView2's child processes can keep cache files open after the shell
@@ -117,7 +136,7 @@ if ARGV.first == "--inside"
       end
       system(env, shell, "http://127.0.0.1:#{port}/", chdir: root, exception: true)
       clicked = !input_port || (driver && Process.wait2(driver).last.success?)
-      expected = %w[downloads fonts search wav webm-ar webm-en]
+      expected = %w[downloads fonts search wav webm-ar webm-en account-polling]
       expected.insert(1, "sign-in") if input_port
       expected.insert(1, "stream") if stream
       unless clicked && status == expected

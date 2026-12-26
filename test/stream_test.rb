@@ -34,6 +34,17 @@ class StreamTest < Minitest::Test
     assert_equal "a" * 1000, range.body
     response = http.get("/test-stream")
     assert_equal ["200", 40_000, 40_000], [response.code, response.content_length, response.body.bytesize]
+    player = "/_desktop/audio/99001"
+    change = "/test-stream-availability?offline="
+    stream = "#{player}?source=stream&v=test-version"
+    assert_equal "503", http.get("#{player}?v=unrelated").code
+    assert_equal "409", http.get(change + "1").code
+    assert_equal "503", http.get("#{player}?v=test-version").code
+    assert_equal "200", http.get(change + "1").code
+    assert_equal "409", http.get(change + "0").code
+    assert_equal "503", http.get(stream).code
+    assert_equal "200", http.get(change + "0").code
+    assert_equal "206", http.get(stream, "Range" => "bytes=39000-").code
     [{}, {"Range" => "bytes=1000-"}].each do |headers|
       assert_raises(Errno::ECONNRESET, Errno::ECONNABORTED, EOFError) { http.get("/test-stream?interrupt=1", headers) }
     end

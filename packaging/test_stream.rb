@@ -4,10 +4,12 @@ module StreamFixture
   # WebKitGTK can buffer the whole short sample before reporting playback.
   # Remux a longer, seekable WebM in the disposable profile so the test
   # interrupts an active transfer and seeks beyond the current buffer.
+  # Put the index first so probing the tail doesn't race the initial
+  # download in GStreamer's sparse buffer on each retry.
   def self.recording(directory)
     path = File.join(directory, "stream.webm")
     system(Faqieh::Device::HOST_ENV, "ffmpeg", "-nostdin", "-v", "error", "-stream_loop", "8",
-           "-i", File.join(__dir__, "sample.webm"), "-map", "0:a", "-c", "copy", path, exception: true)
+           "-i", File.join(__dir__, "sample.webm"), "-map", "0:a", "-c", "copy", "-cues_to_front", "1", path, exception: true)
     File.binread(path)
   end
 
@@ -18,18 +20,36 @@ module StreamFixture
       response.status = 409 unless interrupted_body.pop(timeout: 4)
       response.body = ""
     end
-    unavailable = false
+    lock = Mutex.new
+    phase = :initial
     server.mount_proc("/test-stream-availability") do |request, response|
-      unavailable = request.query["offline"] == "1"
+      # WebKit need not dispatch an error on the child source. Check the
+      # failed requests here before letting the test advance to the next load.
+      lock.synchronize do
+        case [request.query["offline"], phase]
+        when ["1", :child_failed] then phase = :offline
+        when ["0", :paused_failed] then phase = :online
+        else response.status = 409
+        end
+      end
       response.body = ""
     end
     serve = proc do |request, response|
       interrupted = request.query["interrupt"]
-      if request.path.start_with?("/_desktop/") && (unavailable || request.query.sort != [["source", "stream"], ["v", "test-version"]])
-        response["Cache-Control"] = "no-store"
-        response.status = 503
-        response.body = ""
-        next
+      if request.path.start_with?("/_desktop/")
+        query = request.query.sort
+        stream = query == [["source", "stream"], ["v", "test-version"]]
+        available = lock.synchronize do
+          phase = :child_failed if phase == :initial && query == [["v", "test-version"]]
+          phase = :paused_failed if phase == :offline && stream
+          stream && ![:offline, :paused_failed].include?(phase)
+        end
+        unless available
+          response["Cache-Control"] = "no-store"
+          response.status = 503
+          response.body = ""
+          next
+        end
       end
       source = Object.new
       source.define_singleton_method(:offline?) { false }

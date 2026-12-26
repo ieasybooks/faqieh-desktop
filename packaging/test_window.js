@@ -83,9 +83,9 @@ async function testWindow(nativeClicks, stream) {
           if (previous - hit.time < 30) throw Error('Playback stalled after seek');
         }
         audio.pause();
-        if (!hits[index + 1]) await testAccountPolling();
         await report(hit.name);
         if (hits[index + 1]) search(hits[index + 1]);
+        else location.assign('/en/users/sign_in');
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -101,25 +101,32 @@ async function testWindow(nativeClicks, stream) {
 // A superseded navigation leaves the original form on screen. Its navigation
 // signal can stay active even though the server already returned 204.
 async function testAccountPolling() {
-  const page = location.href;
   const original = window.fetch;
-  let polled = false;
+  const report = step => original('/window-test?' + new URLSearchParams({step}));
+  let polls = 0;
   try {
-    history.replaceState(history.state, '', '/en/users/sign_in');
-    location.assign('/window-no-content');
+    const form = document.forms[0];
+    form.elements.email.value = 'reader@example.test';
     window.fetch = async (url, options) => {
+      // The cookie is set only by the 204. A response from a state poll
+      // started before the form submitted must not count as a recovery.
+      const after = String(url).startsWith('/_desktop/state?') && document.cookie.includes('window_no_content=1');
       const response = await original(url, options);
-      if (String(url).startsWith('/_desktop/state?') && response.ok) polled = true;
+      if (after && response.ok) polls++;
       return response;
     };
-    for (let i = 0; i < 60; ++i) {
-      if (polled) return;
+    form.requestSubmit();
+    for (let i = 0; i < 100; ++i) {
+      if (polls >= 2 && form.isConnected && form.elements.email.value === 'reader@example.test') {
+        return report('account-polling');
+      }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     throw Error('Status polling stopped after a 204 on the sign-in form');
+  } catch (error) {
+    await report(String(error));
   } finally {
     window.fetch = original;
-    history.replaceState(history.state, '', page);
   }
 }
 
@@ -247,9 +254,16 @@ async function testStreaming() {
     if (audio.error.code !== MediaError.MEDIA_ERR_NETWORK) throw Error('Expected a network interruption');
     // Let WebKit drain the buffer and potentially emit a spurious ended event.
     await new Promise(resolve => setTimeout(resolve, 8000));
+    const position = interrupted.position;
     interrupted.update({cards:{}, online:true});
-    await until(() => audio.currentSrc.includes('source=stream&v=test-version') &&
-      !audio.paused && audio.currentTime > 0.5 && audio.currentTime < 20, 'Resume after interruption');
+    let restored;
+    await until(() => {
+      if (interrupted.replacing || audio.seeking || audio.paused || audio.readyState < 2 ||
+          !audio.currentSrc.includes('source=stream&v=test-version')) return false;
+      restored ??= audio.currentTime;
+      return restored >= position - 0.1 && audio.currentTime > Math.max(0.5, restored + 0.1, position + 0.1) &&
+        audio.currentTime < 20;
+    }, 'Resume after interruption');
   } finally {
     interrupted?.disconnect();
     audio.pause();
@@ -263,8 +277,6 @@ async function testStreaming() {
   const source = document.createElement('source');
   source.type = 'audio/webm';
   source.src = '/_desktop/audio/99001?v=test-version';
-  let failed = false;
-  source.addEventListener('error', () => { failed = true; });
   player.append(source);
   const listening = new Listening(player, '99001', {});
   const update = () => listening.update({cards:{}, online:true});
@@ -273,7 +285,7 @@ async function testStreaming() {
   const poll = setInterval(update, 250);
   try {
     player.play().catch(() => {});
-    await until(() => failed && !player.paused && player.currentTime > 0.1, 'Child source recovery', player);
+    await until(() => !player.paused && !player.seeking && player.currentTime > 0.1, 'Child source recovery', player);
     if (!player.currentSrc.includes('source=stream&v=test-version')) throw Error('Wrong recovery source');
 
     // A failed paused reload used to leave Play permanently disabled on WebKit.
@@ -281,15 +293,14 @@ async function testStreaming() {
     player.pause();
     player.currentTime = 3;
     await until(() => !player.seeking && player.currentTime >= 2.9, 'Pause before reload', player);
-    await fetch('/test-stream-availability?offline=1');
-    failed = false;
+    if (!(await fetch('/test-stream-availability?offline=1')).ok) throw Error('Missing initial 503');
     await listening.replace(false);
-    await until(() => failed && player.paused, 'Paused 503', player);
-    await fetch('/test-stream-availability?offline=0');
+    if (!player.paused || !(await fetch('/test-stream-availability?offline=0')).ok) throw Error('Missing paused 503');
     let resumedAt;
     player.addEventListener('playing', () => { resumedAt = player.currentTime; }, {once:true});
     player.play().catch(() => {});
-    await until(() => resumedAt != null && !player.paused && player.currentTime > 3.1, 'Manual Play after 503', player);
+    await until(() => resumedAt != null && !player.paused && !player.seeking &&
+      player.currentTime > Math.max(3.1, resumedAt + 0.1), 'Manual Play after 503', player);
     if (resumedAt < 2.9) throw Error('Lost position after 503');
   } finally {
     clearInterval(poll);
