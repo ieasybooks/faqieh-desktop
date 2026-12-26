@@ -8,9 +8,13 @@ using Microsoft.Win32;
 
 class FaqiehUpdate
 {
+    // Also used by Werb Setup and the running app's preflight check.
+    const int PersonalFiles = 7;
+    const int InspectionFailed = 8;
+
     // Setup replaces the whole directory. Refuse unknown top-level entries
     // and look for libraries even inside a folder owned by the installer.
-    static bool CanRemove(string root, bool uninstall)
+    static int CheckInstallation(string root, bool uninstall)
     {
         try {
             var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "installed.txt" };
@@ -21,27 +25,27 @@ class FaqiehUpdate
             pending.Push(home);
             while (pending.Count > 0) {
                 DirectoryInfo folder = pending.Pop();
-                if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return InspectionFailed;
                 foreach (FileSystemInfo entry in folder.EnumerateFileSystemInfos()) {
                     if (folder == home && !installed.Contains(entry.Name)) {
                         // Uninstall only removes the listed files and folders.
                         if (uninstall) continue;
-                        return false;
+                        return PersonalFiles;
                     }
                     switch (entry.Name.ToLowerInvariant()) {
                         case "library.sqlite3":
                         case "recovery.sqlite3":
                         case "library.id":
                         case "library.copy":
-                            return false;
+                            return PersonalFiles;
                     }
                     if (entry is DirectoryInfo) pending.Push((DirectoryInfo)entry);
                 }
             }
-            return true;
-        } catch (IOException) { return false; }
-        catch (UnauthorizedAccessException) { return false; }
-        catch (System.Security.SecurityException) { return false; }
+            return 0;
+        } catch (IOException) { return InspectionFailed; }
+        catch (UnauthorizedAccessException) { return InspectionFailed; }
+        catch (System.Security.SecurityException) { return InspectionFailed; }
     }
 
     static bool WaitForExit(int id, bool close)
@@ -146,7 +150,7 @@ class FaqiehUpdate
     static int Main(string[] args)
     {
         if (args.Length == 2 && (args[0] == "--check-installation" || args[0] == "--check-uninstall"))
-            return CanRemove(args[1], args[0] == "--check-uninstall") ? 0 : 2;
+            return CheckInstallation(args[1], args[0] == "--check-uninstall");
         if (args.Length != 6) return 1;
         // Manual Setup and uninstall also take this lock. The uninstaller's
         // delayed cleanup still owns a separate handle after its parent exits.
@@ -177,9 +181,14 @@ class FaqiehUpdate
         using (var file = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read)) {
             if (Hash(file) != args[3]) return 3;
             if (!WaitForExit(Int32.Parse(args[4]), true) || !WaitForExit(Int32.Parse(args[5]), false)) return 4;
+            // Files may have changed since the running app checked the folder.
+            int check = CheckInstallation(root, false);
+            if (check != 0) {
+                Process.Start(exe);
+                return check;
+            }
             bool moved = false;
             try {
-                if (!CanRemove(root, false)) throw new IOException("Installation contains other files");
                 MoveInstallation(root, backup);
                 moved = true;
                 var installer = new ProcessStartInfo(package, "--silent") { UseShellExecute = false };

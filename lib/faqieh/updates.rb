@@ -74,11 +74,17 @@ module Faqieh
       @lock.synchronize do
         return if @status == :installing
         return if @status == :checking
-        raise Release::Invalid unless [:ready, :install_failed].include?(@status) && @pending
+        raise Release::Invalid unless [:ready, :install_failed, :installation_files, :inspection_failed].include?(@status) && @pending
         entry = Release.read(File.binread(receipt), @key, @platform)
         raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
         package = File.join(@dir, entry["name"])
         Release.verify!(package, entry, @key)
+        # Keep the window open and the verified package available for retry.
+        # The updater checks again after the window and server have stopped.
+        if (issue = installation_issue)
+          @status = issue
+          return
+        end
         @profile.set("install_target", entry["version"])
         launch(package, entry)
         @deadline = Time.now + 90
@@ -108,6 +114,23 @@ module Faqieh
 
     def receipt = File.join(@dir, "verified.json")
 
+    def installation_issue
+      return unless @platform.start_with?("windows")
+      case check_installation
+      when 0 then nil
+      when 7 then :installation_files
+      else :inspection_failed
+      end
+    rescue SystemCallError, IOError, KeyError
+      :inspection_failed
+    end
+
+    def check_installation
+      root = ENV.fetch("WERB_ROOT")
+      helper = File.join(root, "app", "runtime", "FaqiehUpdate.exe")
+      Open3.capture2(helper, "--check-installation", root, err: File::NULL).last.exitstatus
+    end
+
     def pending_status
       if @platform.start_with?("macos") && ENV["WERB_ROOT"]
         app = File.expand_path("../..", ENV["WERB_ROOT"])
@@ -116,7 +139,8 @@ module Faqieh
         target = File.expand_path("Programs/Faqieh", ENV["LOCALAPPDATA"])
         return :reinstall unless target.casecmp?(File.expand_path(ENV["WERB_ROOT"]))
       end
-      @profile.get("install_target") == @pending["version"] ? :install_failed : :ready
+      return :ready unless @profile.get("install_target") == @pending["version"]
+      installation_issue || :install_failed
     end
 
     def load_pending

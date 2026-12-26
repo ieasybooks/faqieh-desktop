@@ -61,6 +61,7 @@ module WindowUpgrade
     profile = Faqieh::Profile.new(data)
     profile.set("offline", "1")
     profile.set("install_target", nil)
+    check_windows_refusal(File.dirname(executable), profile, key) if Gem.win_platform? && rollback
     profile.close
     ready = File.join(data, "trial-#{CURRENT}-ready")
     expected = File.join(data, rollback ? "trial-#{CURRENT}-install_failed" : "trial-#{NEXT_VERSION}-current")
@@ -81,6 +82,23 @@ module WindowUpgrade
     puts "Running window update passed: #{File.basename(expected)}"
     # The Mac relaunch comes from Launch Services, without WERB_QUIT_AFTER.
     Process.kill("TERM", relaunched) if RUBY_PLATFORM.include?("darwin")
+  end
+
+  # Pair the actual installed helper with the verified test package. After
+  # removing the extra file, the window must still be able to use that package.
+  def check_windows_refusal(root, profile, key)
+    previous = ENV["WERB_ROOT"]
+    ENV["WERB_ROOT"] = root
+    file = File.join(root, "personal.txt")
+    File.write(file, "keep", mode: "wx")
+    updates = Faqieh::Updates.new(profile, online: -> { false }, current: CURRENT, key:)
+    updates.install
+    raise "Wrong update refusal" unless updates.state[:status] == :installation_files
+    raise "Blocked update requested a restart" if profile.get("install_target")
+    raise "Blocked update removed data" unless File.read(file) == "keep"
+    File.delete(file)
+  ensure
+    ENV["WERB_ROOT"] = previous
   end
 
   def windows(root, partial)

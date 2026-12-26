@@ -102,7 +102,8 @@ end
 
 # The real helper runs outside the directory it replaces.
 helper = File.join(ENV.fetch("RUNNER_TEMP"), "FaqiehUpdate.exe")
-FileUtils.cp(File.join(root, "app/runtime/FaqiehUpdate.exe"), helper)
+installed_helper = File.join(root, "app/runtime/FaqiehUpdate.exe")
+FileUtils.cp(installed_helper, helper)
 server = File.join(root, "app", "server.rb")
 File.open(server, "a") { it.puts "\n# Previous build" }
 original = Digest::SHA256.file(server).hexdigest
@@ -124,22 +125,36 @@ wait_for_exit = <<~'POWERSHELL'
   Wait-FaqiehExit
 POWERSHELL
 partial = incomplete_setup(setup)
-raise "Partial reinstall succeeded" if system(partial, "--silent")
+def expect_exit(code, *command)
+  system(*command)
+  raise "Expected exit #{code} from #{command.inspect}, got #{$?.inspect}" unless $?.exitstatus == code
+end
+
+expect_exit(1, partial, "--silent")
 raise "Leftover staging folder" unless Dir["#{root}.{setup,old}-*"].empty?
 raise "Partial reinstall damaged the original" unless previous_build.call && File.file?(File.join(root, "runtime/bin/ruby.exe"))
+uninstall_command = [File.join(root, "Faqieh.exe"), "--uninstall", "--silent"]
+# Without the helper, uninstall must explain how to repair the app and
+# preserve it. A personal-files refusal has a different recovery path.
+File.rename(installed_helper, "#{installed_helper}.missing")
+begin
+  expect_exit(8, *uninstall_command)
+  raise "Missing helper caused a partial uninstall" unless previous_build.call && File.file?(config)
+ensure
+  File.rename("#{installed_helper}.missing", installed_helper)
+end
 personal = File.join(root, "notes.txt")
 File.write(personal, "keep")
-raise "Unknown root file accepted" if system(helper, "--check-installation", root)
+expect_exit(7, helper, "--check-installation", root)
 system(helper, "--check-uninstall", root, exception: true)
 File.delete(personal)
 library = File.join(root, "app", "nested", "Faqieh Library")
 FileUtils.mkdir_p(library)
 catalog = File.join(library, "library.sqlite3")
 File.write(catalog, "keep")
-raise "Reinstall accepted a nested library" if system(setup, "--silent")
-raise "Uninstall accepted a nested library" if system(File.join(root, "Faqieh.exe"), "--uninstall", "--silent")
-system(env, helper, root, setup, version, digest, "2147483647", "2147483647")
-raise "Updater accepted a nested library" unless $?.exitstatus == 5
+expect_exit(7, setup, "--silent")
+expect_exit(7, *uninstall_command)
+expect_exit(7, env, helper, root, setup, version, digest, "2147483647", "2147483647")
 system({"FAQIEH_TEST_ROOT"=>root}, "pwsh", "-NoProfile", "-NonInteractive",
        "-Command", wait_for_exit, exception: true)
 raise "Setup disturbed the library" unless File.read(catalog) == "keep" && previous_build.call
@@ -149,8 +164,7 @@ Dir.rmdir(File.dirname(library))
 system(helper, "--check-installation", root, exception: true)
 [[setup, version, "0" * 64, 3], [setup, "0.0.0", digest, 5],
  [partial, version, Digest::SHA256.file(partial).hexdigest, 5], [setup, version, digest, 0]].each do |path, expected, checksum, code|
-  system(env, helper, root, path, expected, checksum, "2147483647", "2147483647")
-  raise "Updater returned #{$?.inspect}, expected #{code}" unless $?.exitstatus == code
+  expect_exit(code, env, helper, root, path, expected, checksum, "2147483647", "2147483647")
   raise "Unexpected rollback" unless previous_build.call == (code != 0)
   raise "Damaged installation" unless File.readlines(config, chomp: true).include?("version=#{version}")
   raise "Lost runtime" unless File.file?(File.join(root, "runtime/bin/ruby.exe"))

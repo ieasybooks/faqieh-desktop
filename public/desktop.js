@@ -167,13 +167,17 @@
 
   function appUpdate(update, online) {
     const output = $('[data-update-status]');
-    const failed = update.status === 'install_failed';
+    const failure = {
+      install_failed: text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.'),
+      installation_files: text('انقل أي مكتبات أو ملفات شخصية من مجلد تثبيت فقيه إلى مكان آخر، ثم أعد المحاولة.','Move any libraries or personal files out of the Faqieh installation folder, then retry.'),
+      inspection_failed: text('تعذّر فحص مجلد التثبيت. شغّل برنامج تثبيت فقيه مجددًا لإصلاح التطبيق.','Could not check the installation folder. Run Faqieh Setup again to repair the app.')
+    }[update.status];
+    const failed = !!failure;
     const reopen = update.status === 'restart';
     const move = ['move_app','reinstall'].includes(update.status);
     const destination = update.status === 'reinstall'
       ? text('أعد تثبيت فقيه في المجلد الافتراضي لتلقّي التحديثات.','Reinstall Faqieh in its default folder to receive updates.')
       : text('انقل تطبيق فقيه إلى مجلد يمكنك الكتابة فيه، ثم افتحه مجددًا لتثبيت التحديث.','Move Faqieh to a writable folder and reopen it to install the update.');
-    const failure = text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.');
     if (output) {
       const labels = {
         apt: text('يتولّى مدير تحديثات النظام تحديث فقيه.','Your system updater manages Faqieh updates.'),

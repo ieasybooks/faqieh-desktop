@@ -30,7 +30,7 @@ The [offline comparison tools](docs/arabic-search.md) measure both indexes on th
 
 Choose **Move library** in Settings and keep the original drive connected until the move finishes. After an interruption, retry the move to the same folder. Faqieh compares the files with the original before switching to a completed copy. Include `library.id` and `library.copy` in backups when present. They identify the folder and record that a move finished copying.
 
-On Windows, keep libraries outside `%LOCALAPPDATA%\Programs\Faqieh`. Setup and the updater replace this directory. If a library is already inside it, move the library out before reinstalling, updating or uninstalling.
+On Windows, keep libraries and personal files outside `%LOCALAPPDATA%\Programs\Faqieh`. Setup and the updater replace this directory. Uninstall removes the entire `app` and `runtime` folders. If an update detects a library or extra files, move them out and retry in the same window. If Faqieh cannot check the folder, run Setup again to repair the installation.
 
 ## Build a package
 

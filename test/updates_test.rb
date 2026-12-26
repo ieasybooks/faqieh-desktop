@@ -3,7 +3,9 @@ require_relative "../packaging/sign"
 
 class UpdatesTest < DesktopTest
   class Trial < Faqieh::Updates
-    attr_accessor :manifest, :package, :requests, :launched
+    attr_accessor :manifest, :package, :requests, :launched, :inspection
+
+    def check_installation = inspection || 0
 
     def fetch(uri, _limit)
       requests << uri
@@ -85,6 +87,47 @@ class UpdatesTest < DesktopTest
       assert_equal :current, trial(platform:, current: "0.0.2").state[:status]
       assert_nil @profile.get("install_target")
     end
+  end
+
+  def test_windows_checks_the_installation_before_requesting_a_restart_and_allows_local_retry
+    updates = trial
+    updates.poll.join
+    @online = false
+    [[7, :installation_files], [8, :inspection_failed], [1, :inspection_failed]].each do |code, reason|
+      updates.inspection = code
+      updates.install
+      assert_equal reason, updates.state[:status]
+      assert_equal "0.0.2", updates.state[:available]
+      assert_nil updates.launched
+      assert_nil @profile.get("install_target")
+    end
+    updates.inspection = 0
+    updates.install
+    assert_equal :installing, updates.state[:status]
+    assert_equal updates.package, updates.launched
+    assert_equal 2, updates.requests.size
+  end
+
+  def test_a_missing_windows_helper_keeps_the_receipt_and_explains_how_to_repair_the_app
+    updates = trial
+    updates.poll.join
+    updates.define_singleton_method(:check_installation) { raise Errno::ENOENT }
+    updates.install
+    assert_equal :inspection_failed, updates.state[:status]
+    assert_nil updates.launched
+    assert_nil @profile.get("install_target")
+    assert_equal :ready, trial.state[:status]
+  end
+
+  def test_returning_to_a_blocked_installation_after_shutdown_reports_the_folder_issue
+    updates = trial
+    updates.poll.join
+    updates.install
+    previous = trial
+    previous.inspection = 7
+    previous.poll(manual: true).join
+    assert_equal :installation_files, previous.state[:status]
+    assert_nil previous.launched
   end
 
   def test_replacement_keeps_the_receipt_until_the_new_window_reads_state
