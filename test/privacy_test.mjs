@@ -28,6 +28,19 @@ function setup(t) {
   return {events, actions, toasts, location, audio, update};
 }
 
+test('clearing an offline transcript draft releases only the empty search', t => {
+  const {events, update} = setup(t);
+  document.documentElement.setAttribute = () => {};
+  document.querySelectorAll = () => [];
+  update({online:false});
+  const input = {matches:() => true, dataset:{}, value:'private'};
+  events.input({target:input});
+  assert.equal(input.dataset.savedQuery, '');
+  input.value = '  ';
+  events.input({target:input});
+  assert.equal(input.dataset.savedQuery, undefined);
+});
+
 test('saved frames hide live account actions even before a reconnection', t => {
   const {events, actions} = setup(t);
   const target = {id:'transcript-segments', querySelector:() => ({})};

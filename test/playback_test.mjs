@@ -780,6 +780,39 @@ test('manual offline mode can still pause a video-only page without fetching aud
   assert.equal(audio.src, undefined);
 });
 
+test('a morphed source cannot relabel the loaded recording on a Video or guest link', t => {
+  const audio = Object.assign(new Player(), {paused:true, currentTime:24.5, duration:180,
+    currentSrc:'http://localhost/_desktop/audio/5?v=one'});
+  audio.append(Object.assign(new EventTarget(), {src:audio.currentSrc}));
+  const document = Object.assign(new EventTarget(), {querySelector:() => audio});
+  Object.assign(globalThis, {document, window:document, location:new URL('http://localhost/en/media/5')});
+  t.after(() => {
+    document.dispatchEvent(new Event('pagehide'));
+    for (const key of ['document','window','location']) delete globalThis[key];
+  });
+  const update = installPlayback({});
+  const check = () => {
+    const params = playbackURL(audio, location.href).searchParams;
+    assert.equal(params.get('t'), '24.5');
+    assert.equal(params.get('v'), 'one');
+  };
+  audio.child.src = 'http://localhost/_desktop/audio/5?v=two';
+  check();
+  update({online:true, cards:{}});
+  document.dispatchEvent(new CustomEvent('turbo:render', {detail:{renderMethod:'morph'}}));
+  for (const online of [false,true]) {
+    update({online, cards:{5:{saved_at:1, audio_version:'two'}}});
+    check();
+  }
+  audio.currentSrc = audio.child.src;
+  audio.readyState = 0;
+  assert.equal(playbackURL(audio, location.href).searchParams.has('t'), false);
+  audio.readyState = 4;
+  audio.currentTime = 12;
+  update({online:true, cards:{}});
+  assert.equal(playbackURL(audio, location.href).searchParams.get('v'), 'two');
+});
+
 test('a Turbo morph keeps the retained recording covered while the next poll is delayed', async t => {
   const audio = Object.assign(new Player(), {paused:true, currentTime:0, duration:180});
   audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));

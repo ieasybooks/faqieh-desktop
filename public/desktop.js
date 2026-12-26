@@ -681,15 +681,22 @@
   // request. Opening a download must leave the last live recording intact.
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
   function displayed(player) {
-    return send('displayed', {id:player.dataset.mediaShow, version:player.dataset.audioVersion || 'none'}).catch(warn);
+    const current = $('audio', player)?.currentSrc;
+    const version = current ? new URL(current).searchParams.get('v') : player.dataset.audioVersion;
+    return send('displayed', {id:player.dataset.mediaShow, version:version || 'none'}).catch(warn);
   }
   document.addEventListener('turbo:before-render', event => {
     const {newBody, render} = event.detail;
     const player = displayedPlayer(newBody);
     if (!player) return;
     event.detail.render = async function(...args) {
-      await displayed(player);
-      return render.apply(this, args);
+      if (event.detail.renderMethod !== 'morph') {
+        await displayed(player);
+        return render.apply(this, args);
+      }
+      await render.apply(this, args);
+      const retained = displayedPlayer(document.body);
+      if (retained) await displayed(retained);
     };
   });
   document.addEventListener('turbo:load', () => {

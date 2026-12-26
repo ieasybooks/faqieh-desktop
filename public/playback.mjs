@@ -54,6 +54,12 @@ function usableClock(audio) {
     !audio.ended && Number.isFinite(audio.currentTime) && !(audio.currentTime >= audio.duration);
 }
 
+// Turbo can morph the <source> while WebKit keeps playing the previous
+// recording. The element's clock belongs to the resource it selected.
+function selectedSource(audio) {
+  return audio?.currentSrc || audio?.querySelector('source')?.src || audio?.src;
+}
+
 // Both Video buttons and the guest study link need the same position. During
 // a reload WebKit may report zero or the full duration instead of that time.
 export function playbackURL(audio, href, videoTime) {
@@ -69,9 +75,12 @@ export function playbackURL(audio, href, videoTime) {
   const list = globalThis.document?.querySelector('#playlist-items')?.dataset.playlistRequestedId;
   if (language) url.searchParams.set('language', language);
   if (list) url.searchParams.set('list', list);
-  const listener = listeners.get(audio);
-  const source = audio?.querySelector('source')?.src || audio?.src;
-  const version = listener?.version ?? (source ? new URL(source, href).searchParams.get('v') : 'none');
+  const attached = listeners.get(audio);
+  const source = selectedSource(audio);
+  const version = source ? new URL(source, href).searchParams.get('v') : attached?.version ?? 'none';
+  // A new resource can start loading before the next status poll. Its
+  // first frame must not inherit the previous listener's buffered position.
+  const listener = attached?.version === version ? attached : null;
   if (source && !version) {
     // A legacy download cannot supply a time to the live video or to
     // a newly attached recording.
@@ -146,7 +155,7 @@ export class Listening {
     listeners.set(player, this);
     player.faqiehListening = true;
     this.source = player.querySelector('source') || player.ownerDocument.createElement('source');
-    const url = this.source.src || player.src;
+    const url = selectedSource(player);
     this.version = url ? new URL(url).searchParams.get('v') : null;
     this.id = id;
     this.now = now;
@@ -429,7 +438,7 @@ export function installPlayback({ask,send,text}) {
     const player = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
     const id = location.pathname.match(/\/media\/(\d+)/)?.[1];
     const source = player?.querySelector('source');
-    const url = source?.src || player?.src;
+    const url = selectedSource(player);
     if (listening) {
       const version = url && new URL(url, location.href).searchParams.get('v');
       if (listening.audio !== player || listening.id !== id || !url || version !== listening.version ||

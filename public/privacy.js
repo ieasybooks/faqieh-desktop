@@ -76,7 +76,7 @@ export function installPrivacy({text, toast, refresh}) {
   document.addEventListener('input', event => {
     const input = event.target;
     if (!input.matches('[data-transcript-search-form] [name=q]') || select('[data-study]')) return;
-    if (connection === false) input.dataset.savedQuery = '';
+    if (connection === false && input.value.trim()) input.dataset.savedQuery = '';
     else delete input.dataset.savedQuery;
   }, true);
   document.addEventListener('formdata', event => {
