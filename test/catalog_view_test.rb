@@ -24,6 +24,17 @@ class CatalogViewTest < DesktopTest
     assert_includes result, 'class="size-8 overflow-hidden rounded-full"'
   end
 
+  def test_a_background_author_correction_can_finish_while_rendering_the_cover
+    save(media.merge("speakers"=>[{"id"=>6,"name"=>"Guest"}]))
+    totals = @library.method(:author_totals)
+    replacement = media
+    @library.define_singleton_method(:author_totals) do |*args|
+      totals.call(*args).tap { update_metadata(replacement) }
+    end
+    assert_includes @view.render("/speakers", {}), "Guest"
+    assert_empty @library.collection("speakers")
+  end
+
   def test_file_sizes_use_the_queue_units_and_locale_on_first_paint
     assert_equal "٥٫٤ MB", @view.bytes(5_400_000)
     assert_equal "٣٫١ GB", @view.bytes(3_100_000_000)

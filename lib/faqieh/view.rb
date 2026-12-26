@@ -134,8 +134,10 @@ module Faqieh
     def group_image(row, kind = @tab)
       return @library.picture("playlist", row["id"], row["image"]) if kind == "playlists"
       media = @library.first("SELECT m.id,m.metadata FROM media m JOIN authors a ON m.id=a.media_id WHERE a.kind=? AND a.author_id=? AND m.saved_at IS NOT NULL LIMIT 1", kind, row["id"])
+      # A catalog correction can remove the last association after the list loads.
+      return unless media
       author = JSON.parse(media["metadata"])[kind].find { it["id"] == row["id"] }
-      @library.picture("media", media["id"], author["image"])
+      @library.picture("media", media["id"], author["image"]) if author
     end
 
     # FTS5 reports spans in normalized terms. Map them to the original

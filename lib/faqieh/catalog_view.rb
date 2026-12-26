@@ -65,7 +65,9 @@ module Faqieh
         case @kind
         when "media" then media_card(row)
         when "playlists" then playlist_card(row)
-        else entity(@totals.fetch(row["id"]), @kind)
+        else
+          totals = @totals[row["id"]]
+          entity(totals, @kind) if totals
         end
       end
       if @more
