@@ -55,7 +55,9 @@ module Shell
     SPINEL
     File.write(main, entry)
     raise "Check the Werb uninstall entry" unless code.sub!(/^    shortcuts_for\(name\).*WinSetup\.DeleteFileW.*$/) { |remove| <<~'SPINEL' + remove }
-        if WinSetup.OpenMutexW(0x0010_0000, 0, wide("Local\\FaqiehWindow")) != nil
+        window = WinSetup.OpenMutexW(0x0010_0000, 0, wide("Local\\FaqiehWindow"))
+        if window != nil
+          WinSetup.CloseHandle(window)
           Desktop.alert(name, "Close Faqieh and run Uninstall again.") unless silent
           exit 1
         end

@@ -100,15 +100,18 @@ File.write(marker, "original")
 digest = Digest::SHA256.file(setup).hexdigest
 env = {"WERB_QUIT_AFTER"=>"15", "FAQIEH_SITE"=>"https://offline.localhost"}
 wait_for_exit = <<~'POWERSHELL'
-  $root = [IO.Path]::GetFullPath($env:FAQIEH_TEST_ROOT) + '\'
-  $deadline = [DateTime]::UtcNow.AddSeconds(45)
-  while ($true) {
-    $running = Get-Process -Name Faqieh,werb-serve,ruby -ErrorAction SilentlyContinue |
-      Where-Object { $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }
-    if (!$running) { exit 0 }
-    if ([DateTime]::UtcNow -ge $deadline) { throw "Faqieh did not exit after the update test" }
-    Start-Sleep -Milliseconds 250
+  function Wait-FaqiehExit {
+    $root = [IO.Path]::GetFullPath($env:FAQIEH_TEST_ROOT) + '\'
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    while ($true) {
+      $running = Get-Process -Name Faqieh,werb-serve,ruby,rubyw -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }
+      if (!$running) { return }
+      if ([DateTime]::UtcNow -ge $deadline) { throw "Faqieh did not exit after the update test" }
+      Start-Sleep -Milliseconds 250
+    }
   }
+  Wait-FaqiehExit
 POWERSHELL
 partial = incomplete_setup(setup)
 raise "Partial reinstall succeeded" if system(partial, "--silent")
@@ -140,7 +143,7 @@ end
 
 # The locked-file case alone would also pass if the inventory were always
 # retained. Verify the normal uninstall after the last real replacement.
-uninstall = <<~'POWERSHELL'
+uninstall = wait_for_exit + <<~'POWERSHELL'
   $ErrorActionPreference = 'Stop'
   $root = $env:FAQIEH_TEST_ROOT
   $paths = @(
@@ -171,6 +174,7 @@ uninstall = <<~'POWERSHELL'
     if (!(Test-Path -LiteralPath $path)) { throw "Removed while running: $path" }
   }
   if (!$window.WaitForExit(45000)) { throw 'Faqieh did not exit before uninstall' }
+  Wait-FaqiehExit
   Start-Process -Wait -FilePath $exe -ArgumentList '--uninstall','--silent'
   foreach ($path in $paths) {
     if (Test-Path -LiteralPath $path) { throw "Left after uninstall: $path" }
