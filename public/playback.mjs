@@ -5,32 +5,47 @@ const resumeWindow = 30000;
 // Chromium (including WebView2) stops on a network error. The paused flag
 // can change on either side of the error event. WebKit drains its buffer.
 function networkPause(audio) {
-  return audio.error?.code === 2 && (audio.paused || /Chrome\//.test(navigator.userAgent));
+  const error = audio.error;
+  if (error?.code !== 2) return;
+  const immediate = audio.paused || /Chrome\//.test(navigator.userAgent);
+  return () => audio.error === error && (immediate || audio.ended);
 }
 
-function clearPendingPlay(audio) {
+export function clearPendingPlay(audio) {
   audio.faqiehPendingPlayback?.abort();
   delete audio.faqiehPendingPlayback;
   delete audio.faqiehInterruptedAt;
+  delete audio.faqiehPendingPause;
+  delete audio.faqiehPendingSeek;
 }
 
 // A seeked event can precede a failed range. Remember the last good clock
 // and the user's intent until the library poll installs Listening.
-function watchPendingPlay(audio) {
+export function watchPendingPlay(audio, play = !audio.paused) {
+  if (listeners.has(audio) || audio.faqiehPendingPlayback) return;
   const controller = new AbortController();
   audio.faqiehPendingPlayback = controller;
   const on = (name, fn) => audio.addEventListener(name, fn, {signal:controller.signal});
-  let play = true;
   for (const name of ['seeking','timeupdate']) on(name, () => {
-    if (usableClock(audio)) audio.faqiehPendingSeek = audio.currentTime;
+    if (usableClock(audio) && (audio.currentTime > 0 || name === 'seeking')) audio.faqiehPendingSeek = audio.currentTime;
   });
   on('play', () => {
     play = true;
+    delete audio.faqiehPendingPause;
+    if (audio.error?.code === 2) audio.faqiehInterruptedAt = performance.now();
+    else delete audio.faqiehInterruptedAt;
+  });
+  on('pause', () => {
+    const automatic = audio.faqiehPendingPause?.();
+    delete audio.faqiehPendingPause;
+    if (automatic) return;
+    play = false;
     delete audio.faqiehInterruptedAt;
   });
-  on('pause', () => { play = false; });
   on('error', () => {
-    if (play && networkPause(audio)) audio.faqiehInterruptedAt = performance.now();
+    if (!play || audio.error?.code !== 2) return;
+    audio.faqiehInterruptedAt ??= performance.now();
+    audio.faqiehPendingPause = networkPause(audio);
   });
 }
 
@@ -120,7 +135,7 @@ export async function playAt(audio, position) {
   }
   if (audio.readyState < 1 && !await metadata(audio)) return;
   if (audio.isConnected === false) return;
-  if (!listeners.has(audio)) watchPendingPlay(audio);
+  watchPendingPlay(audio, true);
   audio.currentTime = position;
   return audio.play();
 }
@@ -129,6 +144,7 @@ export class Listening {
   constructor(player, id, {confirm,now = () => performance.now()}) {
     this.audio = player;
     listeners.set(player, this);
+    player.faqiehListening = true;
     this.source = player.querySelector('source') || player.ownerDocument.createElement('source');
     const url = this.source.src || player.src;
     this.version = url ? new URL(url).searchParams.get('v') : null;
@@ -142,11 +158,9 @@ export class Listening {
     this.sought = player.faqiehPendingSeek != null;
     this.position = usableClock(player) ? player.currentTime : player.faqiehPendingSeek ?? 0;
     const interruptedAt = player.faqiehInterruptedAt;
+    let pausedByError = player.faqiehPendingPause;
     clearPendingPlay(player);
-    delete player.faqiehPendingSeek;
-    let pausedByError;
     if (interruptedAt != null && player.error?.code === 2) {
-      pausedByError = player.error;
       this.wantsPlay = true;
       this.waitForPlayback(performance.now() - interruptedAt);
     }
@@ -200,11 +214,11 @@ export class Listening {
       if (!this.stop) this.position = player.currentTime;
     });
     on('pause', () => {
-      if (pausedByError && player.error === pausedByError) {
-        pausedByError = null;
-        return;
-      }
-      if (this.failed() && player.ended) return;
+      // WebKit can leave ended set through a later manual Play and Pause.
+      // Only the automatic pause from the original failure is exempt.
+      const automatic = pausedByError?.();
+      pausedByError = null;
+      if (automatic) return;
       this.wantsPlay = false;
       this.clearStop();
       // Give the live player's pause listener the current clock for its
@@ -221,13 +235,14 @@ export class Listening {
     });
     on('waiting', () => this.interrupted());
     on('error', () => {
-      pausedByError = this.wantsPlay && networkPause(player) ? player.error : null;
+      pausedByError = this.wantsPlay ? networkPause(player) : null;
       this.interrupted();
     });
   }
 
   disconnect() {
     listeners.delete(this.audio);
+    delete this.audio.faqiehListening;
     this.controller.abort();
     cancelSeek(this.audio);
     this.clearStop();

@@ -35,6 +35,10 @@ function restrictNetwork() {
   const policy = document.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
   policy.dataset.offlinePolicy = '';
+  // Removing a CSP meta tag does not remove its policy. A Turbo restoration
+  // (Back or Forward) skips before-visit, so force a new document on a head
+  // mismatch before the live player or analytics can be restored.
+  policy.dataset.turboTrack = 'reload';
   policy.content = "default-src 'self'; frame-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src 'self' blob:";
   document.head.append(policy);
   // The iframe cannot acknowledge Pause after removal. Release it now so
@@ -310,7 +314,8 @@ export function installPrivacy({text, toast, refresh}) {
     }
   });
   document.addEventListener('click', event => {
-    if (connection && select('meta[data-offline-policy]') && event.target.closest('[data-source-tab=video],[data-media-player-target=facade]')) {
+    if (connection && select('meta[data-offline-policy]') &&
+        event.target.closest('[data-source-tab=video],[data-media-player-target=facade],[data-media-api-retry],[data-media-api-reload]')) {
       event.stopImmediatePropagation();
       event.preventDefault();
       const audio = select('[data-media-player-target="audioElement"]');

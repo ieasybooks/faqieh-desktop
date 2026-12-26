@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Listening, cancelSeek, installPlayback, playAt, playbackURL} from '../public/playback.mjs';
+import {Listening, cancelSeek, installPlayback, playAt, playbackURL, watchPendingPlay} from '../public/playback.mjs';
 
 class Player extends EventTarget {
   dataset = {};
@@ -1013,5 +1013,70 @@ test('saved deep link survives an initial disk error and reattaches paused', asy
     assert.equal(audio.paused, true);
   } finally {
     listening.disconnect();
+  }
+});
+
+test('a native scrub from zero before the first poll keeps its position and original WebKit deadline', async () => {
+  for (const action of ['drain', 'pause', 'expired', 'attach during drain']) {
+    const audio = Object.assign(new Player(), {paused:true,currentTime:0,duration:180});
+    watchPendingPlay(audio);
+    await audio.play();
+    audio.currentTime = 90;
+    audio.dispatchEvent(new Event('seeking'));
+    audio.dispatchEvent(new Event('seeked'));
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    assert.ok(Number.isFinite(audio.faqiehInterruptedAt));
+    if (action === 'expired') audio.faqiehInterruptedAt -= 31000;
+    const finish = () => {
+      audio.ended = true;
+      audio.currentTime = 180;
+      audio.pause();
+      audio.dispatchEvent(new Event('ended'));
+    };
+    if (action === 'drain') finish();
+    if (action === 'pause') audio.pause();
+    assert.equal(playbackURL(audio, 'http://localhost/').searchParams.get('t'), '90');
+    const listening = new Listening(audio, 5, {});
+    try {
+      listening.update({online:false, cards:{}});
+      if (action === 'attach during drain') finish();
+      assert.equal(listening.position, 90);
+      assert.equal(listening.wantsPlay, action === 'drain' || action === 'attach during drain');
+      assert.equal(audio.faqiehPendingPlayback, undefined);
+      assert.equal(audio.faqiehPendingPause, undefined);
+      if (action === 'expired') assert.ok(listening.expired);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
+test('a new Play then Pause after a false end stays paused even when WebKit still reports ended', async () => {
+  for (const expired of [false,true]) {
+    const {audio,listening,update,tick} = setup();
+    try {
+      update(false,false);
+      audio.error = {code:2};
+      audio.dispatchEvent(new Event('error'));
+      audio.ended = true;
+      audio.pause();
+      audio.dispatchEvent(new Event('ended'));
+      assert.ok(listening.wantsPlay);
+      if (expired) {
+        tick(31);
+        update(false,false);
+        assert.ok(listening.expired);
+      }
+      await audio.play();
+      audio.pause();
+      update(true,false);
+      assert.equal(listening.wantsPlay, false);
+      assert.equal(listening.stop, null);
+      assert.equal(audio.plays, 1);
+      assert.equal(audio.paused, true);
+    } finally {
+      listening.disconnect();
+    }
   }
 });

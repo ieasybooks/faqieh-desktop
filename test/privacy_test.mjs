@@ -135,6 +135,7 @@ for (const action of ['resume', 'passage', 'audio', 'audio then video', 'widget 
     t.mock.method(globalThis, 'fetch', async () => { throw new DOMException('Page replaced', 'AbortError'); });
     update({online:false,manual:true});
     assert.equal(removed, true);
+    assert.equal(policy.dataset.turboTrack, "reload");
     assert.equal(playing, false);
     assert.equal(player.getCurrentTime(), 1500);
     if (action.startsWith('audio')) {
@@ -275,4 +276,14 @@ test('guest study sign-in keeps only media context and the current language and 
   const url = new URL(path,location);
   assert.equal(url.pathname,'/ar/media/1');
   assert.deepEqual(Object.fromEntries(url.searchParams),{panel:'notes',list:'7',language:'en',t:'47',v:'A'});
+});
+
+test('Retry and Reload Video both leave the offline policy document after reconnect', t => {
+  const {events,location} = setup(t);
+  for (const button of ['[data-media-api-retry]','[data-media-api-reload]']) {
+    location.next = null;
+    events.click({target:{closest:selectors => selectors.split(',').includes(button)},stopImmediatePropagation(){},preventDefault(){}});
+    assert.equal(location.next.searchParams.get('source'), 'video');
+    assert.equal(location.next.searchParams.get('t'), '42');
+  }
 });
