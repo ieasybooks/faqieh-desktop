@@ -52,7 +52,7 @@ module Faqieh
         pending = pending_move
         retired = retired_copies
         # Profiles created before copy identities were recorded have only a path.
-        leftover = retired.empty? && @profile.move_paths("move_partial").any? { File.identical?(path, it) }
+        leftover = retired.any? { |_, id, location| !id && location && File.identical?(path, location) }
         if File.basename(path).match?(/\AFaqieh Library\.[0-9a-f]+\.part\z/i) ||
             leftover || (pending && File.identical?(path, pending["staging"]))
           raise Blocked, "move_incomplete"
@@ -117,7 +117,8 @@ module Faqieh
           # A crash may have happened on either side of the final rename.
           previous = pending.fetch("staging")
           if File.exist?(target)
-            raise Blocked, "move_changed" unless identity(target) == pending["identity"]
+            # A remount can change the file IDs. Verify both trees and the
+            # library UUID before activating a completed copy in either case.
             verify_existing(from, target)
             resumed = true
           elsif File.directory?(previous) && clean_staging(previous, from, pending["identity"])
@@ -128,12 +129,15 @@ module Faqieh
         unless resumed
           raise Blocked, "destination_exists" if File.exist?(target)
           staging = "#{target}.#{SecureRandom.hex(6)}.part"
-          Dir.mkdir(staging, 0o700)
-          staged = identity(staging)
+          # Remember even an empty directory if killed just after mkdir.
+          intent = {from:, target:, staging:, id:}
           @profile.transaction do
             retire_copy(pending) if pending
-            @profile.set("move_copy", JSON.generate(from:, target:, staging:, identity: staged, id:))
+            @profile.set("move_copy", JSON.generate(intent))
           end
+          Dir.mkdir(staging, 0o700)
+          staged = identity(staging)
+          @profile.set("move_copy", JSON.generate(intent.merge(identity: staged)))
           copy_files(from, staging)
           raise IOError if File.exist?(target) || !source.mounted? || staged != identity(staging)
           load_existing(staging, id).close
@@ -167,7 +171,7 @@ module Faqieh
         begin
           candidate&.close unless candidate.equal?(library)
           if staged && library.equal?(source) && discard_copy(staging, staged)
-            @profile.set("move_copy", nil) if pending_move&.dig("identity") == staged
+            @profile.set("move_copy", nil) if pending_move&.dig("staging") == intent[:staging]
           end
         ensure
           use do
@@ -230,19 +234,22 @@ module Faqieh
 
     def retired_copies
       copies = JSON.parse(@profile.get("move_retired") || "[]")
+      paths = @profile.move_paths("move_partial")
+      return paths.map { [nil, nil, it] } if copies.empty?
       # Earlier profiles kept the latest path separately from its identity.
-      if copies.last&.size == 2 && (path = @profile.move_paths("move_partial").last)
-        copies.last << path
-      end
+      copies.last << paths.last if copies.last.size == 2
       copies
     end
 
     def retire_copy(pending)
+      retired = retired_copies
       paths = pending.values_at("staging", "target").select { File.directory?(it) && !File.symlink?(it) }
       previous = paths.find { identity(it) == pending["identity"] } || paths.first
-      @profile.update_move_paths("move_partial") { it | [previous] } if previous
+      # An unplugged drive can return after the user moved elsewhere.
+      # Downloads shows a notice only while the folder is actually present.
+      @profile.update_move_paths("move_partial") { it | [previous || pending["staging"]] }
       copy = [pending["identity"], pending["id"], previous || pending["target"]]
-      @profile.set("move_retired", JSON.generate(retired_copies | [copy]))
+      @profile.set("move_retired", JSON.generate(retired | [copy]))
     end
 
     def forget_verified_copy(path, uuid)
@@ -286,8 +293,8 @@ module Faqieh
       return false unless identity(previous) == expected && Dir.empty?(previous)
       Dir.rmdir(previous)
       true
-    rescue Blocked, SystemCallError, IOError
-      # A locked or unplugged copy must not block a fresh move.
+    rescue Blocked, SystemCallError, IOError, ArgumentError
+      # A locked, unplugged or symlinked copy must not block a fresh move.
       false
     ensure
       lease&.close
