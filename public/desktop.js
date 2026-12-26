@@ -711,8 +711,8 @@
     if (state?.online === false) searchDownloads($('#global-search-overlay')?.closest('[data-global-search-url-value]'));
   }, true);
   // A prefetched visit or Back can install a player without a new document
-  // request. Tell the proxy before the reader can reload that page offline.
-  const displayedPlayer = body => $('[data-media-show][data-audio-version]', body);
+  // request. Opening a download must leave the last live recording intact.
+  const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
   function displayed(player) {
     return send('displayed', {id:player.dataset.mediaShow, version:player.dataset.audioVersion || 'none'}).catch(warn);
   }

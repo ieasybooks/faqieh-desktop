@@ -131,11 +131,15 @@ async function testPrefetchedPlayer() {
     return response;
   };
   try {
-    for (const version of ['', 'a'.repeat(64)]) {
+    for (const [version, local] of [['', false], ['a'.repeat(64), false], ['b'.repeat(64), true]]) {
+      displayed = undefined;
       const newBody = document.createElement('body');
+      if (local) newBody.dataset.local = 'media';
       newBody.innerHTML = '<div data-media-show="987" data-audio-version="' + version + '"></div>';
       const detail = {newBody, render() {
-        if (displayed?.id !== '987' || displayed.version !== (version || 'none')) {
+        if (local) {
+          if (displayed) throw Error('A download replaced the last live recording');
+        } else if (displayed?.id !== '987' || displayed.version !== (version || 'none')) {
           throw Error('Prefetched media rendered before recording the displayed source');
         }
       }};
