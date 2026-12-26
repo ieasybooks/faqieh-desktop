@@ -231,6 +231,10 @@
     "هذه النسخة من محاولة نقل سابقة. أعد توصيل القرص الذي يحتوي على مكتبتك الحالية أو افتح مجلدها.",
     "This copy is from an earlier move. Reconnect the drive with your current library or open its folder."
   ],
+  "library_changed": [
+    "تغيّر مجلد المكتبة. أعد توصيل القرص الأصلي أو اختر «فتح مكتبة موجودة» لاستخدام نسخة احتياطية استعدتها.",
+    "The library folder has changed. Reconnect the original drive or choose Open existing library to use a restored backup."
+  ],
   "move_retry": [
     "لم يكتمل نسخ المكتبة. ملفاتك الأصلية محفوظة. أعد محاولة النقل في المجلد نفسه.",
     "This copy is incomplete. Your original library is intact. Retry the move in the same folder."

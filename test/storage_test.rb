@@ -633,6 +633,125 @@ class StorageTest < DesktopTest
     assert_equal "personal", File.read("#{marker}.saved")
   end
 
+  def test_explicit_open_recovers_a_missing_identity_without_auto_selecting_the_folder
+    save
+    mount
+    path = @profile.library_path
+    previous = @profile.get("library_copy")
+    File.delete(File.join(path, "library.id"))
+    @storage.poll
+    assert_equal "library_changed", @storage.issue
+    refute @storage.library.mounted?
+    @storage.stop
+    mount
+    assert_equal "library_changed", @storage.issue
+    @storage.open(path)
+    assert_nil @storage.issue
+    refute_equal previous, @profile.get("library_copy")
+    assert_equal @profile.get("library_copy"), @storage.send(:copy_identity, path)
+    @storage.stop
+    mount
+    assert @storage.library.saved(268454)
+  end
+
+  def test_a_pre_move_backup_restored_at_the_registered_path_requires_explicit_open
+    save
+    mount
+    backup = File.join(@dir, "backup")
+    old = @profile.get("library_copy")
+    @storage.stop
+    FileUtils.cp_r(@profile.library_path, backup)
+    mount
+    @storage.move(@dir)
+    path = @profile.library_path
+    @storage.stop
+    File.rename(path, "#{path}.moved")
+    File.rename(backup, path)
+    mount
+    @storage.poll
+    assert_equal "library_changed", @storage.issue
+    refute_equal old, @profile.get("library_copy")
+    @storage.open(path)
+    assert_equal old, @profile.get("library_copy")
+    assert @storage.library.saved(268454)
+    @storage.stop
+    mount
+    assert_nil @storage.issue
+  end
+
+  def test_poll_reconnects_the_original_and_explicit_open_can_precede_the_next_poll
+    save
+    mount
+    path = @profile.library_path
+    marker = File.join(path, "library.id")
+    original = @profile.get("library_copy")
+    File.rename(marker, "#{marker}.saved")
+    @storage.poll
+    assert_equal "library_changed", @storage.issue
+    File.rename("#{marker}.saved", marker)
+    @storage.poll
+    assert_nil @storage.issue
+    assert_equal original, @profile.get("library_copy")
+    assert @storage.library.saved(268454)
+
+    File.delete(marker)
+    @storage.open(path)
+    assert_nil @storage.issue
+    refute_equal original, @profile.get("library_copy")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_first_open_recovers_an_empty_identity_from_an_interrupted_write
+    save
+    marker = File.join(@profile.library_path, "library.id")
+    File.write(marker, "")
+    mount
+    assert_nil @storage.issue
+    assert @storage.library.saved(268454)
+    assert_match(/\AFaqieh [a-f0-9]{32}\z/, File.read(marker))
+  end
+
+  def test_empty_identity_is_rebuilt_from_a_completed_move_receipt
+    save
+    mount
+    @storage.move(@dir)
+    original = @profile.get("library_copy")
+    marker = File.join(@profile.library_path, "library.id")
+    @storage.stop
+    File.truncate(marker, 0)
+    mount
+    assert_nil @storage.issue
+    assert_equal "Faqieh #{original}", File.read(marker)
+    assert_equal original, @profile.get("library_copy")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_an_empty_identity_link_is_left_alone
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    save
+    mount
+    other = File.join(@dir, "other")
+    Faqieh::Library.new(other).close
+    personal = File.join(@dir, "personal")
+    File.write(personal, "")
+    marker = File.join(other, "library.id")
+    File.symlink(personal, marker)
+    assert_raises(Errno::EEXIST) { @storage.open(other) }
+    assert File.symlink?(marker)
+    assert File.zero?(personal)
+    assert @storage.library.saved(268454)
+  end
+
+  def test_a_legacy_path_only_notice_does_not_block_a_marked_library_after_switching
+    save
+    mount
+    path = File.realpath(@profile.library_path)
+    @profile.set("move_retired", JSON.generate([[nil, nil, path]]))
+    @storage.create(@dir)
+    @storage.open(path)
+    assert @storage.library.saved(268454)
+  end
+
   def test_pending_destination_cannot_auto_mount_in_place_of_its_source
     target = interrupt_verified_move
     source = @profile.library_path
@@ -644,6 +763,9 @@ class StorageTest < DesktopTest
     mount
     assert_equal "move_incomplete", @storage.issue
     refute @storage.library.mounted?
+    assert_raises(Faqieh::Storage::Blocked) { @storage.open(source) }
+    %w[library.id library.copy].each { File.unlink(File.join(source, it)) }
+    assert_raises(Faqieh::Storage::Blocked) { @storage.open(source) }
     File.rename(source, "#{source}.other")
     File.rename("#{source}.original", source)
     @storage.poll
@@ -744,6 +866,50 @@ class StorageTest < DesktopTest
     sibling = "#{root} Documents"
     Dir.mkdir(sibling)
     @storage.move(sibling)
+    assert @storage.library.saved(268454)
+  end
+
+  def library_in_installation
+    save
+    mount
+    root = File.join(@dir, "Programs", "Faqieh")
+    FileUtils.mkdir_p(root)
+    @storage.move(root)
+    root
+  end
+
+  def test_moving_an_old_library_out_of_the_installation_leaves_no_empty_folder_blocking_updates
+    root = library_in_installation
+    @storage.define_singleton_method(:installation_folder) { root }
+    @storage.move(@dir)
+    assert_empty Dir.children(root)
+    assert_nil @profile.get("move_leftover")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_moving_out_of_the_installation_preserves_unrelated_files_and_reports_the_folder
+    root = library_in_installation
+    previous = @profile.library_path
+    extra = File.join(previous, "notes.txt")
+    File.write(extra, "keep")
+    @storage.define_singleton_method(:installation_folder) { root }
+    @storage.move(@dir)
+    assert_equal "keep", File.read(extra)
+    assert_equal previous, @profile.get("move_leftover")
+    assert @storage.library.saved(268454)
+  end
+
+  def test_moving_out_of_the_installation_preserves_a_nonempty_lock
+    root = library_in_installation
+    previous = @profile.library_path
+    lock = File.join(previous, "library.lock")
+    @storage.stop
+    File.write(lock, "keep")
+    mount
+    @storage.define_singleton_method(:installation_folder) { root }
+    @storage.move(@dir)
+    assert_equal "keep", File.read(lock)
+    assert_equal previous, @profile.get("move_leftover")
     assert @storage.library.saved(268454)
   end
 
@@ -991,6 +1157,8 @@ class StorageTest < DesktopTest
     Dir.mkdir(partial)
     @storage.send(:retire_copy, {"staging" => partial, "target" => "#{partial}.target", "identity" => [1, 2],
       "id" => @profile.get("library_id")})
+    assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(stale) }.message
+    FileUtils.cp(File.join(stale, "library.id"), File.join(stale, "library.copy"))
     assert_equal "move_incomplete", assert_raises(Faqieh::Storage::Blocked) { @storage.open(stale) }.message
   end
 

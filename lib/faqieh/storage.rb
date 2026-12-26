@@ -41,12 +41,14 @@ module Faqieh
         file = File.join(path, "library.sqlite3")
         if !issue && File.file?(file) && @identity == identity(file) && File.zero?(file)
           damaged
-        elsif issue == "move_incomplete"
+        elsif %w[move_incomplete library_changed].include?(issue)
           connect
         elsif %w[missing library_busy journal_path journal_readonly].include?(issue)
           connect if File.file?(file)
         elsif !issue && (!File.file?(file) || writable?(path) == library.read_only? ||
             @identity != identity(file) || @copy_token != copy_identity(path))
+          # An identity change can leave our own lock on the same catalog.
+          stop if library.mounted?
           connect
         end
       end
@@ -58,7 +60,10 @@ module Faqieh
       use do
         raise ArgumentError if moving?
         path = library_folder(folder)
-        return if !issue && library.mounted? && File.identical?(path, library.directory) && @copy_token == copy_identity(path)
+        if !issue && library.mounted? && File.identical?(path, library.directory)
+          poll if @copy_token != copy_identity(path)
+          return unless issue
+        end
         pending = pending_move
         retired = retired_copies
         # Profiles created before copy identities were recorded have only a path.
@@ -181,17 +186,10 @@ module Faqieh
         # leave a cleanup notice, never report a failed move or undo it.
         begin
           if source.mounted? && candidate.mounted? && copy_identity(from) == source_token && verified_copy?(target, expected_token)
-            lease = lock_library(from)
-            clear_source(from, target)
-            remove_copy_marker(from, source_token)
-            if (Dir.children(from) - ["library.lock"]).empty?
-              @profile.update_move_paths("move_leftover") { it - [from] }
-            end
+            clean_previous_library(from, target, source_token)
           end
-        rescue Blocked, SQLite3::Exception, SystemCallError, IOError
+        rescue Blocked, SQLite3::Exception, SystemCallError, IOError, ArgumentError
           # Downloads names the old folder for manual cleanup.
-        ensure
-          lease&.close
         end
       ensure
         begin
@@ -331,9 +329,9 @@ module Faqieh
 
     def copy_identity(path)
       # Older completed moves have only a receipt. Never let one hide a
-      # malformed or replaced identity on a newer copy.
+      # malformed identity. A zero-byte file can precede the first write.
       file = File.join(path, "library.id")
-      return copy_token(path, "library.id") if File.exist?(file) || File.symlink?(file)
+      return copy_token(path, "library.id") if File.symlink?(file) || (File.exist?(file) && !File.zero?(file))
       copy_token(path)
     end
 
@@ -353,7 +351,6 @@ module Faqieh
       folder_id = identity(path)
       registered = File.identical?(path, @profile.library_path)
       expected = @profile.get("library_copy") if registered && uuid == @profile.get("library_id")
-      raise Blocked, "move_incomplete" if expected && expected != token
       pending = pending_move
       if pending && (!pending["id"] || pending["id"] == uuid)
         if opening && File.identical?(path, pending["target"])
@@ -364,16 +361,24 @@ module Faqieh
           retired << pending.values_at("identity", "id", "staging", "token")
         end
       end
+      receipt = copy_token(path) unless retired.empty?
       retired.each do |folder, id, location, retired_token|
         next if id && uuid != id
-        if token && retired_token
-          raise Blocked, "move_incomplete" if retired_token == token
-        elsif (location == path && !expected) || (!token && folder == folder_id && !registered)
-          # Older copies have no token. Never reject the registered library
-          # solely because its drive reused a number from another folder.
-          raise Blocked, "move_incomplete"
+        if retired_token
+          raise Blocked, "move_incomplete" if retired_token == token || retired_token == receipt
+          next if token
+          # With both markers gone the registered folder could itself be
+          # this unfinished copy, even after a change of drive or file IDs.
+          raise Blocked, "move_incomplete" if expected
+        elsif token
+          # A path-only notice or a reused folder number cannot identify a
+          # marked library. Keep older UUID and path pairs for stale copies.
+          next if !id || token == expected
         end
+        raise Blocked, "move_incomplete" if location == path || (!token && !registered && folder == folder_id)
       end
+      # Only an explicit selection can adopt a restored backup in place.
+      raise Blocked, "library_changed" if !opening && expected && expected != token
     end
 
     def retired_copies
@@ -434,19 +439,47 @@ module Faqieh
       end
       clear_source(previous, from)
       remove_copy_marker(previous, token)
-      if lease && lease.size.zero? && Dir.children(previous) == ["library.lock"]
-        lease.close if Gem.win_platform?
-        return false if identity(previous) != expected || File.symlink?(lock) || identity(lock) != lock_id || !File.zero?(lock)
-        File.unlink(lock)
-      end
-      return false unless identity(previous) == expected && Dir.empty?(previous)
-      Dir.rmdir(previous)
-      true
+      remove_empty_folder(previous, expected, lease, lock_id)
     rescue Blocked, SystemCallError, IOError, ArgumentError
       # A locked, unplugged or symlinked copy must not block a fresh move.
       false
     ensure
       lease&.close
+    end
+
+    def clean_previous_library(from, target, token)
+      lease = lock_library(from)
+      root = installation_folder
+      if root && File.identical?(File.dirname(from), root)
+        # An empty top-level directory left by an older build still
+        # counts as personal data to the Windows installer.
+        folder_id = identity(from)
+        lock_id = identity(File.join(from, "library.lock"))
+      end
+      clear_source(from, target)
+      remove_copy_marker(from, token)
+      if folder_id
+        return unless remove_empty_folder(from, folder_id, lease, lock_id)
+      else
+        return unless (Dir.children(from) - ["library.lock"]).empty?
+      end
+      @profile.update_move_paths("move_leftover") { it - [from] }
+    ensure
+      lease&.close
+    end
+
+    def remove_empty_folder(path, expected, lease, lock_id)
+      if lease
+        lock = File.join(path, "library.lock")
+        return false unless lease.stat.file? && lease.stat.ino == lock_id.last && lease.size.zero?
+        return false unless Dir.children(path) == ["library.lock"]
+        lease.close if Gem.win_platform?
+        return false if identity(path) != expected || File.symlink?(lock) || identity(lock) != lock_id || !File.zero?(lock)
+        File.unlink(lock)
+      end
+      return false unless identity(path) == expected && Dir.empty?(path)
+      Dir.rmdir(path)
+      true
     end
 
     def healthy_catalog?(path, expected)
@@ -628,6 +661,8 @@ module Faqieh
         file_id = identity(File.join(candidate.directory, "library.sqlite3"))
         token = copy_identity(candidate.directory)
         if !candidate.read_only? && (!moved_from || token) && !copy_token(candidate.directory, "library.id")
+          marker = File.join(candidate.directory, "library.id")
+          File.unlink(marker) if !File.symlink?(marker) && File.file?(marker) && File.zero?(marker)
           token ||= SecureRandom.hex(16)
           mark_copy(candidate.directory, token, "library.id")
         end
