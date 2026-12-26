@@ -84,6 +84,27 @@ class StreamTest < Minitest::Test
     end
   end
 
+  def test_a_pipelined_request_does_not_cancel_the_stream_or_lose_its_first_byte
+    require_relative "../packaging/test_stream"
+    server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [], Logger: WEBrick::Log.new(File::NULL))
+    StreamFixture.mount(server, "a" * 24_000)
+    server.mount_proc("/next") { |_, response| response.body = "next page" }
+    thread = Thread.new { server.start }
+    reader = TCPSocket.new("127.0.0.1", server.config[:Port])
+    reader.write("GET /test-stream HTTP/1.1\r\nHost: localhost\r\n\r\n" \
+                 "GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    Timeout.timeout(5) do
+      assert_match(/200 OK/, reader.gets("\r\n\r\n"))
+      assert_equal "a" * 24_000, reader.read(24_000)
+      assert_match(/200 OK/, reader.gets("\r\n\r\n"))
+      assert_equal "next page", reader.read
+    end
+  ensure
+    reader&.close
+    server&.shutdown
+    thread&.join(3)
+  end
+
   def test_offline_and_shutdown_cancel_a_stalled_header_read
     [:offline, :shutdown].each do |action|
       started, done = Queue.new, Queue.new

@@ -22,10 +22,13 @@ module Faqieh
 
     # Pass the socket to the producer once WEBrick has sent the headers.
     # Backpressure from a paused player then stops reads without buffering.
-    def serve(uri, request, response)
+    def serve(source, request, response)
       headers, client = Queue.new, Queue.new
       head = request.request_method == "HEAD"
       thread = Catalog.worker do
+        # An uncached manifest is a network wait just like the audio headers.
+        uri = source.respond_to?(:call) ? source.call : source
+        next headers << :missing unless uri
         outgoing = (head ? Net::HTTP::Head : Net::HTTP::Get).new(uri)
         outgoing["Range"] = request["Range"] if request["Range"]
         @catalog.request(uri, outgoing) do |upstream|
@@ -67,6 +70,7 @@ module Faqieh
         Catalog.stop(thread)
         raise Catalog::Failure
       end
+      raise WEBrick::HTTPStatus::NotFound if upstream == :missing
       raise Catalog::Failure unless upstream.is_a?(Net::HTTPResponse)
       response.status = upstream.code.to_i
       %w[Content-Type Content-Range Content-Length Accept-Ranges].each do |name|
@@ -87,7 +91,7 @@ module Faqieh
         # A paused reader may fill the socket indefinitely. Interrupt only
         # blocking I/O when the user disconnects or the server is stopping.
         until thread.join(0.25)
-          if stopping?
+          if stopping? || disconnected?(request.attributes[:client])
             Catalog.stop(thread)
             break
           end

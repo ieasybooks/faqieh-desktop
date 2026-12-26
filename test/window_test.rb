@@ -315,6 +315,50 @@ class WindowTest < DesktopTest
     refute @app.library.item(45)
   end
 
+  %i[manifest body].each do |phase|
+    define_method("test_cancelled_seek_releases_a_stalled_#{phase}") do
+      started, release, done = Queue.new, Queue.new, Queue.new
+      stall = lambda do
+        started << true
+        Thread.handle_interrupt(Faqieh::Catalog::Cancelled => :on_blocking) { release.pop }
+      ensure
+        done << true
+      end
+      row = media(45)
+      @catalog.define_singleton_method(:manifest) do |*|
+        stall.call if phase == :manifest
+        row
+      end
+      @catalog.define_singleton_method(:request) do |*, &receive|
+        raise Faqieh::Catalog::Offline unless receive
+        stream = Net::HTTPPartialContent.new("1.1", "206", "Partial Content")
+        stream["Content-Length"] = "6"
+        stream.define_singleton_method(:read_body) do |&write|
+          write.call("abc")
+          stall.call if phase == :body
+          write.call("def")
+        end
+        receive.call(stream)
+      end
+      @profile.set("offline", "0")
+      @app.probe
+      reader = TCPSocket.new("127.0.0.1", @port)
+      reader.write("GET /_desktop/audio/45?v=audio-45 HTTP/1.1\r\nHost: 127.0.0.1:#{@port}\r\nCookie: #{@cookie}\r\nRange: bytes=2-\r\n\r\n")
+      assert started.pop(timeout: 3)
+      if phase == :body
+        Timeout.timeout(3) do
+          assert_match(/206 Partial Content/, reader.gets("\r\n\r\n"))
+          assert_equal "abc", reader.read(3)
+        end
+      end
+      reader.close
+      assert done.pop(timeout: 2)
+    ensure
+      reader&.close
+      release&.close
+    end
+  end
+
   def test_streaming_media_with_no_hosted_audio_is_unavailable
     @catalog.define_singleton_method(:manifest) { |*| {"audio" => nil} }
     @profile.set("offline", "0")

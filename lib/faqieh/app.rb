@@ -541,7 +541,7 @@ module Faqieh
           return json(res, {error: "metered"}, 409)
         end
       end
-      source = @catalog.stream_source(id, version:) || raise(WEBrick::HTTPStatus::NotFound)
+      source = -> { @catalog.stream_source(id, version:) }
       Stream.new(@catalog, server: @server).serve(source, req, res) { @probe_due = true }
     end
 
