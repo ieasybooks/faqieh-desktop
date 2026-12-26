@@ -262,7 +262,13 @@ module Faqieh
     def clean_staging(previous, from, expected)
       return false if File.symlink?(previous) || identity(previous) != expected
       lock = File.join(previous, "library.lock")
-      lease = lock_library(previous) if File.exist?(lock)
+      if File.exist?(lock)
+        lease = lock_library(previous)
+        lock_id = identity(lock)
+        # Windows fstat uses the CRT device number, while stat uses the
+        # drive letter. Compare file IDs on the already verified volume.
+        return false unless lease.stat.ino == lock_id.last
+      end
       # The source may have changed since the interrupted copy. Preserve a
       # different staged catalog under a non-openable name before reclaiming
       # the space occupied by byte-identical media. Never do this to a source.
@@ -273,9 +279,8 @@ module Faqieh
       end
       clear_source(previous, from)
       if lease && lease.size.zero? && Dir.children(previous) == ["library.lock"]
-        held = lease.stat
         lease.close if Gem.win_platform?
-        return false if identity(previous) != expected || File.symlink?(lock) || identity(lock) != [held.dev, held.ino]
+        return false if identity(previous) != expected || File.symlink?(lock) || identity(lock) != lock_id || !File.zero?(lock)
         File.unlink(lock)
       end
       return false unless identity(previous) == expected && Dir.empty?(previous)

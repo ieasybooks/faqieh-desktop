@@ -648,10 +648,34 @@ class StorageTest < DesktopTest
       identity: @storage.send(:identity, staging), staging:))
     @storage.stop
     mount
+    # On Windows the CRT descriptor's device number can differ from the
+    # drive number returned by a stat of the same path.
+    @storage.define_singleton_method(:lock_library) do |path|
+      lease = super(path)
+      if path == staging
+        lease.define_singleton_method(:stat) do
+          result = super()
+          device = result.dev + 1
+          result.define_singleton_method(:dev) { device }
+          result
+        end
+      end
+      lease
+    end
     @storage.move(@dir)
     refute File.exist?(staging)
     assert_nil @profile.get("move_partial")
     assert @storage.library.saved(268454)
+  end
+
+  def test_staging_cleanup_preserves_nonempty_lock_files
+    mount
+    staging = File.join(@dir, "stage")
+    Dir.mkdir(staging)
+    lock = File.join(staging, "library.lock")
+    File.write(lock, "keep")
+    refute @storage.send(:clean_staging, staging, @profile.library_path, @storage.send(:identity, staging))
+    assert_equal "keep", File.read(lock)
   end
 
   def test_restore_before_registration_can_roll_back_an_interrupted_backup
