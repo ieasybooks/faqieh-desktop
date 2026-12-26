@@ -1,4 +1,6 @@
 require "socket"
+require "stringio"
+require "tempfile"
 require "webrick"
 
 module Faqieh
@@ -119,41 +121,62 @@ module Faqieh
 
     # A second request can already be queued when a seek is cancelled.
     # A peek would see only that request, and Ruby cannot push more than
-    # 8 KiB back after WEBrick reads a line. Keep a bounded prefix on the
-    # connection for WEBrick's next header (gets) and body (read) calls.
+    # 8 KiB back after WEBrick reads a line. Replay queued bytes for
+    # WEBrick's next header (gets) and body (read) calls. Large bodies
+    # spill to an anonymous file so the memory limit cannot conceal EOF.
     module PipelinedInput
-      LIMIT = 128 * 1024 # Room for WEBrick's 112 KiB of headers and a small body.
+      MEMORY = 128 * 1024
 
       def client_gone?
-        @pipeline ||= +"".b
-        while @pipeline.bytesize < LIMIT
-          chunk = read_nonblock([8192, LIMIT - @pipeline.bytesize].min, exception: false)
+        # Bound the work per check even if the reader keeps writing.
+        32.times do
+          chunk = read_nonblock(8192, exception: false)
           return true if chunk.nil? || chunk == ""
           return false if chunk == :wait_readable
-          @pipeline << chunk
+          @pipeline ||= StringIO.new(+"".b)
+          if @pipeline.is_a?(StringIO) && @pipeline.size + chunk.bytesize > MEMORY
+            buffer, @pipeline = @pipeline, Tempfile.create(anonymous: true, binmode: true)
+            @pipeline.write(buffer.read)
+            @pipeline.rewind
+          end
+          cursor = @pipeline.pos
+          @pipeline.seek(0, IO::SEEK_END)
+          @pipeline.write(chunk)
+          @pipeline.pos = cursor
         end
-        peek = recv_nonblock(1, Socket::MSG_PEEK, exception: false)
-        peek.nil? || peek == ""
+        false
       end
 
-      def wait_readable(...) = @pipeline.empty? ? super : self
-      def eof? = @pipeline.empty? && super
+      def wait_readable(...) = @pipeline ? self : super
+      def eof? = !@pipeline && super
+
+      def close
+        super
+      ensure
+        clear_pipeline
+      end
 
       def gets(separator, limit)
-        return super if @pipeline.empty?
-        boundary = @pipeline.index(separator)
-        return @pipeline.slice!(0, [boundary + separator.bytesize, limit].min) if boundary
-        return @pipeline.slice!(0, limit) if @pipeline.bytesize >= limit
-
-        prefix = @pipeline.slice!(0, @pipeline.bytesize)
+        return super unless @pipeline
+        prefix = @pipeline.gets(separator, limit)
+        clear_pipeline if @pipeline.eof?
+        return prefix if prefix.bytesize >= limit || prefix.end_with?(separator)
         prefix << super(separator, limit - prefix.bytesize).to_s
       end
 
       def read(size)
-        return super if @pipeline.empty?
-        prefix = @pipeline.slice!(0, size)
+        return super unless @pipeline
+        prefix = @pipeline.read(size)
+        clear_pipeline if @pipeline.eof?
         prefix << super(size - prefix.bytesize).to_s if prefix.bytesize < size
         prefix
+      end
+
+      private
+
+      def clear_pipeline
+        @pipeline&.close
+        @pipeline = nil
       end
     end
 

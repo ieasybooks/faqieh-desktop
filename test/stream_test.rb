@@ -128,7 +128,7 @@ class StreamTest < Minitest::Test
   end
 
   def test_a_disconnect_is_visible_at_and_beyond_the_read_buffer_boundary
-    [8191, 8192, 8193, 16_384, 128 * 1024].each do |size|
+    [8191, 8192, 8193, 16_384, 128 * 1024, 128 * 1024 + 1, 512 * 1024].each do |size|
       server = TCPServer.new("127.0.0.1", 0)
       reader = TCPSocket.new("127.0.0.1", server.local_address.ip_port)
       socket = server.accept
@@ -155,15 +155,23 @@ class StreamTest < Minitest::Test
   def test_a_partly_buffered_next_request_replays_its_headers_and_body
     server = TCPServer.new("127.0.0.1", 0)
     stream = Faqieh::Stream.new(nil)
-    request = "POST /next HTTP/1.1\r\nHost: localhost\r\n" \
-              "#{"X-Padding: #{"a" * 3000}\r\n" * 3}Content-Length: 6\r\n\r\nabcdef"
-    [-11, -3, 0].each do |offset|
+    [6, 150_000].product([-11, -3, 0]).each do |size, offset|
+      body = "abcdef" * (size / 6)
+      request = "POST /next HTTP/1.1\r\nHost: localhost\r\n" \
+                "#{"X-Padding: #{"a" * 3000}\r\n" * 3}Content-Length: #{size}\r\n\r\n#{body}"
       reader = TCPSocket.new("127.0.0.1", server.local_address.ip_port)
       socket = server.accept
       prefix = request.bytesize + offset
-      reader.write(request.byteslice(0, prefix))
+      writer = Thread.new { reader.write(request.byteslice(0, prefix)) }
       assert socket.wait_readable(2)
-      2.times { refute stream.send(:disconnected?, socket) }
+      Timeout.timeout(5) do
+        loop do
+          refute stream.send(:disconnected?, socket)
+          break if socket.instance_variable_get(:@pipeline)&.size == prefix
+          Thread.pass
+        end
+      end
+      writer.value
       reader.write(request.byteslice(prefix..))
       assert socket.to_io.wait_readable(0)
       refute socket.eof?
@@ -171,11 +179,13 @@ class StreamTest < Minitest::Test
       Timeout.timeout(3) do
         parsed.parse(socket)
         assert_equal "/next", parsed.path
-        assert_equal "abcdef", parsed.body
+        assert_equal body, parsed.body
+        assert_nil socket.instance_variable_get(:@pipeline)
       end
     ensure
       socket&.close
       reader&.close
+      writer&.join(1)
     end
   ensure
     server&.close
