@@ -61,6 +61,15 @@ class WindowTest < DesktopTest
     assert_equal "export", JSON.parse(response.body)["error"]
   end
 
+  def test_cold_offline_notes_navigation_shows_local_downloads_without_an_account_check
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    response = Net::HTTP.get_response(URI("#{@origin}/en/notes"), headers)
+    assert_equal "200", response.code
+    assert_includes response.body, 'data-local="downloads"'
+    refute_includes response.body, "data-account-pending"
+    refute_includes response.body, "data-private-page"
+  end
+
   def test_fallback_from_a_live_index_uses_a_local_address_for_saved_searches
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     %w[speakers channels playlists].each do |section|

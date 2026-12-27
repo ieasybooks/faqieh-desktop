@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'u
 const media = 'http://localhost/en/media/1';
 const home = 'http://localhost/en';
 
-function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule, post, update} = {}) {
+function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule, post, update, interrupted} = {}) {
   const window = Object.assign(new EventTarget(), {navigation:new EventTarget()});
   if (key) window.navigation.currentEntry = {key};
   else delete window.navigation;
@@ -36,9 +36,10 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
   location.reload = () => reloads.push(location.href);
   const history = {state:entry, replaceState(value, _title, url) { this.state = value; if (url) location.href = url.href; }};
   const storage = new Map();
+  if (interrupted) storage.set('faqieh-signout', interrupted);
   const noop = () => {};
   runInNewContext(source, {
-    window, document, location, URL, AbortController, AbortSignal, setInterval:noop, requestAnimationFrame:noop,
+    window, document, location, URL, AbortController, setInterval:noop, requestAnimationFrame:noop,
     setTimeout(callback, ms) { timers.set(++next, {callback, ms}); return next; },
     clearTimeout(id) { timers.delete(id); },
     history, crypto:uuid ? crypto : {},
@@ -50,8 +51,8 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
       if (loadModule) return loadModule(path);
       return {install:noop, installAccount:options => { Object.assign(account, options); return noop; }, installPlayback:() => noop, installPrivacy:() => noop};
     },
-    fetch:async (url, {signal, keepalive}) => {
-      requests.push({url, signal, keepalive});
+    fetch:async (url, {signal, keepalive, body}) => {
+      requests.push({url, signal, keepalive, body});
       if (post && url.endsWith('/signout')) return post();
       if (update && url.endsWith('/update')) return update();
       return {ok:!!state || url.endsWith('/signout'), json:async () => state};
@@ -381,6 +382,68 @@ test('a transport failure following pagehide leaves the interrupted action for t
   assert.equal(page.storage.get('faqieh-signout'), '1');
 });
 
+test('a keepalive that ignores abort cannot block a second explicit sign-out', async () => {
+  let posts = 0;
+  const page = start({type:'navigate',
+    post:() => ++posts === 1 ? new Promise(() => {}) : {ok:true, json:async () => ({})}});
+  await new Promise(setImmediate);
+  const first = page.account.signOut('1');
+  assert.equal(page.storage.get('faqieh-signout'), '1');
+  const [timer] = page.timers.values();
+  assert.equal(timer.ms, 4000);
+  timer.callback();
+  await assert.rejects(first, /timed out/);
+  assert.equal(page.requests.at(-1).signal.aborted, true);
+  assert.equal(page.storage.has('faqieh-signout'), false);
+  await page.account.signOut('1');
+  assert.equal(posts, 2);
+  assert.equal(page.timers.size, 0);
+});
+
+test('Turbo replacing a poll during sign-out cannot send another copy of the same request', async () => {
+  const state = {online:true, signedIn:true, accountVersion:1};
+  const reply = Promise.withResolvers();
+  const page = start({type:'navigate', state, interrupted:'1', post:() => reply.promise,
+    loadControls:() => ({appUpdate() {}, navigation() {}})});
+  await new Promise(setImmediate);
+  const posts = () => page.requests.filter(r => r.url.endsWith('/signout')).length;
+  assert.equal(posts(), 1);
+  page.document.dispatchEvent(new Event('turbo:load'));
+  await new Promise(setImmediate);
+  assert.equal(posts(), 1);
+  assert.equal(page.dataset.privacyLock, '');
+  assert.equal(page.storage.get('faqieh-signout'), '1');
+  state.signedIn = false;
+  state.accountVersion = 2;
+  page.document.dispatchEvent(new Event('turbo:load'));
+  await new Promise(setImmediate);
+  assert.equal(page.storage.has('faqieh-signout'), false);
+  reply.reject(new TypeError('lost reply'));
+  await new Promise(setImmediate);
+  assert.equal(posts(), 1);
+  assert.equal(page.timers.size, 0);
+});
+
+test('a stale state read after confirmed recovery polls without repeating sign-out', async () => {
+  const state = {online:true, signedIn:true, accountVersion:1};
+  const draws = [];
+  const page = start({type:'navigate', state, interrupted:'1',
+    loadControls:() => ({appUpdate() {}, navigation() { draws.push('draw'); }})});
+  page.document.closest = () => null;
+  await new Promise(setImmediate);
+  page.document.dispatchEvent(new Event('turbo:frame-load'));
+  await new Promise(setImmediate);
+  assert.equal(page.dataset.privacyLock, '');
+  assert.deepEqual(draws, []);
+  assert.equal(page.storage.has('faqieh-signout'), false);
+  state.signedIn = false;
+  state.accountVersion = 2;
+  page.document.dispatchEvent(new Event('turbo:frame-load'));
+  await new Promise(setImmediate);
+  assert.equal(page.requests.filter(r => r.url.endsWith('/signout')).length, 1);
+  assert.deepEqual(draws, ['draw']);
+});
+
 test('repeated transport failures slow down sign-out without revealing or clearing the wrong account', async () => {
   const state = {online:true, signedIn:true, accountVersion:1};
   const notices = [];
@@ -411,6 +474,48 @@ test('repeated transport failures slow down sign-out without revealing or cleari
   await new Promise(setImmediate);
   assert.equal(posts, 2);
   assert.equal(page.storage.has('faqieh-signout'), false);
+});
+
+test('recovery keeps transfer clicks and queue completion in sync without drawing the account', async () => {
+  const state = {online:true, signedIn:true, accountVersion:1, count:1, pendingText:0, catalogPending:false, accepted:true,
+    cards:{7:{bytes:10,total:100}}};
+  const page = start({type:'navigate', state, interrupted:'1',
+    post:async () => { throw new TypeError('interrupted'); }});
+  page.window.toast = () => {};
+  page.document.closest = () => null;
+  const button = {dataset:{id:'7'}, matches:key => key === '[data-desktop-download=media]',
+    setAttribute(key,value) { this[key] = value; }, toggleAttribute() {}, focus() {},
+    closest:key => key === 'button,a' ? button : null};
+  const label = {}, idle = {}, updates = {}, pending = {querySelector:() => label};
+  page.document.querySelector = key => ({'[data-idle]':idle, '[data-queue-updates]':updates, '[data-queue-text]':pending})[key];
+  page.document.querySelectorAll = key => key === '[data-desktop-download=media]' ? [button] : [];
+  const click = async () => {
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', {value:button});
+    page.document.dispatchEvent(event);
+    await new Promise(setImmediate);
+  };
+  await new Promise(setImmediate);
+  assert.equal(button['aria-label'], 'Cancel download');
+  assert.ok(idle.hidden);
+  await click();
+  assert.deepEqual(JSON.parse(page.requests.find(r => r.url.endsWith('/control')).body), {action:'cancel', id:'7'});
+  state.cards = {7:{saved_at:1}};
+  state.count = 0;
+  state.pendingText = 1;
+  page.document.dispatchEvent(new Event('turbo:frame-load'));
+  await new Promise(setImmediate);
+  assert.equal(label.textContent, '1');
+  assert.equal(pending.hidden, false);
+  assert.equal(button['aria-label'], 'Downloaded');
+  state.pendingText = 0;
+  await click();
+  assert.deepEqual(JSON.parse(page.requests.find(r => r.url.endsWith('/remove')).body), {ids:['7']});
+  assert.ok(!page.requests.some(r => r.url.endsWith('/download')));
+  assert.equal(idle.hidden, false);
+  assert.equal(page.dataset.privacyLock, '');
+  assert.equal(page.storage.get('faqieh-signout'), '1');
+  assert.deepEqual(page.reloads, []);
 });
 
 test('checking on a metered connection explains the download before sending the request', async () => {

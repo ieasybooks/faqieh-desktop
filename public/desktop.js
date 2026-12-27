@@ -193,11 +193,28 @@
     if (version == null) return;
     try { sessionStorage.setItem(signOutKey, version); } catch {}
   }
+  // A keepalive can lose its reply even if a 204 leaves us on this page.
+  // Bound both the first submission and recovery so an explicit retry
+  // and the independent account check can still run.
+  async function postSignOut(accountVersion) {
+    const request = new AbortController();
+    let timer;
+    try {
+      // WebKit can also leave an aborted keepalive promise unsettled.
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Sign-out response timed out'));
+          request.abort();
+        }, 4000);
+      });
+      return await Promise.race([send('signout', {accountVersion}, {}, request.signal), timeout]);
+    } finally { clearTimeout(timer); }
+  }
   async function signOut(accountVersion) {
     if (unloading) delete unloading.retry;
     rememberSignOut(accountVersion);
     try {
-      await send('signout', {accountVersion});
+      await postSignOut(accountVersion);
       forgetSignOut(accountVersion);
     } catch (error) {
       // Back can still be loading when the transport fails. Keep this
@@ -565,22 +582,14 @@
       if (!deferReload()) location.replace(root + 'downloads');
       return;
     }
-    const idle = $('[data-idle]');
-    if (idle) {
-      const pending = $('[data-queue-text]');
-      pending.hidden = !next.pendingText;
-      const label = $('bdi', pending);
-      const count = countLabel(next.pendingText);
-      if (label.textContent !== count) label.textContent = count;
-      $('[data-queue-updates]').hidden = !next.catalogPending;
-      idle.hidden = next.count > 0 || next.pendingText > 0 || next.catalogPending;
-      if (next.count && !$('[data-transfer]') && !deferReload()) location.reload();
-    }
+    if (next.count && $('[data-idle]') && !$('[data-transfer]') && !deferReload()) location.reload();
   }
 
   // Local progress can keep updating while sign-out recovery conceals
   // the outgoing account. Leave navigation and private tools to draw().
+  let transferCards;
   function drawTransfers(next) {
+    transferCards = next.cards;
     const entry = $('a[href="/_desktop/downloads"]');
     if (entry) {
       if (next.count) entry.dataset.count = countLabel(next.count);
@@ -653,6 +662,16 @@
       const coverage = $('[data-coverage]', list);
       if (coverage.textContent !== summary) coverage.textContent = summary;
     }
+    const idle = $('[data-idle]');
+    if (idle) {
+      const pending = $('[data-queue-text]');
+      pending.hidden = !next.pendingText;
+      const label = $('bdi', pending);
+      const count = countLabel(next.pendingText);
+      if (label.textContent !== count) label.textContent = count;
+      $('[data-queue-updates]').hidden = !next.catalogPending;
+      idle.hidden = next.count > 0 || next.pendingText > 0 || next.catalogPending;
+    }
   }
 
   // Navigation can cancel an outstanding poll in WebKit. Keep the last
@@ -672,11 +691,16 @@
     const matches = state => state.signedIn && version === String(state.accountVersion);
     if (matches(next)) {
       document.documentElement.dataset.privacyLock = '';
-      if (Date.now() < attempt.retryAt) return next;
-      // The proxy may have cleared the account even if the web view
-      // never delivers its reply. Keep the state poll independent.
-      try { await send('signout', {accountVersion:version}, {}, AbortSignal.timeout(4000)); }
-      catch (error) {
+      // Turbo can replace the poll while the same keepalive is in flight.
+      if (attempt.sending || attempt.confirmed || Date.now() < attempt.retryAt) return next;
+      attempt.sending = true;
+      try {
+        await postSignOut(version);
+        // The proxy acknowledges only after checking the version and
+        // committing the change. A stale snapshot needs a poll, not a POST.
+        attempt.confirmed = true;
+        forgetSignOut(version);
+      } catch (error) {
         if (error.status) {
           // A refusal is final. Restore controls for an explicit retry.
           forgetSignOut(version);
@@ -692,7 +716,7 @@
           attempt.retryAt = Date.now() + Math.min(30000, 1000 * 2 ** attempt.failures);
           if (attempt.failures === 2) toast(text('جارٍ إعادة محاولة تسجيل الخروج…','Retrying sign out…'));
         }
-      }
+      } finally { attempt.sending = false; }
       if (signal.aborted) return;
       next = await readState(query, signal);
       if (!next || signal.aborted) return;
@@ -894,7 +918,7 @@
       try { await playlist(data.id); } finally { button.disabled = false; button.focus({preventScroll:true}); }
     } else if (button.matches('[data-desktop-download=media]')) {
       event.preventDefault();
-      const id = data.id, card = state?.cards[id];
+      const id = data.id, card = transferCards?.[id];
       button.disabled = true;
       try {
         if (card?.saved_at) {
@@ -950,7 +974,7 @@
         if (section?.[1] === 'shorts') return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
         if (section?.[1] === 'media') {
           const id = section[2];
-          const card = state.cards[id] || (await readState('ids=' + id))?.cards[id];
+          const card = transferCards?.[id] || (await readState('ids=' + id))?.cards[id];
           if (!card?.saved_at) return toast(text('هذه المادة غير منزّلة','This media is not downloaded'));
           if (link.searchParams.has('t') && (!card.audio_version || link.searchParams.get('v') !== card.audio_version)) {
             return toast(text('هذا التوقيت يخصّ تسجيلًا آخر. افتح المادة من التنزيلات.','This timestamp belongs to another recording. Open the saved media from Downloads.'));
