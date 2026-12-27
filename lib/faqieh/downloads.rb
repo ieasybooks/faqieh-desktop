@@ -108,6 +108,13 @@ module Faqieh
     end
 
     def wake = @guard.synchronize { @idle.broadcast }
+    def retry_storage = @guard.synchronize { signal_work }
+
+    private def signal_work
+      @retry_storage = nil
+      @idle.broadcast
+    end
+
     def held? = @space.held?
     def ready? = !@stopping && !held? && !library.read_only? && @active.call && library.mounted?
 
@@ -118,7 +125,7 @@ module Faqieh
         check_space(record.dig("audio", "bytes")) unless library.item(id)
         library.enqueue(record)
         library.reconcile(id)
-        @idle.broadcast
+        signal_work
       end
     end
 
@@ -131,7 +138,7 @@ module Faqieh
         return offer.merge(confirmation: key) unless key == confirmation
         library.store_playlist(record, confirm: true)
         @covers << record.slice("id", "image") if record["image"]
-        @idle.broadcast
+        signal_work
       end
       {accepted: true}
     end
@@ -167,8 +174,7 @@ module Faqieh
         else
           library.change_request(id, action, owner:)
         end
-        @retry_storage = nil
-        @idle.broadcast
+        signal_work
       end
     end
 

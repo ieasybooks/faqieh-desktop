@@ -608,12 +608,12 @@ module Faqieh
       when "/check"
         raise Catalog::Offline unless online?
         downloads.feed.request
-        downloads.wake
+        downloads.retry_storage
       when "/stream"
         @stream_approval = Integer(data.fetch("id"))
       when "/metered"
         @cost.respond(data.fetch("approval"), data["approved"])
-        downloads.wake
+        downloads.retry_storage
       when "/control"
         downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
         @cost.reconcile

@@ -16,6 +16,33 @@ class QueueTest < DesktopTest
     Faqieh::Downloads.new(@library, nil, device:, active: -> { true })
   end
 
+  def test_explicit_work_ends_the_storage_backoff_but_connectivity_checks_do_not
+    batch = downloads
+    list = playlist(10, [2])
+    actions = [
+      -> { batch.add(media(1)) },
+      -> { batch.offer(list, batch.offer(list).fetch(:confirmation)) },
+      -> { batch.control("pause", 1) },
+      -> { batch.retry_storage }
+    ]
+    waiting = Queue.new
+    batch.instance_variable_get(:@idle).define_singleton_method(:wait) do |lock, seconds|
+      waiting << seconds
+      super(lock, seconds)
+    end
+    actions.each do |action|
+      worker = Thread.new { batch.send(:wait_for_storage, 300) }
+      assert_operator waiting.pop(timeout: 3), :>, 290
+      batch.wake
+      assert_operator waiting.pop(timeout: 3), :>, 290
+      action.call
+      assert worker.join(3), "storage delay survived explicit work"
+    ensure
+      batch.retry_storage
+      worker&.join(3)
+    end
+  end
+
   def test_confirmation_deduplicates_and_no_transfer_starts_during_estimate
     (1..12).each { save(media(it)) }
     batch = downloads

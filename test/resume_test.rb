@@ -319,6 +319,23 @@ class ResumeTest < DesktopTest
     @queue.stop
   end
 
+  def test_the_windows_fallback_uses_available_headroom_and_tolerates_an_unknown_quota
+    device = Faqieh::Device
+    original = device.method(:free_bytes)
+    available = Faqieh::DownloadSpace::HEADROOM
+    device.define_singleton_method(:free_bytes) do |_|
+      raise Faqieh::Device::SpaceUnavailable unless available
+      available
+    end
+    refute @library.send(:below_headroom?)
+    available -= 1
+    assert @library.send(:below_headroom?)
+    available = nil
+    refute @library.send(:below_headroom?)
+  ensure
+    device.define_singleton_method(:free_bytes, original)
+  end
+
   def test_a_rollback_can_free_a_page_without_freeing_the_download_reserve
     file = Object.new
     file.define_singleton_method(:binmode) {}
