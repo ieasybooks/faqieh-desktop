@@ -955,7 +955,11 @@ class StorageTest < DesktopTest
     crash_during_archive("aft")
   end
 
-  def crash_during_archive(prefix)
+  def test_a_remount_after_a_crash_preserves_the_partial_archive_without_blocking_retry
+    crash_during_archive("aft", remount: true)
+  end
+
+  def crash_during_archive(prefix, remount: false)
     target = interrupt_verified_move
     from = @profile.library_path
     File.write(File.join(from, "library.id"), "after rename")
@@ -989,12 +993,44 @@ class StorageTest < DesktopTest
     refute File.exist?(final)
     part = Dir[File.join(target, ".faqieh-archive-*.part")].fetch(0)
     assert_equal prefix, File.read(part)
+    if remount
+      File.rename(target, "#{target}.before-remount")
+      FileUtils.cp_r("#{target}.before-remount", target)
+    end
+    mount
+    if remount
+      File.write(part, "keep")
+      assert_equal "move_changed", assert_raises(Faqieh::Storage::Blocked) { @storage.move(@dir) }.message
+      assert_equal "keep", File.read(part)
+      File.write(part, prefix)
+      interrupt_archive_write
+      assert_raises(Errno::ENOSPC) { @storage.move(@dir) }
+    else
+      refute File.exist?(part)
+      assert_nil @profile.get("move_archive")
+    end
+    @storage.move(@dir)
+    assert_nil @profile.get("move_archive")
+    assert_equal prefix, File.read(part) if remount
+    assert_equal target, @profile.library_path
+    assert_equal "after rename", File.read(final)
+  end
+
+  def test_identity_failure_after_exclusive_creation_keeps_the_archive_recoverable
+    mount
+    source = File.join(@dir, "source")
+    File.write(source, "marker")
+    @storage.define_singleton_method(:identity) do |path|
+      raise Errno::EIO if path.end_with?(".part")
+      super(path)
+    end
+    assert_raises(Errno::EIO) { @storage.send(:copy_archive, source, File.join(@dir, "archive")) }
+    part, expected = JSON.parse(@profile.get("move_archive"))
+    assert_equal File.stat(part).ino, expected.last
+    @storage.stop
     mount
     refute File.exist?(part)
     assert_nil @profile.get("move_archive")
-    @storage.move(@dir)
-    assert_equal target, @profile.library_path
-    assert_equal "after rename", File.read(final)
   end
 
   def test_archive_recovery_leaves_unfamiliar_files_and_replacements_alone

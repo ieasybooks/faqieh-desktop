@@ -219,9 +219,11 @@ module Faqieh
     end
 
     def verify_existing(from, target)
-      token = pending_move&.dig("token")
+      pending = pending_move
+      token = pending&.dig("token")
       raise Blocked, "move_changed" if token && !verified_copy?(target, token)
       markers = token ? %w[library.copy library.id].map { File.join(target, it) } : []
+      markers.concat(retained_archives(pending, from, target)) if token
       [[from, target], [target, from]].each do |original, copy|
         # Only managed entries are moved. Extra files on the source (for
         # example .DS_Store) stay there, but check the entire destination.
@@ -838,13 +840,42 @@ module Faqieh
       end
     end
 
+    ARCHIVE_PART = /\A\.faqieh-archive-[a-f0-9]{24}\.part\z/
+
+    # A remount can change both file IDs. Never delete a part we can no
+    # longer identify. Allow exactly the recorded prefix alongside a
+    # verified copy and remember it across another interrupted retry.
+    def retained_archives(pending, from, target)
+      return [] unless pending["from"] == from && pending["target"] == target &&
+        pending["id"] == @profile.get("library_id") && copy_token(target, "library.id") == pending["token"]
+      retained = pending.fetch("retained", {})
+      if (saved = @profile.get("move_archive"))
+        part, expected, source, parent = JSON.parse(saved)
+        if File.dirname(part) == target && File.dirname(source) == from && identity(target) != parent
+          retained[File.basename(part)] = [File.basename(source), !expected]
+        end
+      end
+      return [] if retained.empty?
+      archives = marker_archives(from)
+      parts = retained.filter_map do |name, (original, empty)|
+        file = File.join(target, name)
+        next unless ARCHIVE_PART.match?(name) && archives.include?(original)
+        next unless File.file?(file) && !File.symlink?(file) && (!empty || File.zero?(file))
+        file if archive_prefix?(File.join(from, original), file)
+      end
+      if part && parts.include?(part)
+        @profile.set("move_copy", JSON.generate(pending.merge("retained" => retained)))
+      end
+      parts
+    end
+
     # The drive root may be unwritable even when its library is writable.
     # Stage inside the library and record the exact file before copying.
     # After a crash, never sweep by name or remove unfamiliar bytes.
     def recover_archive
       saved = @profile.get("move_archive") or return
       part, expected, source, parent = JSON.parse(saved)
-      return unless File.basename(part).match?(/\A\.faqieh-archive-[a-f0-9]{24}\.part\z/)
+      return unless ARCHIVE_PART.match?(File.basename(part))
       return unless identity(File.dirname(part)) == parent
       unless staging_absent?(part, parent)
         return unless File.file?(part) && !File.symlink?(part)
@@ -882,11 +913,14 @@ module Faqieh
       @profile.set("move_archive", JSON.generate([part, nil, source, parent]))
       recorded = true
       partial = nil
+      opened = false
       File.open(part, "wbx", 0o600) do |out|
-        created = identity(part)
-        raise Blocked, "move_changed" if File.symlink?(part) || created.last != out.stat.ino
-        partial = created
+        opened = true
+        # Record the open handle before inspecting the path. A replacement
+        # at that path is neither ours to write nor ours to remove.
+        partial = [parent.first, out.stat.ino]
         @profile.set("move_archive", JSON.generate([part, partial, source, parent]))
+        raise Blocked, "move_changed" if File.symlink?(part) || identity(part) != partial
         write_archive(source, out)
       end
       raise Blocked, "move_changed" if File.symlink?(part) || identity(part) != partial || !FileUtils.compare_file(source, part)
@@ -896,7 +930,7 @@ module Faqieh
     ensure
       begin
         File.unlink(part) if partial && !File.symlink?(part) && File.exist?(part) && identity(part) == partial
-        @profile.set("move_archive", nil) if recorded && (!partial || staging_absent?(part, parent))
+        @profile.set("move_archive", nil) if recorded && (!opened || staging_absent?(part, parent))
       rescue SystemCallError, SQLite3::Exception
         # The move may already have consumed the file or the drive left.
       end
