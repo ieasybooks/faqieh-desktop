@@ -394,20 +394,24 @@ module Faqieh
       record = JSON.parse(saved)
       return record.grep(String) if record.is_a?(Array)
       return [saved] unless record.is_a?(Hash) && record["installers"].is_a?(Array)
+      installers = record["installers"].grep(String)
       @staged = record["staged"]
       if record["parts"].is_a?(Hash)
         @parts = record["parts"].slice(*STAGING_NAMES).select { |_, part| part.is_a?(Hash) }
-      elsif (partial = record["partial"]).is_a?(Array) && partial.last.is_a?(Array) && STAGING_NAMES.include?(partial.last.first)
-        @parts[partial.last.first] = {"package" => @staged, "partial" => partial}
       elsif @staged
-        # The original completed-download record did not say which of
-        # the two names it occupied. Both still require full verification.
+        # Legacy profiles named only the active release. The other slot
+        # could hold a different signed installer, even one of equal size.
+        candidates = recorded_installers(installers).map { |entry| entry["name"] }
         STAGING_NAMES.each do |name|
-          @parts[name] = {"package" => @staged} unless staging_absent?(File.join(@dir, name))
+          @parts[name] = {"candidates" => candidates} unless staging_absent?(File.join(@dir, name))
+        end
+        partial = record["partial"]
+        if partial.is_a?(Array) && partial.last.is_a?(Array) && STAGING_NAMES.include?(partial.last.first)
+          @parts[partial.last.first] = {"package" => @staged, "partial" => partial}
         end
       end
       @unreadable = record["unreadable"].slice(*STAGING_NAMES) if record["unreadable"].is_a?(Hash)
-      record["installers"].grep(String)
+      installers
     rescue SQLite3::Exception, JSON::ParserError
       []
     end
@@ -456,12 +460,16 @@ module Faqieh
       end
     end
 
-    def recorded_installers
-      @installers.filter_map do |envelope|
+    def recorded_installers(installers = @installers)
+      installers.filter_map do |envelope|
         Release.read(envelope, @key, @platform)
       rescue Release::Invalid
         nil
       end
+    end
+
+    def staging_candidate?(name)
+      @parts.any? { |_, part| part["package"] == name || Array(part["candidates"]).include?(name) }
     end
 
     # Every retained signed record gets another chance after a lock, even
@@ -493,7 +501,7 @@ module Faqieh
         retry_cleanup = false
         entry = Release.read(envelope, @key, @platform)
         retry_cleanup = cleanup_duplicates(entry)
-        retry_cleanup ||= @parts.any? { |_, part| part["package"] == entry["name"] }
+        retry_cleanup ||= staging_candidate?(entry["name"])
         # A manual Setup can leave only the staged file. The worker may
         # still be verifying it, or a scanner may have blocked the read.
         retry_cleanup ||= @retiring_staging&.include?(entry["name"])
@@ -664,7 +672,7 @@ module Faqieh
         # A locked withdrawn release may be newer than the replacement
         # installed from the other slot. Only the active stage needs it.
         !Release.newer?(entry["version"], @current) ||
-          (entry["name"] != @staged && @parts.any? { |_, part| part["package"] == entry["name"] })
+          (entry["name"] != @staged && staging_candidate?(entry["name"]))
       end
       return if obsolete.empty?
       # One locked file must not keep every old release's receipt. Legacy

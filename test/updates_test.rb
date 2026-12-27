@@ -1421,6 +1421,24 @@ class UpdatesTest < DesktopTest
     refute File.exist?(blocked)
   end
 
+  def test_legacy_staging_with_two_releases_retires_only_the_obsolete_installer
+    older = trial
+    newer = offer(trial, "0.0.3")
+    dir = File.join(@dir, "updates")
+    FileUtils.mkdir_p(dir)
+    first, second = Faqieh::Updates::STAGING_NAMES.map { |name| File.join(dir, name) }
+    File.binwrite(first, older.package)
+    File.binwrite(second, newer.package)
+    @profile.set("update_cleanup", JSON.generate(installers: [older.manifest, newer.manifest], staged: newer.package, partial: nil))
+    app = trial(current: "0.0.2")
+    app.instance_variable_get(:@staging_cleanup)&.join
+    refute File.exist?(first)
+    assert_equal newer.package, File.binread(second)
+    offer(app, "0.0.3").poll.join
+    assert_equal 1, app.requests.length
+    assert_equal :ready, app.state[:status]
+  end
+
   def test_a_legacy_completed_download_survives_a_scanner_lock_and_fallback
     blocked = File.join(@dir, "updates", "installer.part")
     FileUtils.mkdir_p(File.dirname(blocked))
