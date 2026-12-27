@@ -253,6 +253,73 @@ class UpdatesTest < DesktopTest
     assert_equal 2, updates.requests.size
   end
 
+  def test_online_recovery_removes_only_the_previously_verified_installer
+    previous = trial
+    previous.poll.join
+    folder = File.join(@dir, "updates")
+    personal = File.join(folder, "personal.exe")
+    File.write(personal, "keep")
+    locked = Class.new(Trial) do
+      def read_receipt = raise(Errno::EACCES)
+    end
+    updates = locked.new(@profile, online: -> { true }, platform: "windows-x86_64", key: @key)
+    assert_equal :verification_failed, updates.state[:status]
+    files = Faqieh::Release.files("0.0.3")
+    files.each_value { |file| File.binwrite(File.join(@dir, file), file) }
+    updates.manifest = Sign.envelope(@dir, "0.0.3", @key)
+    updates.package = files.fetch("windows-x86_64")
+    updates.requests = []
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
+    refute File.exist?(File.join(folder, previous.package))
+    assert_equal updates.package, File.binread(File.join(folder, updates.package))
+    assert_equal "keep", File.read(personal)
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_nil updates.launched
+  end
+
+  def test_a_cleanup_receipt_cannot_remove_a_replacement_file
+    updates = trial
+    updates.poll.join
+    file = File.join(@dir, "updates", updates.package)
+    File.write(file, "keep")
+    File.unlink(File.join(@dir, "updates", "verified.json"))
+    retrying = trial
+    assert_nil retrying.send(:previous_installer, "new.exe")
+    assert_equal "keep", File.read(file)
+    File.write(file, updates.package)
+    @profile.set("update_cleanup", "{}")
+    assert_nil retrying.send(:previous_installer, "new.exe")
+    assert_equal updates.package, File.read(file)
+  end
+
+  def test_online_retry_stays_checking_while_verifying_the_local_package
+    trial.poll.join
+    locked = Class.new(Trial) do
+      attr_reader :during_check
+      def read_receipt
+        return super if @opened
+        @opened = true
+        raise Errno::EACCES
+      end
+
+      def verify_package(*)
+        @during_check = state[:status]
+        super
+      end
+    end
+    updates = locked.new(@profile, online: -> { true }, platform: "windows-x86_64", key: @key)
+    updates.requests = []
+    files = Faqieh::Release.files("0.0.1")
+    files.each_value { |file| File.binwrite(File.join(@dir, file), file) }
+    updates.manifest = Sign.envelope(@dir, "0.0.1", @key)
+    updates.poll(manual: true).join
+    assert_equal :checking, updates.during_check
+    assert_equal :ready, updates.state[:status]
+    assert_equal "0.0.2", updates.state[:available]
+    assert_equal 1, updates.requests.size
+  end
+
   def test_missing_receipt_discards_only_the_installer_named_by_the_verified_manifest
     updates = trial
     updates.poll.join

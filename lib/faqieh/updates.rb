@@ -221,7 +221,11 @@ module Faqieh
         @status = :current
       end
     rescue Errno::ENOENT
-      discard_pending(package) if package || @status == :verification_failed
+      if package || @status == :verification_failed
+        discard_pending(package)
+      elsif @status == :checking
+        @status = :current
+      end
     rescue Release::Invalid
       discard_pending(package)
     rescue SystemCallError, IOError
@@ -230,6 +234,7 @@ module Faqieh
 
     def clear_receipt(package)
       @profile.set("install_target", nil)
+      @profile.set("update_cleanup", nil)
       # Only a verified manifest can supply a package name for cleanup.
       FileUtils.rm_f([receipt, package].compact)
     end
@@ -247,9 +252,10 @@ module Faqieh
         entry = Release.read(envelope, @key, @platform)
         if Release.newer?(entry["version"], @pending&.fetch("version") || @current)
           download(envelope, entry)
+        elsif retry_verification
+          load_pending
         else
           @status = @pending ? pending_status : :current
-          load_pending if retry_verification
         end
       end
       @profile.set("updates_at", Time.now.to_i)
@@ -262,6 +268,24 @@ module Faqieh
       @retry_at = Time.now.to_i + 3600
     end
 
+    # An unreadable receipt must not strand an older installer when a
+    # manual check downloads a newer version. This copy is for cleanup
+    # only. Only the receipt on disk can authorize installation.
+    def previous_installer(replacement)
+      entry = @pending
+      unless entry
+        saved = @profile.get("update_cleanup") or return
+        entry = Release.read(saved, @key, @platform)
+      end
+      return if entry["name"] == replacement
+      file = File.join(@dir, entry.fetch("name"))
+      return unless File.file?(file) && !File.symlink?(file)
+      verify_package(file, entry)
+      entry.fetch("name")
+    rescue Release::Invalid, SystemCallError, IOError
+      nil
+    end
+
     def download(envelope, entry)
       FileUtils.mkdir_p(@dir, mode: 0o700)
       package = File.join(@dir, entry["name"])
@@ -270,10 +294,12 @@ module Faqieh
         fetch(uri, entry["bytes"]) { |chunk| output.write(chunk) }
       end
       Release.verify!(package + ".part", entry, @key)
+      previous = previous_installer(entry["name"])
       File.rename(package + ".part", package)
       File.binwrite(receipt + ".part", envelope)
       File.rename(receipt + ".part", receipt)
-      FileUtils.rm_f(File.join(@dir, @pending["name"])) if @pending
+      @profile.set("update_cleanup", envelope)
+      FileUtils.rm_f(File.join(@dir, previous)) if previous
       @pending = entry
       @status = pending_status
     ensure
