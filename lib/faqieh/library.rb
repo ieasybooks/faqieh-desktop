@@ -55,32 +55,29 @@ module Faqieh
       false
     end
 
-    # SQLite can report a filesystem quota as a generic I/O error, and
-    # free volume space does not reflect a user's quota. Confirm the
-    # cause with one page on the same drive before pausing the queue.
+    # SQLite can report a quota as a generic I/O error even on a drive
+    # with free space. Rollback may already have freed several journal
+    # pages. Probe the same reserve the worker needs before it can resume.
     def full_after_io_error?
       return false unless mounted? && !read_only?
-      probe_write
+      probe_write { |file| DownloadSpace.write_reserve(file) }
       false
     rescue *DownloadSpace::FULL
       true
     rescue SystemCallError, IOError
       # Windows can map a quota failure to a generic write error.
       # GetDiskFreeSpaceEx reports bytes available to this user.
-      Gem.win_platform? && less_than_one_page?
+      Gem.win_platform? && below_reserve?
     end
 
-    private def less_than_one_page?
-      Device.free_bytes(directory) < 4096
+    private def below_reserve?
+      Device.free_bytes(directory) < DownloadSpace::RESERVE
     rescue Device::SpaceUnavailable, SystemCallError
       false
     end
 
-    private def probe_write
-      Tempfile.create("faqieh-space", @directory, anonymous: true) do |file|
-        file.write("\0" * 4096)
-        file.fsync
-      end
+    private def probe_write(&block)
+      Tempfile.create("faqieh-space", @directory, anonymous: true, &block)
     end
 
     def self.media_path(id)

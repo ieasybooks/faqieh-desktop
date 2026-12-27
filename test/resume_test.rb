@@ -319,6 +319,15 @@ class ResumeTest < DesktopTest
     @queue.stop
   end
 
+  def test_a_rollback_can_free_a_page_without_freeing_the_download_reserve
+    file = Object.new
+    file.define_singleton_method(:binmode) {}
+    file.define_singleton_method(:write) { |bytes| raise Errno::ENOSPC if bytes.bytesize > 64 * 1024 }
+    file.define_singleton_method(:fsync) {}
+    @library.define_singleton_method(:probe_write) { |&probe| probe.call(file) }
+    assert @library.full_after_io_error?
+  end
+
   def test_no_automatic_restart_when_sqlite_could_not_record_the_space_pause
     interrupted_pause(SQLite3::FullException)
   end
