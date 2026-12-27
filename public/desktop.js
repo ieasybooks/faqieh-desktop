@@ -3,8 +3,20 @@
   // Back can move to another entry before this deferred script or Turbo
   // starts, including a second Back during a full history traversal.
   const navigation = performance.getEntriesByType('navigation')[0];
+  // Leave room for the proxy's connection and response timeouts. Some
+  // web views never report cancellation after an empty response.
+  const navigationTimeout = 30000;
   let restoring, checking;
   let controls = new AbortController();
+  // Consume the marker on every arrival. A second traversal before this
+  // script runs can already have selected a different entry.
+  const storageKey = 'faqieh-startup-reload';
+  const entryKey = () => window.navigation?.currentEntry?.key || history.state?.turbo?.restorationIdentifier;
+  let retried;
+  try {
+    retried = sessionStorage.getItem(storageKey);
+    sessionStorage.removeItem(storageKey);
+  } catch {}
   if (navigation?.type === 'reload' || navigation?.type === 'back_forward') {
     const address = href => {
       const url = new URL(href);
@@ -13,7 +25,9 @@
     };
     const loaded = address(navigation.name);
     const suspended = [];
+    let recoveryTimer;
     const resumeFrames = () => {
+      clearTimeout(recoveryTimer);
       restoring = null;
       for (const frame of suspended.splice(0)) frame.removeAttribute('disabled');
       delete document.documentElement.dataset.desktopReloading;
@@ -24,8 +38,9 @@
       // Forward can overtake a corrective Back reload. Even a return to the
       // original player needs to supersede that request with a fresh page.
       event?.stopImmediatePropagation();
-      if (restoring === selected) return;
-      restoring = selected;
+      // A same-path traversal (even just another passage) can also cancel
+      // the pending request. Reload the newly selected entry in that case.
+      restoring = true;
       cancelPoll();
       controls.abort();
       document.documentElement.dataset.desktopReloading = '';
@@ -34,61 +49,60 @@
         suspended.push(frame);
         frame.setAttribute('disabled', '');
       }
+      clearTimeout(recoveryTimer);
+      recoveryTimer = setTimeout(resumeFrames, navigationTimeout);
       location.reload();
     };
-    // A persistent timing mismatch must not cause a reload loop. Consume
-    // the flag on arrival, without storing an address or changing Turbo IDs.
-    const storageKey = 'faqieh-startup-reload';
-    let retried = false;
-    try {
-      retried = navigation.type === 'reload' && !!sessionStorage.getItem(storageKey);
-      sessionStorage.removeItem(storageKey);
-    } catch {}
     window.addEventListener('popstate', restore);
     window.addEventListener('pagehide', () => {
-      if (restoring) {
-        try { sessionStorage.setItem(storageKey, '1'); } catch {}
+      clearTimeout(recoveryTimer);
+      if (restoring && entryKey()) {
+        try { sessionStorage.setItem(storageKey, entryKey()); } catch {}
       }
     });
     window.addEventListener('pageshow', event => {
       if (event.persisted && restoring) resumeFrames();
     });
-    window.navigation?.addEventListener('navigateerror', event => {
+    window.navigation?.addEventListener('navigateerror', () => {
       // A newer history traversal first aborts the previous reload, then
-      // delivers popstate. Keep tracking the entry across that abort.
-      if (restoring && event.error?.name !== 'AbortError') resumeFrames();
+      // delivers popstate. Let that traversal replace the recovery timer.
+      if (!restoring) return;
+      clearTimeout(recoveryTimer);
+      recoveryTimer = setTimeout(resumeFrames, 500);
     });
     document.addEventListener('turbo:load', () => {
       if (!restoring) window.removeEventListener('popstate', restore);
     }, {once:true});
-    if (!retried) restore();
+    if (navigation.type !== 'reload' || !retried || retried !== entryKey()) restore();
   }
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let state, monitorPlayer, account, privacy, switching = false, revision = 0;
   let changingLibrary = false, replacingPage = false;
-  const chrome = import('/_desktop/chrome.js');
-  const showDialog = async options => (await chrome).showDialog(options);
+  const chrome = () => import('/_desktop/chrome.js');
+  const showDialog = async options => (await chrome()).showDialog(options);
   const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
   // A state change can reload Settings or Downloads. Let an in-flight
   // document navigation finish first, including a slow redirect to Home.
-  let departing = false;
+  let departing = false, departureTimer;
   function depart() {
-    if (!local()) return;
     departing = true;
     cancelPoll();
+    clearTimeout(departureTimer);
+    departureTimer = setTimeout(resumePolling, navigationTimeout);
   }
   function resumePolling() {
     if (!departing) return;
     departing = false;
+    clearTimeout(departureTimer);
     refresh();
   }
-  window.addEventListener('beforeunload', depart);
+  // A sign-out also pauses live searches pinned to Downloads. Ordinary
+  // live form submissions can return 204 and must keep polling.
+  window.addEventListener('beforeunload', () => { if (local()) depart(); });
   window.navigation?.addEventListener('navigateerror', resumePolling);
-  // Older web views don't signal a canceled navigation.
-  for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, resumePolling, true);
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
 
@@ -320,11 +334,12 @@
     if (local()) $('[data-source-tab=video]')?.setAttribute('aria-disabled', String(!next.online));
     if (controls.signal.aborted) controls = new AbortController();
     const {signal} = controls;
-    chrome.then(ui => {
-      if (!signal.aborted) return ui.navigation(next, signal);
+    chrome().then(ui => {
+      if (signal.aborted) return;
+      const update = next.restart ? {...next.update, status:'restart', available:next.update.version} : next.update;
+      ui.appUpdate(update, next.connected, {text, toast});
+      return ui.navigation(next, signal);
     }).catch(error => { if (!signal.aborted) warn(error); });
-    const update = next.restart ? {...next.update, status:'restart', available:next.update.version} : next.update;
-    chrome.then(ui => ui.appUpdate(update, next.connected, {text, toast})).catch(warn);
     document.documentElement.toggleAttribute('data-disconnected', next.online === false);
     all('[data-manual]').forEach(el => el.checked = next.manual);
     all('[data-retry]').forEach(el => el.disabled = next.manual);
@@ -542,7 +557,7 @@
       try {
         const install = button.hasAttribute('data-install-update');
         const update = await send('update', {install, show:button.hasAttribute('data-show-installer')});
-        (await chrome).appUpdate(update, state.connected, {text, toast, retry:install});
+        (await chrome()).appUpdate(update, state.connected, {text, toast, retry:install});
       } finally { button.disabled = false; }
       return;
     }
@@ -559,6 +574,10 @@
         button.closest('[data-controller=language-selector]')?.querySelector('button').click();
       }
     } else if (button.matches('[data-retry]')) {
+      // A web view without navigateerror can recover on explicit Retry.
+      // Focus and pointer changes alone can occur during a pending visit.
+      clearTimeout(departureTimer);
+      departing = false;
       await send('retry');
       await refresh();
     } else if (button.matches('[data-existing],[data-move],[data-restore],[data-create-library]')) {
@@ -921,6 +940,7 @@
   }
   window.addEventListener('pagehide', () => {
     leave();
+    clearTimeout(departureTimer);
     cancelPoll();
     controls.abort();
     // Back/Forward can reactivate an older JavaScript heap. Carry the
@@ -934,10 +954,10 @@
   });
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
-    departing = false;
     replacingPage = false;
     if (!restoring) delete document.documentElement.dataset.desktopReloading;
     if (event.persisted) {
+      departing = false;
       // If storage is unavailable the proxy will reject the old document
       // and the versioned reload fallback still protects this recording.
       try {

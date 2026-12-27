@@ -63,20 +63,21 @@ if ARGV.first == "--inside"
   end
   requests = []
   submissions = 0
-  polls = 0
+  empty_responses = {1 => 204, 2 => 205}
+  polls = {204 => 0, 205 => 0}
   server = Faqieh::LoopbackServer.new(BindAddress: "127.0.0.1", Port: 0, AccessLog: [],
     RequestCallback: ->(req, res) {
       request = "#{req.request_method} #{req.path}"
       requests << request unless requests.include?(request)
-      if submissions == 1 && request == "GET /_desktop/state"
+      if request == "GET /_desktop/state" && (code = empty_responses[submissions])
         # Only requests carrying the POST response's cookie can prove
         # recovery. Leave the app's authorization and state handler intact.
-        received = req.cookies.any? { |c| c.name == "window_no_content" && c.value == "1" }
+        received = req.cookies.any? { |c| c.name == "window_no_content" && c.value == code.to_s }
         if received
-          res["X-Window-After-204"] = "1"
-          polls += 1
+          res["X-Window-After-Empty"] = code.to_s
+          polls[code] += 1
         end
-        warn "State request #{polls} after sign-in, receipt=#{received} at #{Time.now.utc}" if polls <= 3
+        warn "State request #{polls[code]} after #{code}, receipt=#{received} at #{Time.now.utc}" if polls[code] <= 3
       end
     },
     MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge("woff2" => "font/woff2", "js" => "text/javascript"))
@@ -113,17 +114,19 @@ if ARGV.first == "--inside"
         res["Cache-Control"] = "no-store"
         if req.request_method == "POST"
           raise "Missing form input" unless req.query["email"] == "reader@example.test"
+          if (previous = empty_responses[submissions])
+            raise "Premature sign-in retry" unless status.last == "account-polling-#{previous}"
+          end
           submissions += 1
           case submissions
-          when 1
-            res["Set-Cookie"] = "window_no_content=1; HttpOnly; SameSite=Strict; Path=/"
-            res.status = 204
-            warn "Sign-in form returned 204 at #{Time.now.utc}"
+          when 1, 2
+            res.status = empty_responses.fetch(submissions)
+            res["Set-Cookie"] = "window_no_content=#{res.status}; HttpOnly; SameSite=Strict; Path=/"
+            warn "Sign-in form returned #{res.status} at #{Time.now.utc}"
             next
-          when 2
-            raise "Premature sign-in retry" unless status.last == "account-polling"
-            res.status = 422
           when 3
+            res.status = 422
+          when 4
             res.status = 303
             res["Location"] = "/window-signed-in"
             next
@@ -135,20 +138,25 @@ if ARGV.first == "--inside"
         res["Content-Type"] = "text/html; charset=utf-8"
         res.body = <<~HTML
           <!doctype html><html lang="en"><head><title>Sign in</title><script defer src="/_desktop/desktop.js"></script></head>
-          <body><form method="post" action="/en/users/sign_in" #{"data-retry" if res.status == 422}>
+          <body><nav data-desktop-navigation></nav>
+          <form method="post" action="/en/users/sign_in" #{"data-retry" if res.status == 422}>
             <input name="email" type="email" required value="#{"reader@example.test" if res.status == 422}"><button>Sign in</button>
           </form></body></html>
         HTML
       end
       server.mount_proc("/window-signed-in") do |req, res|
-        raise "Expected a redirected GET" unless req.request_method == "GET" && submissions == 3
+        raise "Expected a redirected GET" unless req.request_method == "GET" && submissions == 4
         res["Content-Type"] = "text/html; charset=utf-8"
         res.body = '<!doctype html><title>Signed in</title><script>fetch("/window-test?step=sign-in-retry")</script>'
       end
       server.mount_proc("/window-test") do |req, res|
-        if req.query["step"] == "account-polling"
-          raise "Missing sign-in receipt" unless req.cookies.any? { |c| c.name == "window_no_content" && c.value == "1" }
-          warn "Sign-in recovery: visibility=#{req.query["visibility"]}, frame suspended=#{req.query["suspended"]}"
+        if req.query["step"].start_with?("account-polling-")
+          code = empty_responses.fetch(submissions)
+          raise "Missing sign-in receipt" unless req.cookies.any? { |c| c.name == "window_no_content" && c.value == code.to_s }
+          warn "Sign-in recovery after #{code}: visibility=#{req.query["visibility"]}, frame suspended=#{req.query["suspended"]}"
+          if req.query["visibility"] == "visible" && req.query["suspended"] != "true"
+            raise "Missing suspended-frame poll after #{code}"
+          end
         end
         status << req.query.fetch("step")
         warn "Native window reached #{status.last} at #{Time.now.utc}"
@@ -164,7 +172,7 @@ if ARGV.first == "--inside"
       # colon is illegal in the WebView2 data folder, which uses the title.
       root = File.expand_path("..")
       # Linux also runs all stream interruptions before the 35-second
-      # playback check. Leave the final sign-in form time for two polls.
+      # playback check. Leave time for two polls after each empty response.
       seconds = stream ? 150 : 110
       env = {"FAQIEH_DATA"=>profile.directory, "WERB_QUIT_AFTER"=>input_port ? "45" : seconds.to_s, "WERB_DEBUG"=>"1",
              "WERB_CONFIG"=>File.join(root, "desktop.conf")}
@@ -176,10 +184,10 @@ if ARGV.first == "--inside"
       end
       system(env, shell, "http://127.0.0.1:#{port}/", chdir: root, exception: true)
       clicked = !input_port || (driver && Process.wait2(driver).last.success?)
-      expected = %w[downloads fonts search wav webm-ar webm-en account-polling sign-in-retry]
+      expected = %w[downloads fonts search wav webm-ar webm-en account-polling-204 account-polling-205 sign-in-retry]
       expected.insert(1, "sign-in") if input_port
       expected.insert(1, "stream") if stream
-      unless clicked && submissions == 3 && polls >= 2 && status == expected
+      unless clicked && submissions == 4 && polls.values.all? { it >= 2 } && status == expected
         raise "Offline window failed: #{status.inspect}, polls after sign-in: #{polls}, requests: #{requests.inspect}"
       end
       puts "Native window on #{RUBY_PLATFORM}: #{status.join(", ")}"

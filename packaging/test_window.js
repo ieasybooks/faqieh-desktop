@@ -101,13 +101,12 @@ async function testWindow(nativeClicks, stream) {
 }
 
 // A superseded navigation leaves the original form on screen. Its navigation
-// signal can stay active even though the server already returned 204.
+// signal can stay active even though the server already returned 204 or 205.
 async function testAccountPolling() {
   const original = window.fetch;
   const frame = window.requestAnimationFrame;
-  let ready, resumed, polls = 0, timer, suspended = false;
+  let ready, resumed, expected, polls, timer, suspended;
   const first = new Promise(resolve => { ready = resolve; });
-  const recovery = new Promise(resolve => { resumed = resolve; });
   function deadline(promise, message) {
     return Promise.race([promise, new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error(message() + ', visibility=' + document.visibilityState)), 10000);
@@ -125,8 +124,8 @@ async function testAccountPolling() {
       if (String(url).startsWith('/_desktop/state?') && response.ok) {
         await response.clone().json();
         ready();
-        // The server only marks requests carrying the 204's receipt.
-        if (response.headers.has('X-Window-After-204')) {
+        // Ignore polls that began before the current response set its cookie.
+        if (response.headers.get('X-Window-After-Empty') === expected) {
           // Check ordinary recovery first, then suspend painting for one poll.
           if (++polls === 1) window.requestAnimationFrame = () => { suspended = true; return 0; };
           else resumed();
@@ -136,17 +135,40 @@ async function testAccountPolling() {
     };
     // Finish loading the form and prove polling works before submitting it.
     await deadline(first, () => 'No state poll on the sign-in form before submission');
+    const controls = new Promise(resolve => {
+      const observer = new MutationObserver(check);
+      observer.observe(document.querySelector('[data-desktop-navigation]'), {childList:true});
+      function check() {
+        const menu = document.querySelector('#connection');
+        if (!menu) return;
+        observer.disconnect();
+        resolve(menu);
+      }
+      check();
+    });
+    const menu = await deadline(controls, () => 'Desktop controls did not load on the sign-in form');
     email.value = 'reader@example.test';
-    form.requestSubmit();
-    await deadline(recovery, () => 'Expected two state polls after sign-in 204, got ' + polls);
-    if (!form.isConnected || form.elements.email !== email || email.value !== 'reader@example.test') {
-      throw Error('Sign-in 204 replaced the original form or its input');
+    for (const code of ['204', '205']) {
+      polls = 0;
+      suspended = false;
+      expected = code;
+      const recovery = new Promise(resolve => { resumed = resolve; });
+      form.requestSubmit();
+      await deadline(recovery, () => 'Expected two state polls after sign-in ' + code + ', got ' + polls);
+      window.requestAnimationFrame = frame;
+      if (!form.isConnected || form.elements.email !== email || email.value !== 'reader@example.test') {
+        throw Error('Sign-in ' + code + ' replaced the original form or its input');
+      }
+      menu.querySelector('summary').click();
+      if (!menu.isConnected || !menu.open || !menu.querySelector('[data-manual]').checked) {
+        throw Error('Desktop controls unavailable after ' + code);
+      }
+      menu.querySelector('summary').click();
+      // A keepalive-only connection would leave ordinary controls unusable.
+      const query = new URLSearchParams({step:'account-polling-' + code, visibility:document.visibilityState, suspended});
+      const response = await deadline(original('/window-test?' + query), () => 'Ordinary request stalled after ' + code);
+      if (!response.ok || await response.text() !== 'ok') throw Error('Ordinary request failed after ' + code);
     }
-    // The other account controls use ordinary requests. A keepalive-only
-    // connection after 204 would leave those controls unusable.
-    const query = new URLSearchParams({step:'account-polling', visibility:document.visibilityState, suspended});
-    const response = await deadline(original('/window-test?' + query), () => 'Ordinary request stalled after 204');
-    if (!response.ok || await response.text() !== 'ok') throw Error('Ordinary request failed after 204');
     form.requestSubmit();
   } catch (error) {
     await original('/window-test?' + new URLSearchParams({step:String(error)}), {keepalive:true});
