@@ -105,8 +105,7 @@ async function testWindow(nativeClicks, stream) {
 async function testAccountPolling() {
   const original = window.fetch;
   const frame = window.requestAnimationFrame;
-  const report = step => original('/window-test?' + new URLSearchParams({step}), {keepalive:true});
-  let ready, resumed, polls = 0, timer;
+  let ready, resumed, polls = 0, timer, suspended = false;
   const first = new Promise(resolve => { ready = resolve; });
   const recovery = new Promise(resolve => { resumed = resolve; });
   function deadline(promise, message) {
@@ -116,6 +115,11 @@ async function testAccountPolling() {
   }
   try {
     const form = document.forms[0], email = form.elements.email;
+    if (form.hasAttribute('data-retry')) {
+      // The validation page must be displayable and able to navigate again.
+      form.requestSubmit();
+      return;
+    }
     window.fetch = async (url, options) => {
       const response = await original(url, options);
       if (String(url).startsWith('/_desktop/state?') && response.ok) {
@@ -124,7 +128,7 @@ async function testAccountPolling() {
         // The server only marks requests carrying the 204's receipt.
         if (response.headers.has('X-Window-After-204')) {
           // Check ordinary recovery first, then suspend painting for one poll.
-          if (++polls === 1) window.requestAnimationFrame = () => 0;
+          if (++polls === 1) window.requestAnimationFrame = () => { suspended = true; return 0; };
           else resumed();
         }
       }
@@ -138,9 +142,14 @@ async function testAccountPolling() {
     if (!form.isConnected || form.elements.email !== email || email.value !== 'reader@example.test') {
       throw Error('Sign-in 204 replaced the original form or its input');
     }
-    await report('account-polling');
+    // The other account controls use ordinary requests. A keepalive-only
+    // connection after 204 would leave those controls unusable.
+    const query = new URLSearchParams({step:'account-polling', visibility:document.visibilityState, suspended});
+    const response = await deadline(original('/window-test?' + query), () => 'Ordinary request stalled after 204');
+    if (!response.ok || await response.text() !== 'ok') throw Error('Ordinary request failed after 204');
+    form.requestSubmit();
   } catch (error) {
-    await report(String(error));
+    await original('/window-test?' + new URLSearchParams({step:String(error)}), {keepalive:true});
   } finally {
     window.fetch = original;
     window.requestAnimationFrame = frame;

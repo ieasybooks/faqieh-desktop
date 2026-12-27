@@ -307,6 +307,7 @@ module Shell
     elsif platform.start_with?("macos")
       file = File.join(source, "desktop_macos.rb")
       code = File.read(file)
+      raise "Werb now sets a navigation response policy" if code.include?("decidePolicyForNavigationResponse")
       delegate = '    shell_class = ObjC.objc_allocateClassPair(objc_class("NSObject"), "RubyShell", 0)'
       raise "Check the Werb Mac navigation delegate" unless code.sub!(delegate, <<~'SPINEL'.rstrip)
         base = objc_class("FaqiehNavigationDelegate")
@@ -351,11 +352,11 @@ module Shell
     link = []
     if platform.start_with?("macos")
       navigation = File.join(source, "macos-navigation.o")
-      system("xcrun", "clang", "-fobjc-arc", "-fmodules", "-fblocks", "-Os", "-c", "packaging/macos-navigation.m",
+      system("xcrun", "clang", "-fobjc-arc", "-fmodules", "-fblocks", "-Os", "-c", File.join(__dir__, "macos-navigation.m"),
              "-o", navigation, exception: true)
       link = ["--link", navigation]
       FileUtils.mkdir_p("runtime")
-      system("xcrun", "clang", "-Os", "-fblocks", "-framework", "Network", "packaging/macos-network.c",
+      system("xcrun", "clang", "-Os", "-fblocks", "-framework", "Network", File.join(__dir__, "macos-network.c"),
              "-o", "runtime/FaqiehNetwork", exception: true)
     end
     desktop = File.join(source, "desktop_core.rb")

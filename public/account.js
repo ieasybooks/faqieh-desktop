@@ -1,4 +1,4 @@
-export function installAccount({send, text, toast, warn, showDialog}) {
+export function installAccount({send, text, toast, warn, showDialog, depart, resumePolling}) {
   const signout = /\/users\/sign_out$/;
   const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
 
@@ -71,9 +71,15 @@ export function installAccount({send, text, toast, warn, showDialog}) {
     const detail = {};
     document.dispatchEvent(new CustomEvent('faqieh:before-signout', {detail}));
     await detail.pending?.catch(() => {});
-    await send('signout');
-    window.Turbo?.cache.clear();
-    location.replace('/_desktop/home');
+    depart?.();
+    try {
+      await send('signout');
+      window.Turbo?.cache.clear();
+      location.replace('/_desktop/home');
+    } catch (error) {
+      resumePolling?.();
+      throw error;
+    }
   }
 
   function follow(event) {

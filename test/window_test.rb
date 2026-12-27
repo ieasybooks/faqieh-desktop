@@ -185,7 +185,10 @@ class WindowTest < DesktopTest
       @profile.set("offline", "0")
       @app.instance_variable_set(:@home, :ready)
       @app.instance_variable_set(:@online, true)
-      @catalog.define_singleton_method(:request) { |*| raise "Private query left the app" }
+      @catalog.define_singleton_method(:request) do |uri, *|
+        raise "Private query left the app" if uri.path.end_with?("/transcript_segments")
+        raise Faqieh::Catalog::Offline
+      end
       frame = Net::HTTP.get_response(URI(@origin + path), headers)
       assert_includes frame.body, "<mark>Saved</mark>"
       assert_includes frame.body, "data-saved-transcript"
@@ -252,18 +255,42 @@ class WindowTest < DesktopTest
       assert_equal "422", failure.code
       current = document.call(failure)
       assert_operator current, :>, previous
+      # WebKitGTK can omit Fetch Metadata on both a form and a background save.
+      previous_form = current
+      current = document.call(Net::HTTP.post(form, "", headers))
+      assert_operator current, :>, previous_form
+      save = Net::HTTP::Patch.new(form, headers.merge("X-Requested-With" => "XMLHttpRequest"))
+      assert_equal page.body, Net::HTTP.start(form.host, form.port, nil) { it.request(save, "") }.body
       assert_equal page.body, Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "empty")).body
       assert_equal page.body, Net::HTTP.post(form, "", headers.merge("X-Faqieh-Turbo-Visit" => "true")).body
+      assert_equal "403", Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "iframe")).code
+      error = Net::HTTP.get_response(form, headers)
+      assert_equal "422", error.code
+      assert_operator document.call(error), :>, current
+      current = document.call(error)
+      page = Net::HTTPFound.new("1.1", "302", "Found")
+      page["Content-Type"] = "text/html"
+      page["Location"] = "/en"
+      def page.body = "<html>Redirecting</html>"
+      assert_equal page.body, Net::HTTP.get_response(form, headers).body
+      page["Location"] = "https://other.test/page"
+      page["Content-Disposition"] = "attachment"
+      fallback = Net::HTTP.get_response(URI("#{@origin}/en/media/268454"), headers)
+      assert_equal "200", fallback.code
+      assert_nil fallback["Content-Disposition"]
+      assert_operator document.call(fallback), :>, current
+      current = document.call(fallback)
       page = Net::HTTPOK.new("1.1", "200", "OK")
       page["X-Faqieh-Desktop"] = "1"
       page["Content-Type"] = "text/plain"
       def page.body = "<html>Example</html>"
       assert_equal page.body, Net::HTTP.get_response(form, headers).body
       page["Content-Type"] = "text/html"
+      Net::HTTP.start(form.host, form.port, nil) { it.head(form.path, headers) }
       page["Content-Disposition"] = "attachment"
       assert_equal page.body, Net::HTTP.get_response(form, headers).body
       report = URI("#{@origin}/_desktop/displayed")
-      [previous, current].each do |number|
+      [previous, previous_form, current].each do |number|
         data = JSON.generate(id: "268454", version: "none", document: number, sequence: 1)
         assert_equal number == current, JSON.parse(Net::HTTP.post(report, data, headers).body).fetch("accepted")
       end

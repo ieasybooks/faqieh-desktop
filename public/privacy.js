@@ -125,7 +125,7 @@ export function installPrivacy({text, toast, refresh}) {
   }
 
   function wrongRecording() {
-    toast(text('يخصّ هذا التوقيت تسجيلاً آخر. افتح المادة عبر الإنترنت.','This timestamp belongs to another recording. Open the media online.'));
+    toast(text('يخصّ هذا التوقيت تسجيلًا آخر. افتح المادة عبر الإنترنت.','This timestamp belongs to another recording. Open the media online.'));
   }
 
   // The player can outlive a lazy bookmark or note list across reconnects.

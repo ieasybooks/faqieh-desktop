@@ -17,11 +17,11 @@ test('hovering an account form does not prefetch it during a submission', t => {
   }
 });
 
-test('saved media sign-in keeps the public passage and strips the pending recording', t => {
-  const location = new URL('http://localhost/en/media/3?panel=transcript&desktop_recording=B&language=ar&t=32&v=A#segment-17');
+function navbarReturn(t, path, local) {
+  const location = new URL(path, 'http://localhost');
   const link = {hasAttribute: key => key === 'data-signin', removeAttribute() {}};
   const document = Object.assign(new EventTarget(), {
-    body:{hasAttribute: () => true},
+    body:{hasAttribute: () => local},
     querySelector: () => null,
     querySelectorAll: selector => selector === '[data-signin]' ? [link] : []
   });
@@ -31,12 +31,17 @@ test('saved media sign-in keeps the public passage and strips the pending record
   });
   const update = installAccount({});
   update({online:true, signedIn:false, lang:'en'});
-  assert.equal(new URL(link.href, location).searchParams.get('return_to'),
+  return new URL(link.href, location).searchParams.get('return_to');
+}
+
+test('saved media sign-in keeps the public passage and strips the pending recording', t => {
+  assert.equal(navbarReturn(t, '/en/media/3?panel=transcript&desktop_recording=B&language=ar&t=32&v=A#segment-17', true),
     '/en/media/3?panel=transcript&language=ar&t=32&v=A#segment-17');
   assert.equal(location.searchParams.get('desktop_recording'), 'B');
-  location.href = 'http://localhost/en/help#downloads';
-  update({online:true, signedIn:false, lang:'en'});
-  assert.equal(new URL(link.href, location).searchParams.get('return_to'), '/en/help#downloads');
+});
+
+test('the live navbar keeps ordinary anchors on sign-in', t => {
+  assert.equal(navbarReturn(t, '/en/help#downloads', false), '/en/help#downloads');
 });
 
 test('sign-out waits for live progress and proceeds even if the save fails', async t => {

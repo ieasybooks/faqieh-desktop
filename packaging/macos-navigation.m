@@ -12,11 +12,13 @@
     NSURLResponse *response = navigation.response;
     // A superseded sign-in leaves the current form in place. Older WebKit
     // versions can commit an empty document instead (WebKit bug 296574).
-    if (navigation.isForMainFrame && [response isKindOfClass:NSHTTPURLResponse.class] &&
-        ((NSHTTPURLResponse *)response).statusCode == 204) {
-        if (getenv("WERB_DEBUG")) fprintf(stderr, "[shell] cancelling empty HTTP 204 navigation\n");
-        decide(WKNavigationResponsePolicyCancel);
-        return;
+    if (navigation.isForMainFrame && [response isKindOfClass:NSHTTPURLResponse.class]) {
+        NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
+        if (status == 204 || status == 205) {
+            if (getenv("WERB_DEBUG")) fprintf(stderr, "[shell] cancelling empty HTTP %ld navigation\n", (long)status);
+            decide(WKNavigationResponsePolicyCancel);
+            return;
+        }
     }
 
     // Implementing this callback takes over WebKit's normal MIME and file checks.

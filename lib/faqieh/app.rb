@@ -359,12 +359,13 @@ module Faqieh
     end
 
     def navigation?(req, res)
-      return false if req.request_method == "HEAD" || res.status.between?(300, 399)
+      return false if req.request_method == "HEAD" || [204, 205].include?(res.status) || res.status.between?(300, 399)
       return false unless res["Content-Type"].to_s.match?(%r{\Atext/html\s*(?:;|\z)}i)
       return false if res["Content-Disposition"].to_s.match?(/\Aattachment\b/i)
       # The saved reader embeds live Notes and Bookmarks. Some webviews
       # omit Fetch Metadata, but these routes are always study frames.
       return false if STUDY.match?(req.path)
+      return false if req["X-Requested-With"] == "XMLHttpRequest"
       return false if req["Turbo-Frame"] || req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
       # Account refreshes and Turbo both fetch HTML in the background.
       # Only Turbo can install the response in the current document.
@@ -373,7 +374,7 @@ module Faqieh
         return false unless req["Accept"].to_s.include?("text/html")
         return false unless destination.empty? || req["X-Faqieh-Turbo-Visit"] == "true"
       end
-      res.body.to_s.match?(/<html[\s>]/i)
+      res.body.is_a?(String) && res.body.match?(/<html[\s>]/i)
     end
 
     # WEBrick hands us byte strings, which SQLite would bind as blobs.
@@ -500,6 +501,10 @@ module Faqieh
     end
 
     def page(req, res, path)
+      # A rejected upstream redirect may already have set a 3xx status.
+      res.status = 200
+      res.header.delete("content-disposition")
+      res.header.delete("location")
       res["Content-Type"] = "text/html; charset=utf-8"
       pairs = URI.decode_www_form(req.query_string.to_s)
       params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }

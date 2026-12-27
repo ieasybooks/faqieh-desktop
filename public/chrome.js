@@ -1,9 +1,9 @@
 let language, markup, dialogNumber = 0;
 
-function templates() {
+function templates(signal) {
   if (language !== document.documentElement.lang || !markup) {
     language = document.documentElement.lang;
-    markup = fetch('/_desktop/chrome').then(async response => {
+    markup = fetch('/_desktop/chrome', {signal}).then(async response => {
       if (!response.ok) throw new Error('Desktop controls unavailable');
       const content = document.createElement('template');
       content.innerHTML = await response.text();
@@ -16,13 +16,13 @@ function templates() {
   return markup;
 }
 
-export async function navigation(state) {
+export async function navigation(state, signal) {
   const header = document.querySelector('[data-desktop-navigation]');
   if (!header) return;
   let menu = header.querySelector('#connection');
   if (!menu) {
-    const source = await templates();
-    if (!header.isConnected || header.querySelector('#connection')) return;
+    const source = await templates(signal);
+    if (signal?.aborted || !header.isConnected || header.querySelector('#connection')) return;
     menu = source.querySelector('#connection').cloneNode(true);
     header.append(menu);
   }

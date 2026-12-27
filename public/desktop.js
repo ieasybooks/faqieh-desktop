@@ -1,37 +1,94 @@
 (() => {
   if (window.faqiehDesktop || window.top !== window) return;
-  // A fallback reload keeps the original Turbo history. Back can move to
-  // another entry before either this deferred script or Turbo starts.
+  // Back can move to another entry before this deferred script or Turbo
+  // starts, including a second Back during a full history traversal.
   const navigation = performance.getEntriesByType('navigation')[0];
-  if (navigation?.type === 'reload') {
+  let restoring, checking;
+  let controls = new AbortController();
+  if (navigation?.type === 'reload' || navigation?.type === 'back_forward') {
     const address = href => {
       const url = new URL(href);
       url.searchParams.delete('desktop_recording');
       return url.pathname + url.search;
     };
     const loaded = address(navigation.name);
-    function restore() {
-      if (window.Turbo || loaded === address(location.href)) return false;
+    const suspended = [];
+    const resumeFrames = () => {
+      restoring = null;
+      for (const frame of suspended.splice(0)) frame.removeAttribute('disabled');
+      delete document.documentElement.dataset.desktopReloading;
+    };
+    const restore = event => {
+      const selected = address(location.href);
+      if (!restoring && (window.Turbo || selected === loaded)) return;
+      // Forward can overtake a corrective Back reload. Even a return to the
+      // original player needs to supersede that request with a fresh page.
+      event?.stopImmediatePropagation();
+      if (restoring === selected) return;
+      restoring = selected;
+      cancelPoll();
+      controls.abort();
       document.documentElement.dataset.desktopReloading = '';
-      // Turbo may still start before pagehide. Don't start a playlist
-      // request in the abandoned page only to cancel it on navigation.
-      for (const frame of document.querySelectorAll('turbo-frame[src]')) frame.setAttribute('disabled', '');
+      // Prevent eager requests from the abandoned page during Turbo startup.
+      for (const frame of document.querySelectorAll('turbo-frame[src]:not([disabled])')) {
+        suspended.push(frame);
+        frame.setAttribute('disabled', '');
+      }
       location.reload();
-      return true;
-    }
-    if (restore()) return;
+    };
+    // A persistent timing mismatch must not cause a reload loop. Consume
+    // the flag on arrival, without storing an address or changing Turbo IDs.
+    const storageKey = 'faqieh-startup-reload';
+    let retried = false;
+    try {
+      retried = navigation.type === 'reload' && !!sessionStorage.getItem(storageKey);
+      sessionStorage.removeItem(storageKey);
+    } catch {}
     window.addEventListener('popstate', restore);
-    document.addEventListener('DOMContentLoaded', () => window.removeEventListener('popstate', restore), {once:true});
+    window.addEventListener('pagehide', () => {
+      if (restoring) {
+        try { sessionStorage.setItem(storageKey, '1'); } catch {}
+      }
+    });
+    window.addEventListener('pageshow', event => {
+      if (event.persisted && restoring) resumeFrames();
+    });
+    window.navigation?.addEventListener('navigateerror', event => {
+      // A newer history traversal first aborts the previous reload, then
+      // delivers popstate. Keep tracking the entry across that abort.
+      if (restoring && event.error?.name !== 'AbortError') resumeFrames();
+    });
+    document.addEventListener('turbo:load', () => {
+      if (!restoring) window.removeEventListener('popstate', restore);
+    }, {once:true});
+    if (!retried) restore();
   }
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
-  let state, monitorPlayer, account, privacy, checking, switching = false, revision = 0;
+  let state, monitorPlayer, account, privacy, switching = false, revision = 0;
   let changingLibrary = false, replacingPage = false;
   const chrome = import('/_desktop/chrome.js');
   const showDialog = async options => (await chrome).showDialog(options);
   const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
+  // A state change can reload Settings or Downloads. Let an in-flight
+  // document navigation finish first, including a slow redirect to Home.
+  let departing = false;
+  function depart() {
+    if (!local()) return;
+    departing = true;
+    cancelPoll();
+  }
+  function resumePolling() {
+    if (!departing) return;
+    departing = false;
+    refresh();
+  }
+  window.addEventListener('beforeunload', depart);
+  window.navigation?.addEventListener('navigateerror', resumePolling);
+  // Older web views don't signal a canceled navigation.
+  for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, resumePolling, true);
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
 
@@ -190,6 +247,7 @@
 
 
   function draw(next) {
+    if (restoring || departing) return;
     const switchedAccount = state && state.accountVersion !== next.accountVersion;
     if (switchedAccount && !local() && savedSearch()) {
       const overlay = $('#global-search-overlay');
@@ -260,7 +318,11 @@
       active?.setAttribute("aria-current", "page");
     }
     if (local()) $('[data-source-tab=video]')?.setAttribute('aria-disabled', String(!next.online));
-    chrome.then(ui => ui.navigation(next)).catch(warn);
+    if (controls.signal.aborted) controls = new AbortController();
+    const {signal} = controls;
+    chrome.then(ui => {
+      if (!signal.aborted) return ui.navigation(next, signal);
+    }).catch(error => { if (!signal.aborted) warn(error); });
     const update = next.restart ? {...next.update, status:'restart', available:next.update.version} : next.update;
     chrome.then(ui => ui.appUpdate(update, next.connected, {text, toast})).catch(warn);
     document.documentElement.toggleAttribute('data-disconnected', next.online === false);
@@ -374,7 +436,7 @@
   }
 
   async function refresh() {
-    if (checking || switching || replacingPage) return;
+    if (checking || switching || replacingPage || restoring || departing) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
@@ -606,7 +668,7 @@
           const card = state.cards[id] || (await readState('ids=' + id))?.cards[id];
           if (!card?.saved_at) return toast(text('هذه المادة غير منزّلة','This media is not downloaded'));
           if (link.searchParams.has('t') && (!card.audio_version || link.searchParams.get('v') !== card.audio_version)) {
-            return toast(text('هذا التوقيت يخصّ تسجيلاً آخر. افتح المادة من التنزيلات.','This timestamp needs the online recording. Open the saved media from Downloads.'));
+            return toast(text('هذا التوقيت يخصّ تسجيلًا آخر. افتح المادة من التنزيلات.','This timestamp belongs to another recording. Open the saved media from Downloads.'));
           }
         }
         if (section?.[2] && ['speakers','channels','playlists'].includes(section[1])) {
@@ -860,6 +922,7 @@
   window.addEventListener('pagehide', () => {
     leave();
     cancelPoll();
+    controls.abort();
     // Back/Forward can reactivate an older JavaScript heap. Carry the
     // latest document and last issued sequence across the transition.
     try { sessionStorage.setItem('faqieh-display', JSON.stringify(display)); } catch {}
@@ -871,12 +934,16 @@
   });
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
+    departing = false;
     replacingPage = false;
-    delete document.documentElement.dataset.desktopReloading;
+    if (!restoring) delete document.documentElement.dataset.desktopReloading;
     if (event.persisted) {
       // If storage is unavailable the proxy will reject the old document
       // and the versioned reload fallback still protects this recording.
-      try { display = JSON.parse(sessionStorage.getItem('faqieh-display')) || display; } catch {}
+      try {
+        const latest = JSON.parse(sessionStorage.getItem('faqieh-display'));
+        if (latest?.document > 0) display = latest;
+      } catch {}
     }
     const player = event.persisted && displayedPlayer(document.body);
     if (player) displayed(player).catch(warn);
@@ -902,7 +969,7 @@
     if (state) privacy(state);
   }).catch(warn);
   import('/_desktop/account.js').then(({installAccount}) => {
-    account = installAccount({send, text, toast, warn, showDialog});
+    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling});
     if (state) account(state);
   }).catch(warn);
   import('/_desktop/study.js').then(({install}) => install({send, text, toast, warn, state:()=>state})).catch(warn);
