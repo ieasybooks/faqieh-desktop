@@ -136,7 +136,7 @@ export function cancelSeek(audio) {
   pending.get(audio)?.controller.abort();
 }
 
-function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
+function waitForMedia(audio, {cancelOnPause = true, target, awaitingRewind = false} = {}) {
   return new Promise(resolve => {
     const controller = new AbortController();
     pending.set(audio, {controller, target});
@@ -188,13 +188,12 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
     }, {signal});
     // A repeated end can start one more automatic rewind after the
     // controller has handed us the player. Consume only its first seek.
-    let ended = false;
     audio.addEventListener('ended', () => {
-      ended = audio.ended || (!audio.paused && audio.currentTime < seekTolerance);
+      awaitingRewind = audio.ended || (!audio.paused && audio.currentTime < seekTolerance);
     }, {signal});
     audio.addEventListener('seeking', () => {
-      const rewinding = ended && !audio.paused && audio.currentTime < seekTolerance;
-      ended = false;
+      const rewinding = awaitingRewind && !audio.paused && audio.currentTime < seekTolerance;
+      awaitingRewind = false;
       if (rewinding) {
         paused = false;
         return;
@@ -218,7 +217,7 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
   });
 }
 
-export async function playAt(audio, position) {
+export async function playAt(audio, position, {awaitingRewind = false} = {}) {
   if (!Number.isFinite(position) || position < 0) return;
   const listener = listeners.get(audio);
   if (listener?.seek(position, true)) return;
@@ -239,11 +238,11 @@ export async function playAt(audio, position) {
   // Playing while WebKit is still seeking away from the end can replay
   // the old end event and rewind to zero instead of the selected passage.
   const rewound = !audio.paused && audio.currentTime < seekTolerance && position > audio.currentTime;
-  const fromEnd = (audio.ended || rewound || replacingSeek) && position < audio.duration;
+  const fromEnd = (awaitingRewind || audio.ended || rewound || replacingSeek) && position < audio.duration;
   watchPendingPlay(audio, !fromEnd || !audio.paused);
   audio.currentTime = position;
   if (fromEnd && audio.seeking) {
-    if (!await waitForMedia(audio, {target:position})) return;
+    if (!await waitForMedia(audio, {target:position, awaitingRewind})) return;
     if (audio.isConnected === false || audio.seeking || !audio.paused || audio.ended || Math.abs(audio.currentTime - position) > seekTolerance) return;
   }
   return audio.play();

@@ -530,6 +530,30 @@ test('a late ended event at the chosen passage cannot hide a new manual scrub to
   assert.equal(audio.currentTime, 0);
 });
 
+test('a repeated end just before the module arrives carries one automatic rewind into the passage', async () => {
+  for (const override of ['none', 'pause', 'scrub', 'other seek']) {
+    const audio = endedPlayer();
+    const pending = playAt(audio, 9, {awaitingRewind:true});
+    Object.assign(audio, {currentTime:override === 'other seek' ? 4 : 0.01, paused:false, seeking:true});
+    audio.dispatchEvent(new Event('seeking'));
+    audio.dispatchEvent(new Event('play'));
+    if (override === 'pause') audio.pause();
+    if (override === 'scrub') {
+      audio.currentTime = 0;
+      audio.dispatchEvent(new Event('seeking'));
+    }
+    const chosen = override === 'none' ? 9 : audio.currentTime;
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await pending;
+    assert.equal(audio.currentTime, chosen, override);
+    assert.equal(audio.plays, 0);
+    assert.equal(audio.paused, override === 'pause');
+  }
+});
+
 test('a failed range during the automatic rewind still resumes at the selected passage', async () => {
   for (const attached of [true, false]) {
     const audio = endedPlayer();
