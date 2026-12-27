@@ -270,8 +270,27 @@ class UpdatesTest < DesktopTest
     assert_equal :verification_failed, updates.state[:status]
     updates.poll(manual: true).join
     assert_equal :ready, updates.state[:status]
+    assert updates.state[:preserved]
+    assert_equal :ready, trial.state[:status]
+    assert_empty Dir[path + ".unverified-*"]
     updates.install
     assert_equal original.package, updates.launched
+  end
+
+  def test_an_unreadable_installer_without_a_receipt_can_be_repaired
+    updates = trial
+    path = File.join(@dir, "updates", updates.package)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, updates.package)
+    updates.define_singleton_method(:verify_package) do |file, entry|
+      raise Errno::EACCES if file == path
+      super(file, entry)
+    end
+    updates.poll.join
+    assert_equal :ready, updates.state[:status]
+    assert_nil updates.state[:preserved]
+    assert_empty Dir[path + ".unverified-*"]
+    assert_equal :ready, trial.state[:status]
   end
 
   def test_a_fresh_download_preserves_unrecognized_bytes_at_the_new_installer_path
@@ -282,6 +301,7 @@ class UpdatesTest < DesktopTest
     File.write(file, "keep")
     updates.poll(manual: true).join
     assert_equal ["keep"], Dir[file + ".unverified-*"].map { File.binread(it) }
+    assert_equal File.dirname(file).tr("/", File::ALT_SEPARATOR || "/"), updates.state[:preserved]
     assert_equal updates.package, File.binread(file)
     assert_equal :ready, updates.state[:status]
     updates.install
@@ -454,6 +474,10 @@ class UpdatesTest < DesktopTest
     folder = File.join(@dir, "updates")
     @profile.set("update_cleanup", @manifest)
     File.write(File.join(folder, "verified.json"), "null")
+    @profile.define_singleton_method(:get) do |key|
+      raise SQLite3::IOException if key == "install_target"
+      super(key)
+    end
     assert_equal :error, trial.state[:status]
     assert_empty Dir.children(folder)
     assert_nil @profile.get("update_cleanup")

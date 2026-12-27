@@ -119,6 +119,10 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
     };
     const candidate = update.status === 'apt' && update.available ? ' · ' + update.available : '';
     output.textContent = failed || move || reopen || update.status === 'ready' ? update.version : update.version + ' · ' + labels[update.status] + candidate;
+    if (update.preserved) {
+      output.textContent += ' · ' + text('ملفات تحديث تعذّر التحقق منها محفوظة في','Unverified update files were kept in') +
+        ' \u2066' + update.preserved + '\u2069';
+    }
     const check = $('[data-update-check]');
     check.hidden = ['development','apt','ready','installing','restart'].includes(update.status);
     check.disabled = !online || update.status === 'checking';

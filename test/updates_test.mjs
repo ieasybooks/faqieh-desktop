@@ -72,4 +72,6 @@ test('a manual check is available online after a read failure', t => {
     assert.equal(check.hidden, false);
     assert.equal(check.disabled, !online);
   }
+  appUpdate({status:'current', version:'0.0.1', preserved:'/profile/updates'}, true, {text:(_, en) => en});
+  assert.match(output.textContent, /Unverified update files were kept in .*\/profile\/updates/);
 });

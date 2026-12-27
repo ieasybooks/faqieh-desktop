@@ -30,6 +30,7 @@ module Faqieh
       if @key && @platform != "apt"
         @installers = cleanup_receipts
         load_pending
+        check_preserved_files
       end
     end
 
@@ -44,6 +45,7 @@ module Faqieh
       @lock.synchronize do
         @status = :install_failed if @status == :installing && Time.now > @deadline
         state = {status: @status, version: @current, available: @pending&.fetch("version") || @candidate}
+        state[:preserved] = @dir.tr("/", File::ALT_SEPARATOR || "/") if @preserved
         if FOLDER_ISSUES.include?(@status) && ENV["WERB_ROOT"]
           state[:folder] = File.expand_path(ENV["WERB_ROOT"]).tr("/", File::ALT_SEPARATOR || "/")
         end
@@ -203,19 +205,29 @@ module Faqieh
         target = File.expand_path("Programs/Faqieh", ENV["LOCALAPPDATA"])
         return :reinstall unless target.casecmp?(File.expand_path(ENV["WERB_ROOT"]))
       end
-      attempted = @profile.get("install_target") == @pending["version"]
+      attempted = install_target == @pending["version"]
       return :ready unless attempted || @blocked
       if (@blocked = installation_issue)
         # The installer refused before replacement. A later clean inspection
         # should offer the verified update again, without a rollback warning.
-        @profile.set("install_target", nil)
+        clear_target
         return @blocked
       end
       attempted ? :install_failed : :ready
+    end
+
+    # A failure to read or forget an old attempt must not hide a verified
+    # update or prevent opening the app. Install still checks the folder.
+    def install_target
+      @profile.get("install_target")
     rescue SQLite3::Exception
-      # This setting describes a previous attempt. The signed package is
-      # still available, and install checks the installation again.
-      @blocked || :ready
+      nil
+    end
+
+    def clear_target
+      @profile.set("install_target", nil) if install_target
+    rescue SQLite3::Exception
+      nil
     end
 
     def load_pending
@@ -247,7 +259,7 @@ module Faqieh
     end
 
     def clear_receipt(package)
-      @profile.set("install_target", nil) if @profile.get("install_target")
+      clear_target
       # Only a verified manifest can supply a package name for cleanup.
       FileUtils.rm_f([receipt, package].compact)
       cleanup_installers
@@ -312,6 +324,7 @@ module Faqieh
     def cleanup_installers
       removed = @installers.reject! do |envelope|
         entry = Release.read(envelope, @key, @platform)
+        cleanup_duplicates(entry)
         next false if block_given? && !yield(entry["name"])
         file = File.join(@dir, entry["name"])
         next true unless File.lstat(file).file?
@@ -326,8 +339,37 @@ module Faqieh
       save_cleanup_receipts if removed
     end
 
+    def check_preserved_files
+      @preserved = Dir.glob("*.unverified-*", base: @dir).any? { it.match?(/\.unverified-[0-9a-f]{24}\z/) }
+    rescue SystemCallError
+      # An inaccessible folder must not block startup.
+    end
+
+    # A temporarily unreadable file can be a complete second copy. Retry
+    # verification after it was moved aside and on later launches. Leave
+    # unknown bytes intact and tell the reader where to find them.
+    def cleanup_duplicates(entry)
+      Dir.glob("#{entry['name']}.unverified-*", base: @dir) do |name|
+        next unless name.match?(/\.unverified-[0-9a-f]{24}\z/)
+        path = File.join(@dir, name)
+        identity = installer_identity(path)
+        next unless identity
+        verify_package(path, entry)
+        File.unlink(path) if installer_identity(path) == identity
+      rescue Release::Invalid, Errno::ENOENT
+        next
+      end
+    end
+
     def publish_receipt
       File.rename(receipt + ".part", receipt)
+      sync_folder
+    end
+
+    def sync_folder
+      File.open(@dir, &:fsync) unless Gem.win_platform?
+    rescue SystemCallError, IOError
+      # Some volumes support syncing files but not directories.
     end
 
     def installer_identity(package)
@@ -341,12 +383,9 @@ module Faqieh
     def reuse_installer?(package, entry)
       verify_package(package, entry)
       true
-    rescue Release::Invalid
-      false
-    rescue SystemCallError, IOError
-      # A manual check can repair an unreadable package. Only replace it
-      # when the signed receipt on disk identifies this exact release.
-      raise unless read_receipt == entry
+    rescue Release::Invalid, SystemCallError, IOError
+      # Publication preserves an unreadable regular file, even if its
+      # original receipt is no longer available.
       false
     end
 
@@ -380,6 +419,7 @@ module Faqieh
         # Keep unrecognized bytes under a separate, non-executable name.
         File.rename(package, "#{package}.unverified-#{SecureRandom.hex(12)}") if existing
         Device.publish_file(package + ".part", package)
+        sync_folder
       end
       begin
         publish_receipt
@@ -393,6 +433,7 @@ module Faqieh
       @status = pending_status
     ensure
       FileUtils.rm_f([package + ".part", receipt + ".part"]) if package
+      check_preserved_files
     end
 
     def fetch(uri, limit, redirects = 4, &write)
