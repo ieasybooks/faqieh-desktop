@@ -958,6 +958,39 @@ class UpdatesTest < DesktopTest
     assert_equal restored.package, verified.launched
   end
 
+  def test_reusing_a_readable_installer_retires_the_interrupted_repair
+    original = trial
+    original.poll.join
+    package = File.join(@dir, "updates", original.package)
+    staged = File.join(@dir, "updates", "installer.part")
+    [false, true].each do |restart|
+      locked = true
+      repair = Class.new(Trial) do
+        define_method(:verify_package) do |path, entry|
+          raise Errno::EACCES if locked && path == package
+          super(path, entry)
+        end
+        def transfer_installer(output, *)
+          output.write(package.byteslice(0, 5))
+          raise Net::ReadTimeout
+        end
+      end
+      app = repair.new(@profile, online: -> { true }, platform: "windows-x86_64", current: "0.0.1", key: @key)
+      offer(app, "0.0.2").poll(manual: true).join
+      assert_equal 5, File.size(staged)
+      locked = false
+      if restart
+        app = trial
+      else
+        app.poll(manual: true).join
+      end
+      assert_equal :ready, app.state[:status]
+      refute File.exist?(staged)
+      assert_empty JSON.parse(@profile.get("update_cleanup")).fetch("parts")
+      assert_equal original.package, File.binread(app.send(:verified_package))
+    end
+  end
+
   def test_a_malformed_range_or_oversized_remainder_is_rejected
     updates = trial
     ["bytes 1-7/8", "bytes 2-6/8", "bytes 2-7/9", nil].each do |range|
@@ -1042,6 +1075,20 @@ class UpdatesTest < DesktopTest
     @online = true
     updates.poll(reconnected: true).join
     assert_equal :ready, updates.state[:status]
+  end
+
+  def test_a_certificate_verification_failure_keeps_the_hourly_retry_and_the_partial
+    staged = interrupt_download
+    app = trial
+    app.define_singleton_method(:request_download) do |uri, *args, &write|
+      raise OpenSSL::SSL::SSLError, "SSL_connect: certificate verify failed (certificate has expired)" if uri.path.end_with?(".exe")
+      super(uri, *args, &write)
+    end
+    app.poll.join
+    assert_equal :error, app.state[:status]
+    assert_in_delta Time.now.to_i + 3600, app.instance_variable_get(:@retry_at), 2
+    assert_nil app.poll(reconnected: true)
+    assert_equal 5, File.size(staged)
   end
 
   def test_socket_failures_between_probes_back_off_without_losing_the_partial

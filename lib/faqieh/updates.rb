@@ -11,7 +11,7 @@ module Faqieh
   class Updates
     Interrupted = Class.new(StandardError)
     Metered = Class.new(Interrupted)
-    HTTPFailure = Class.new(Release::Invalid)
+    RequestFailed = Class.new(Release::Invalid)
     STAGING_NAMES = %w[installer.part installer-retry.part].freeze
     NETWORK_ERRORS = [Timeout::Error, SocketError, EOFError, OpenSSL::SSL::SSLError, Net::HTTPBadResponse].freeze
     HOSTS = %w[github.com release-assets.githubusercontent.com objects.githubusercontent.com].freeze
@@ -293,7 +293,7 @@ module Faqieh
         verify_package(package, entry)
         # A matching receipt can also name an unreadable package whose
         # repair was interrupted. Only a verified file proves publication.
-        finish_staging if entry["name"] == @staged
+        finish_staging(reused: entry) if entry["name"] == @staged
         @pending = entry
         @status = pending_status
         package
@@ -430,13 +430,30 @@ module Faqieh
       save_cleanup_receipts
     end
 
-    def finish_staging(published = nil)
+    def finish_staging(published = nil, reused: nil)
       @staged = nil
+      clear_repair(reused) if reused
       if published
         @parts.delete(File.basename(published))
         @unreadable.delete(File.basename(published))
       end
       save_cleanup_receipts
+    end
+
+    # The original installer verified after all. Only discard a repair
+    # prefix whose file identity and signed release still match.
+    def clear_repair(entry)
+      @parts.delete_if do |name, part|
+        next false unless part["package"] == entry["name"]
+        path = File.join(@dir, name)
+        identity = installer_identity(path)
+        next false unless identity && partial_download?(path, identity, entry)
+        remove_staging(path, identity)
+        @unreadable.delete(name)
+        true
+      rescue Release::Invalid, SystemCallError, IOError
+        false # Retry a scanner-held repair during startup cleanup.
+      end
     end
 
     def recorded_installers
@@ -799,7 +816,7 @@ module Faqieh
           previous = record_transfer(envelope, entry, path, opened)
           transfer_installer(output, entry, manual)
         end
-      rescue Interrupted, HTTPFailure, *NETWORK_ERRORS
+      rescue Interrupted, RequestFailed, *NETWORK_ERRORS
         keep = retain_interrupted_transfer(envelope, entry, path, opened) if opened
         raise
       rescue SystemCallError, IOError, Release::Invalid => error
@@ -861,7 +878,7 @@ module Faqieh
       # If the receipt is locked the old one remains authoritative. Leave
       # the new package for the next check to verify and reuse.
       publish_receipt
-      finish_staging(staged)
+      finish_staging(staged, reused: reuse ? entry : nil)
       cleanup_installers { |name| name != entry["name"] }
       @pending = entry
       @status = pending_status
@@ -880,6 +897,11 @@ module Faqieh
         yield chunk, restart
         writing = false
       end
+    rescue OpenSSL::SSL::SSLError => error
+      # Keep the ordinary hourly retry for certificate failures. A
+      # truncated TLS stream still gets the transport reconnect policy.
+      raise unless error.message.include?("certificate verify failed")
+      raise RequestFailed, error.message
     rescue SystemCallError, IOError => error
       raise if writing
       raise SocketError, error.message
@@ -913,7 +935,7 @@ module Faqieh
         limit -= offset
       else
         # No replacement bytes were received. Keep any usable prefix.
-        raise HTTPFailure
+        raise RequestFailed
       end
       response.read_body do |chunk|
         raise Interrupted if @stopping || !@online.call
