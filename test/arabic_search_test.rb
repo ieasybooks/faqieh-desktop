@@ -273,6 +273,36 @@ class ArabicSearchTest < DesktopTest
     verify_indexes
   end
 
+  def test_quota_during_backfill_keeps_the_library_open_and_retries_the_batch
+    limited = Class.new(Faqieh::Library) do
+      def backfill_arabic_index
+        return super if @failed
+        @failed = true
+        raise SQLite3::IOException
+      end
+
+      private def probe_write = raise(Errno::ENOSPC)
+    end
+    index("الكتاب")
+    @library.run("UPDATE arabic_index SET version='older'")
+    _, warnings = capture_io { reopen(limited) }
+    assert_includes warnings, "Not enough space"
+    assert @library.mounted?
+    refute @library.arabic_index?
+    assert_equal ["الكتاب"], bodies("الكتاب")
+    assert @library.backfill_arabic_index
+    assert_equal ["الكتاب"], bodies("كتاب")
+    verify_indexes
+  end
+
+  def test_unrelated_io_error_at_open_is_not_treated_as_a_quota
+    broken = Class.new(Faqieh::Library) do
+      def backfill_arabic_index = raise(SQLite3::IOException)
+      private def probe_write = raise(Errno::EIO)
+    end
+    assert_raises(SQLite3::IOException) { reopen(broken) }
+  end
+
   def test_extension_loading_is_disabled_after_open
     assert @library.arabic_index?
     assert_equal 0, @library.first("PRAGMA trusted_schema").values.first

@@ -1,4 +1,7 @@
+require "tempfile"
 require_relative "database"
+require_relative "device"
+require_relative "download_space"
 require_relative "collections"
 require_relative "recovery"
 require_relative "search"
@@ -26,9 +29,9 @@ module Faqieh
           set("titles", "1")
         end
       end
-      prepare_arabic_index(defer_backfill:)
       @file = File.join(directory, "library.sqlite3") if directory
       @identity = File.stat(@file) if @file
+      prepare_arabic_index(defer_backfill:)
       if directory && !readonly
         protect_catalog
         upgrade_transcripts unless get("versioned_text")
@@ -50,6 +53,34 @@ module Faqieh
       @file && File.stat(@file).then { it.dev == @identity.dev && it.ino == @identity.ino }
     rescue SystemCallError
       false
+    end
+
+    # SQLite can report a filesystem quota as a generic I/O error, and
+    # free volume space does not reflect a user's quota. Confirm the
+    # cause with one page on the same drive before pausing the queue.
+    def full_after_io_error?
+      return false unless mounted? && !read_only?
+      probe_write
+      false
+    rescue *DownloadSpace::FULL
+      true
+    rescue SystemCallError, IOError
+      # Windows can map a quota failure to a generic write error.
+      # GetDiskFreeSpaceEx reports bytes available to this user.
+      Gem.win_platform? && less_than_one_page?
+    end
+
+    private def less_than_one_page?
+      Device.free_bytes(directory) < 4096
+    rescue Device::SpaceUnavailable, SystemCallError
+      false
+    end
+
+    private def probe_write
+      Tempfile.create("faqieh-space", @directory, anonymous: true) do |file|
+        file.write("\0" * 4096)
+        file.fsync
+      end
     end
 
     def self.media_path(id)

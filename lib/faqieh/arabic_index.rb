@@ -94,7 +94,8 @@ module Faqieh
       end
       @arabic = true
       backfill_arabic_index unless defer_backfill
-    rescue SQLite3::FullException
+    rescue SQLite3::FullException, SQLite3::IOException => error
+      raise if error.is_a?(SQLite3::IOException) && !full_after_io_error?
       # The standard index stays usable. If setup committed, the download
       # worker can retry this batch under the usual disk-space pause.
       @backfill = false unless @arabic

@@ -301,14 +301,13 @@ class ResumeTest < DesktopTest
   end
 
   def test_sqlite_io_errors_pause_downloads_only_on_confirmed_space_failures
-    space = @queue.instance_variable_get(:@space)
     before = Dir.children(@library.directory).sort
-    refute space.full_after_io_error?
+    refute @library.full_after_io_error?
     assert_equal before, Dir.children(@library.directory).sort
-    space.define_singleton_method(:probe_write) { raise Errno::EIO }
-    refute space.full_after_io_error?
+    @library.define_singleton_method(:probe_write) { raise Errno::EIO }
+    refute @library.full_after_io_error?
     quota = defined?(Errno::EDQUOT) ? Errno::EDQUOT : Errno::ENOSPC
-    space.define_singleton_method(:probe_write) { raise quota }
+    @library.define_singleton_method(:probe_write) { raise quota }
     @library.define_singleton_method(:rebuild_batch) { raise SQLite3::IOException }
     paused = Queue.new
     @queue.define_singleton_method(:wait_for_work) { paused << true; super() }
@@ -321,14 +320,38 @@ class ResumeTest < DesktopTest
   end
 
   def test_no_automatic_restart_when_sqlite_could_not_record_the_space_pause
+    interrupted_pause(SQLite3::FullException)
+  end
+
+  def test_an_io_error_while_persisting_the_pause_leaves_the_marker_for_reopen
+    interrupted_pause(SQLite3::IOException)
+  end
+
+  def test_an_automatic_rollback_preserves_the_original_io_error
+    error = assert_raises(SQLite3::IOException) do
+      @library.transaction do
+        @library.run("UPDATE media SET bytes=0")
+        @library.run("ROLLBACK")
+        raise SQLite3::IOException, "quota"
+      end
+    end
+    assert_equal "quota", error.message
+    assert_equal 3, @library.item(1)["bytes"]
+  end
+
+  def interrupted_pause(error)
     @source.reply = Class.new(Response) { def read_body = raise(Errno::ENOSPC) }
       .new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "")
-    @library.define_singleton_method(:transaction) { raise SQLite3::FullException }
+    @library.define_singleton_method(:transaction) { raise error }
     @queue.transfer(@library.item(1))
     assert_nil @queue.next_job
+    assert @queue.held?
+    assert File.exist?(File.join(@library.directory, "queue.paused"))
     @library.close
     @library = Faqieh::Library.new(@profile.library_path)
     queue = Faqieh::Downloads.new(@library, @source, active: -> { true })
+    refute queue.held?
+    refute File.exist?(File.join(@library.directory, "queue.paused"))
     assert_nil queue.next_job
     assert_equal "space", @library.item(1)["state"]
     assert_equal "abc", File.read(@library.partial(1))
