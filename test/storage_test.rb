@@ -947,7 +947,15 @@ class StorageTest < DesktopTest
     assert_nil @profile.get("move_leftover")
   end
 
+  def test_a_crash_while_recording_the_archive_identity_leaves_the_completed_move_retryable
+    crash_during_archive("")
+  end
+
   def test_a_crash_mid_archive_leaves_the_completed_move_retryable
+    crash_during_archive("aft")
+  end
+
+  def crash_during_archive(prefix)
     target = interrupt_verified_move
     from = @profile.library_path
     File.write(File.join(from, "library.id"), "after rename")
@@ -960,7 +968,14 @@ class StorageTest < DesktopTest
     script = <<~RUBY
       require_relative "lib/faqieh/app"
       storage = Faqieh::Storage.allocate
-      storage.instance_variable_set(:@profile, Faqieh::Profile.new(ARGV[2]))
+      profile = Faqieh::Profile.new(ARGV[2])
+      storage.instance_variable_set(:@profile, profile)
+      profile.define_singleton_method(:set) do |key, value|
+        if ARGV[3].empty? && key == "move_archive" && value && JSON.parse(value)[1]
+          exit! 0
+        end
+        super(key, value)
+      end
       storage.define_singleton_method(:write_archive) do |_, io|
         io.write("aft")
         io.fsync
@@ -969,11 +984,11 @@ class StorageTest < DesktopTest
       storage.send(:copy_archive, ARGV[0], ARGV[1])
       exit! 1
     RUBY
-    system(RbConfig.ruby, "-e", script, source, final, @dir, chdir: File.expand_path("..", __dir__), exception: true)
+    system(RbConfig.ruby, "-e", script, source, final, @dir, prefix, chdir: File.expand_path("..", __dir__), exception: true)
     @profile = Faqieh::Profile.new(@dir)
     refute File.exist?(final)
     part = Dir[File.join(target, ".faqieh-archive-*.part")].fetch(0)
-    assert_equal "aft", File.read(part)
+    assert_equal prefix, File.read(part)
     mount
     refute File.exist?(part)
     assert_nil @profile.get("move_archive")
@@ -989,6 +1004,9 @@ class StorageTest < DesktopTest
     part = File.join(@dir, ".faqieh-archive-#{SecureRandom.hex(12)}.part")
     File.write(part, "personal")
     marker = JSON.generate([part, @storage.send(:identity, part), source, @storage.send(:identity, @dir)])
+    @profile.set("move_archive", JSON.generate([part, nil, source, @storage.send(:identity, @dir)]))
+    @storage.send(:recover_archive)
+    assert_equal "personal", File.read(part)
     @profile.set("move_archive", marker)
     @storage.send(:recover_archive)
     assert_equal "personal", File.read(part)

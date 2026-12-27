@@ -847,9 +847,14 @@ module Faqieh
       return unless File.basename(part).match?(/\A\.faqieh-archive-[a-f0-9]{24}\.part\z/)
       return unless identity(File.dirname(part)) == parent
       unless staging_absent?(part, parent)
-        return unless File.file?(part) && !File.symlink?(part) && expected.last != 0 && identity(part) == expected
+        return unless File.file?(part) && !File.symlink?(part)
+        # An interruption between exclusive creation and the second
+        # profile write can only have left an empty file at this nonce.
+        return if !expected && !File.zero?(part)
+        found = identity(part)
+        return if found.last == 0 || (expected && found != expected)
         return unless File.file?(source) && !File.symlink?(source) && archive_prefix?(source, part)
-        return if File.symlink?(part) || identity(part) != expected
+        return if File.symlink?(part) || identity(part) != found || (!expected && !File.zero?(part))
         File.unlink(part)
       end
       @profile.set("move_archive", nil)
@@ -872,7 +877,10 @@ module Faqieh
       raise ArgumentError if File.symlink?(source)
       raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
       part = File.join(File.dirname(target), ".faqieh-archive-#{SecureRandom.hex(12)}.part")
+      raise Errno::EEXIST if File.symlink?(part) || File.exist?(part)
       parent = identity(File.dirname(part))
+      @profile.set("move_archive", JSON.generate([part, nil, source, parent]))
+      recorded = true
       partial = nil
       File.open(part, "wbx", 0o600) do |out|
         created = identity(part)
@@ -888,7 +896,7 @@ module Faqieh
     ensure
       begin
         File.unlink(part) if partial && !File.symlink?(part) && File.exist?(part) && identity(part) == partial
-        @profile.set("move_archive", nil) if partial && staging_absent?(part, parent)
+        @profile.set("move_archive", nil) if recorded && (!partial || staging_absent?(part, parent))
       rescue SystemCallError, SQLite3::Exception
         # The move may already have consumed the file or the drive left.
       end
