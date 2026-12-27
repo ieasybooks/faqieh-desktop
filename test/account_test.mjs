@@ -49,6 +49,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
   const location = new URL('http://localhost/en/media/1');
   document.action = new URL('/en/users/sign_out', location).href;
   const calls = [];
+  document.addEventListener('faqieh:signed-out', () => calls.push('locked'));
   location.replace = path => calls.push(path);
   Object.assign(globalThis, {document, location, window:{}});
   t.after(() => {
@@ -67,7 +68,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
     if (failure) save.reject(new Error('offline'));
     else save.resolve();
     await new Promise(setImmediate);
-    assert.deepEqual(calls.splice(0), ['save', 'depart', 'signout', '/_desktop/home']);
+    assert.deepEqual(calls.splice(0), ['save', 'depart', 'signout', 'locked', '/_desktop/home']);
   }
 });
 

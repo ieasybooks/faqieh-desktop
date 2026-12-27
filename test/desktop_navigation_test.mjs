@@ -106,6 +106,7 @@ test('polling after the deadline cannot replace a pending departure without an e
   await new Promise(setImmediate);
   assert.deepEqual(page.reloads, []);
   assert.equal(page.document.body.dataset.accountVersion, '1');
+  assert.equal(page.dataset.privacyLock, '');
   const stay = page.document.body.last;
   assert.equal(stay.id, 'desktop-stay');
   let stopped = false;

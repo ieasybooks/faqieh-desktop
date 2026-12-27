@@ -95,8 +95,11 @@ export function installPrivacy({text, toast, refresh}) {
 
   function lock() {
     restore?.abort();
+    connection = false;
     confirmed = false;
-    document.documentElement.setAttribute('data-disconnected','');
+    // A signed-out document can still be online. Keep its account areas
+    // hidden until unlock() verifies and installs the new session's UI.
+    document.documentElement.setAttribute('data-privacy-lock','');
     let dirty = discard(document);
     for (const frame of document.querySelectorAll('[data-private] iframe')) dirty = discard(frame.contentDocument) || dirty;
     if (dirty) toast(lost());
@@ -123,6 +126,9 @@ export function installPrivacy({text, toast, refresh}) {
       document.title = requires();
     }
   }
+
+  // The destination can take longer than the next poll to arrive.
+  document.addEventListener('faqieh:signed-out', lock);
 
   function wrongRecording() {
     toast(text('يخصّ هذا التوقيت تسجيلًا آخر. افتح المادة عبر الإنترنت.','This timestamp belongs to another recording. Open the media online.'));
@@ -358,7 +364,6 @@ export function installPrivacy({text, toast, refresh}) {
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {
-      connection = undefined;
       lock();
       document.documentElement.style.visibility = '';
       refresh();
@@ -378,7 +383,6 @@ export function installPrivacy({text, toast, refresh}) {
       if (!changed) {
         lock();
         for (const item of document.querySelectorAll('[data-playlist-progress]')) item.remove();
-        connection = false;
       }
     }
     if (changed && select('[data-restore-search]')) {
@@ -387,15 +391,15 @@ export function installPrivacy({text, toast, refresh}) {
     }
     previousBody = document.body;
     version = state.accountVersion;
-    // Clear the previous account above, but never start a session refresh
-    // in a document that is still waiting for its replacement.
-    if (departing || state.online === null) return;
+    if (state.online === null) return;
     if (!state.online) {
       if (connection !== false || changed) lock();
-      connection = false;
       if (state.manual) restrictNetwork();
       return;
     }
+    // Clear the previous account above, but never start a session refresh
+    // in a document that is still waiting for its replacement.
+    if (departing) return;
     const returning = connection === false || document.documentElement.hasAttribute('data-privacy-lock');
     if (connection !== true || changed) {
       connection = true;

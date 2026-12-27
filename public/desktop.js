@@ -166,6 +166,8 @@
   function deferReload(changedAccount) {
     if (!departing) return false;
     if (changedAccount) {
+      // Protect the old sidebar even if the privacy module is still loading.
+      document.documentElement.dataset.privacyLock = '';
       account?.(changedAccount);
       privacy?.(changedAccount, {departing:true});
       document.documentElement.toggleAttribute('data-disconnected', changedAccount.online === false);

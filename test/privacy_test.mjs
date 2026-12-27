@@ -74,6 +74,33 @@ test('the old form leaves the sign-in redirect to the full navigation', async t 
   assert.deepEqual(requests, [[location.href, 'manual']]);
 });
 
+test('sign-out locks the old account immediately and waits for Stay to verify the guest', async t => {
+  const {events, update} = setup(t);
+  const flags = new Set();
+  document.documentElement = {
+    hasAttribute:key => flags.has(key), setAttribute:key => flags.add(key), removeAttribute:key => flags.delete(key)
+  };
+  document.querySelectorAll = () => [];
+  document.head = {querySelector:() => null};
+  document.createElement = () => ({content:{querySelector:key => key === 'meta[name="faqieh-desktop"]' ? {} : null}});
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    return new Response('guest', {headers:{'X-Faqieh-Account-Version':'2'}});
+  });
+  update({online:true, accountVersion:1, signedIn:true});
+  events['faqieh:signed-out']();
+  assert.deepEqual([...flags], ['data-privacy-lock']);
+  const guest = {online:true, accountVersion:2, signedIn:false};
+  update(guest, {departing:true});
+  assert.deepEqual([...flags], ['data-privacy-lock']);
+  assert.deepEqual(requests, []);
+  update(guest);
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 1);
+  assert.equal(flags.size, 0);
+});
+
 for (const result of ['current', 'superseded', 'aborted', 'incomplete']) {
   test('restoring an account updates form tokens before enabling progress: ' + result, async t => {
     const {events, update} = setup(t);
