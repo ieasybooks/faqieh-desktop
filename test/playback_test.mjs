@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Listening, cancelSeek, installPlayback, playAt, playbackURL, watchPendingPlay} from '../public/playback.mjs';
+import {Listening, cancelSeek, installPlayback, playAt, playbackURL, stopPreviewAt, watchPendingPlay} from '../public/playback.mjs';
 
 class Player extends EventTarget {
   dataset = {};
@@ -379,12 +379,19 @@ test('the most recent transcript jump wins while the file is opening', async () 
 
 function endedPlayer() {
   const audio = Object.assign(new Player(), {paused:true, duration:44.978, currentTime:44.978});
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
   let time = audio.currentTime;
   Object.defineProperties(audio, {
     ended: {get: () => time === audio.duration},
     currentTime: {configurable:true, get: () => time, set: value => { time = value; audio.seeking = true; }}
   });
   return audio;
+}
+
+function listenOffline(audio) {
+  const listening = new Listening(audio, 5, {});
+  listening.update({online:false, cards:{}});
+  return listening;
 }
 
 test('a passage selected at the end of a recording starts only after its own seek finishes', async () => {
@@ -475,9 +482,84 @@ test('a passage taking over mid-rewind survives a stale pause, play and seek com
   }
 });
 
+test('only the automatic seek after the repeated end can rewind an in-flight passage', async () => {
+  for (const override of ['none','scrub','pause','later scrub']) {
+    const audio = endedPlayer();
+    Object.assign(audio, {paused:false, currentTime:0, seeking:true});
+    const pending = playAt(audio, 9);
+    audio.dispatchEvent(new Event('seeking'));
+    Object.assign(audio, {currentTime:audio.duration, paused:true, seeking:false});
+    audio.dispatchEvent(new Event('pause'));
+    audio.dispatchEvent(new Event('ended'));
+    Object.assign(audio, {currentTime:0.01, paused:false, seeking:true});
+    audio.dispatchEvent(new Event('seeking'));
+    audio.dispatchEvent(new Event('play'));
+    if (override === 'scrub') {
+      audio.currentTime = 0;
+      audio.dispatchEvent(new Event('seeking'));
+    }
+    if (override === 'pause') audio.pause();
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    if (override === 'later scrub') {
+      audio.currentTime = 0;
+      audio.dispatchEvent(new Event('seeking'));
+    }
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await pending;
+    assert.equal(audio.currentTime, override === 'none' ? 9 : override === 'pause' ? 0.01 : 0, override);
+    assert.equal(audio.paused, override === 'pause');
+    assert.equal(audio.plays, 0);
+  }
+});
+
+test('a late ended event at the chosen passage cannot hide a new manual scrub to zero', async () => {
+  const audio = endedPlayer();
+  Object.assign(audio, {paused:false, currentTime:0, seeking:true});
+  const pending = playAt(audio, 9);
+  audio.dispatchEvent(new Event('seeking'));
+  audio.dispatchEvent(new Event('ended'));
+  audio.currentTime = 0;
+  audio.dispatchEvent(new Event('seeking'));
+  audio.seeking = false;
+  audio.dispatchEvent(new Event('seeked'));
+  audio.seeking = false;
+  audio.dispatchEvent(new Event('seeked'));
+  await pending;
+  assert.equal(audio.currentTime, 0);
+});
+
+test('a failed range during the automatic rewind still resumes at the selected passage', async () => {
+  for (const attached of [true, false]) {
+    const audio = endedPlayer();
+    Object.assign(audio, {paused:false, currentTime:0.01, seeking:true});
+    let listening = attached ? listenOffline(audio) : null;
+    try {
+      const pending = playAt(audio, 9);
+      audio.dispatchEvent(new Event('seeking'));
+      Object.assign(audio, {currentTime:audio.duration, paused:true, seeking:false});
+      audio.dispatchEvent(new Event('pause'));
+      audio.dispatchEvent(new Event('ended'));
+      Object.assign(audio, {currentTime:0, paused:false, seeking:true});
+      audio.dispatchEvent(new Event('seeking'));
+      Object.assign(audio, {error:{code:2}, delay:true, paused:true, seeking:false});
+      audio.dispatchEvent(new Event('error'));
+      await pending;
+      listening ??= listenOffline(audio);
+      listening.update({online:true, cards:{}});
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.paused, false);
+      assert.equal(audio.currentTime, 9);
+    } finally {
+      listening?.disconnect();
+    }
+  }
+});
+
 test('a download completing during a passage seek cannot replace its source while paused', async () => {
   const audio = endedPlayer();
-  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
   const listening = new Listening(audio, 5, {});
   try {
     listening.update({online:true, cards:{}});
@@ -500,15 +582,9 @@ test('a download completing during a passage seek cannot replace its source whil
 test('a stale end during an active seek does not suppress later network recovery', async () => {
   for (const attached of [true,false]) {
     const audio = endedPlayer();
-    audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
     Object.assign(audio, {paused:false, currentTime:0, seeking:true});
-    let listening;
-    const attach = () => {
-      listening = new Listening(audio, 5, {});
-      listening.update({online:false, cards:{}});
-    };
+    let listening = attached ? listenOffline(audio) : null;
     try {
-      if (attached) attach();
       const pending = playAt(audio, 9);
       audio.dispatchEvent(new Event('pause'));
       audio.dispatchEvent(new Event('ended'));
@@ -517,7 +593,7 @@ test('a stale end during an active seek does not suppress later network recovery
       await pending;
       Object.assign(audio, {error:{code:2}, delay:true, paused:true});
       audio.dispatchEvent(new Event('error'));
-      if (!attached) attach();
+      listening ??= listenOffline(audio);
       listening.update({online:true, cards:{}});
       audio.metadata();
       await Promise.resolve();
@@ -531,29 +607,26 @@ test('a stale end during an active seek does not suppress later network recovery
 
 for (const attach of ['before the passage', 'during the seek', 'after the error']) {
   test('reconnection honors a canceled preview when the library attaches ' + attach, async () => {
-    for (const cancel of [true, false]) {
+    for (const cancel of ['before error', 'after error', 'after attach', null]) {
       const audio = endedPlayer();
-      audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
       let listening;
-      const attachLibrary = () => {
-        listening = new Listening(audio, 5, {});
-        listening.update({online:false, cards:{}});
-      };
       try {
-        if (attach === 'before the passage') attachLibrary();
+        if (attach === 'before the passage') listening = listenOffline(audio);
         const pending = playAt(audio, 9);
         audio.dispatchEvent(new Event('seeking'));
-        if (attach === 'during the seek') attachLibrary();
+        if (attach === 'during the seek') listening = listenOffline(audio);
         // A stopped preview cannot emit pause when the player is already paused.
-        if (cancel) cancelSeek(audio);
+        if (cancel === 'before error') stopPreviewAt(audio, 9);
         Object.assign(audio, {error:{code:2}, delay:true, seeking:false});
         audio.dispatchEvent(new Event('error'));
         await pending;
-        if (attach === 'after the error') attachLibrary();
+        if (cancel === 'after error') stopPreviewAt(audio, 9);
+        if (attach === 'after the error') listening = listenOffline(audio);
+        if (cancel === 'after attach') stopPreviewAt(audio, 9);
         listening.update({online:true, cards:{}});
         audio.metadata();
         await Promise.resolve();
-        assert.equal(audio.paused, cancel);
+        assert.equal(audio.paused, Boolean(cancel), String(cancel));
         assert.equal(audio.plays, cancel ? 0 : 1);
         assert.equal(audio.currentTime, 9);
       } finally {
@@ -562,6 +635,27 @@ for (const attach of ['before the passage', 'during the seek', 'after the error'
     }
   });
 }
+
+test('stopping a preview during source replacement restores the clip start paused', async () => {
+  const {audio, listening, update} = setup();
+  try {
+    audio.delay = true;
+    update(false, false);
+    audio.error = {code:2};
+    audio.dispatchEvent(new Event('error'));
+    update(true, false);
+    assert.equal(listening.replacing, true);
+    stopPreviewAt(audio, 9);
+    audio.metadata();
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 9);
+    assert.equal(audio.paused, true);
+    assert.equal(audio.plays, 0);
+    assert.equal(listening.stop, null);
+  } finally {
+    listening.disconnect();
+  }
+});
 
 test('a late seek from the end cannot override another action or restart a closed player', async () => {
   for (const action of ['pause','play','error','emptied','faqieh:audio-deactivate','scrub','end','cancel','disconnect','passage']) {

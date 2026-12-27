@@ -1,6 +1,7 @@
 const pending = new WeakMap();
 const listeners = new WeakMap();
 const resumeWindow = 30000;
+const seekTolerance = 0.05;
 
 // Chromium (including WebView2) stops on a network error. The paused flag
 // can change on either side of the error event. WebKit drains its buffer.
@@ -154,8 +155,16 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
       // Only a network failure before cancellation hands it to recovery.
       if (target != null && audio.error?.code === 2 && audio.isConnected !== false) {
         const listener = listeners.get(audio);
-        if (listener) listener.wantsPlay = true;
-        else rememberInterruption(audio);
+        // The visible clock can belong to an automatic rewind. The
+        // selected time owns recovery until a real scrub cancels it.
+        if (listener) {
+          listener.position = target;
+          listener.sought = true;
+          listener.wantsPlay = true;
+        } else {
+          audio.faqiehPendingSeek = target;
+          rememberInterruption(audio);
+        }
       }
       cancel();
     }, {signal, capture:true});
@@ -177,15 +186,27 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
     audio.addEventListener('play', () => {
       if (paused) cancel();
     }, {signal});
+    // A repeated end can start one more automatic rewind after the
+    // controller has handed us the player. Consume only its first seek.
+    let ended = false;
+    audio.addEventListener('ended', () => {
+      ended = audio.ended || (!audio.paused && audio.currentTime < seekTolerance);
+    }, {signal});
     audio.addEventListener('seeking', () => {
-      if (Math.abs(audio.currentTime - target) > 0.05) cancel();
+      const rewinding = ended && !audio.paused && audio.currentTime < seekTolerance;
+      ended = false;
+      if (rewinding) {
+        paused = false;
+        return;
+      }
+      if (Math.abs(audio.currentTime - target) > seekTolerance) cancel();
     }, {signal});
     let retried = false;
     audio.addEventListener('seeked', () => {
       if (audio.seeking) return;
       // WebKit can finish at the old end or its automatic rewind to zero
       // without another seeking event. A user scrub cancels above.
-      const stale = audio.ended || (audio.currentTime < 0.05 && target > audio.currentTime);
+      const stale = audio.ended || (audio.currentTime < seekTolerance && target > audio.currentTime);
       if (stale && !retried && audio.isConnected !== false) {
         retried = true;
         paused = audio.paused;
@@ -217,15 +238,32 @@ export async function playAt(audio, position) {
   if (audio.isConnected === false) return;
   // Playing while WebKit is still seeking away from the end can replay
   // the old end event and rewind to zero instead of the selected passage.
-  const rewound = !audio.paused && audio.currentTime === 0 && position > 0;
+  const rewound = !audio.paused && audio.currentTime < seekTolerance && position > audio.currentTime;
   const fromEnd = (audio.ended || rewound || replacingSeek) && position < audio.duration;
   watchPendingPlay(audio, !fromEnd || !audio.paused);
   audio.currentTime = position;
   if (fromEnd && audio.seeking) {
     if (!await waitForMedia(audio, {target:position})) return;
-    if (audio.isConnected === false || audio.seeking || !audio.paused || audio.ended || Math.abs(audio.currentTime - position) > 0.05) return;
+    if (audio.isConnected === false || audio.seeking || !audio.paused || audio.ended || Math.abs(audio.currentTime - position) > seekTolerance) return;
   }
   return audio.play();
+}
+
+// A range failure can hand the preview to recovery while the element is
+// already paused. Stopping it must also withdraw the request to resume.
+export function stopPreviewAt(audio, position) {
+  const listener = listeners.get(audio);
+  if (!listener?.replacing) cancelSeek(audio);
+  if (!audio.paused) audio.pause();
+  if (listener) {
+    listener.wantsPlay = false;
+    if (listener.seek(position, false)) return;
+  } else {
+    clearPendingPlay(audio);
+    audio.faqiehPendingSeek = position;
+    watchPendingPlay(audio, false);
+  }
+  if (audio.readyState >= 1) audio.currentTime = position;
 }
 
 export class Listening {
