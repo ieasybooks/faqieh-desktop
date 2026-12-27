@@ -44,13 +44,20 @@
       early.abort()
       // play() changes paused synchronously. Its event can still be queued
       // when the deferred controller takes over the element.
-      if (audio.paused || audio.seeking) return
+      if (audio.faqiehNativeStart || audio.paused || audio.seeking) return
       action = 'play'
     }
-    // The first library poll consumes this position for Video and sign-in.
-    // Keep following scrubs even after the original start time is cancelled.
+    // The controller may connect between an opening seek clamped to the
+    // end and the automatic pause or rewind that follows it.
+    if (audio.faqiehOpeningAtEnd && !audio.ended && (audio.paused || audio.seeking || action === 'play')) {
+      delete audio.faqiehOpeningAtEnd
+    }
     if (action === 'seeking') {
+      if (audio.faqiehOpeningSeek >= audio.duration && audio.currentTime === audio.duration) {
+        audio.faqiehOpeningAtEnd = true
+      }
       delete audio.faqiehOpeningSeek
+      // The first library poll consumes this position for Video and sign-in.
       if (!audio.faqiehListening) audio.faqiehPendingSeek = audio.currentTime
     }
     if (audio.faqiehNativeStart) return
