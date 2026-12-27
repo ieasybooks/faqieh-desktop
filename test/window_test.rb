@@ -215,21 +215,58 @@ class WindowTest < DesktopTest
       page = Net::HTTPOK.new("1.1", "200", "OK")
       page["Content-Type"] = "text/html"
       page["X-Faqieh-Desktop"] = Faqieh::Site::VERSION
-      def page.body = "Home"
+      def page.body = "<html>Home</html>"
       @catalog.define_singleton_method(:request) { |*| page }
-      assert_equal "Home", Net::HTTP.get_response(URI("#{@origin}/en"), headers).body
+      assert_includes Net::HTTP.get_response(URI("#{@origin}/en"), headers).body, ">Home</html>"
       assert_equal "en", @profile.language
 
       # The old sign-in form may refresh and redirect to /ar during sign-in.
       arabic = URI("#{@origin}/ar")
       [{"Accept" => "*/*"}, {"Sec-Fetch-Dest" => "empty"}, {"Turbo-Frame" => "items"},
        {"X-Sec-Purpose" => "prefetch"}, {"Sec-Purpose" => "prefetch;prerender"}].each do |extra|
-        assert_equal "Home", Net::HTTP.get_response(arabic, headers.merge(extra)).body
+        assert_equal page.body, Net::HTTP.get_response(arabic, headers.merge(extra)).body
         assert_equal "en", @profile.language, extra.inspect
       end
       turbo = headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
-      assert_equal "Home", Net::HTTP.get_response(arabic, turbo).body
+      assert_equal page.body, Net::HTTP.get_response(arabic, turbo).body
       assert_equal "ar", @profile.language
+    ensure
+      @profile.set("offline", "1")
+    end
+  end
+
+  def test_a_failed_form_replaces_the_document_but_background_responses_and_downloads_do_not
+    @app.instance_variable_get(:@checks).synchronize do
+      @profile.set("offline", "0")
+      @app.instance_variable_set(:@home, :ready)
+      @app.instance_variable_set(:@online, true)
+      form = URI("#{@origin}/en/users/sign_in")
+      headers = {"Cookie" => @cookie, "Origin" => @origin, "Accept" => "text/html"}
+      document = ->(response) { Integer(response.body[/data-desktop-document="(\d+)"/, 1]) }
+      previous = document.call(get("downloads", headers))
+      page = Net::HTTPUnprocessableEntity.new("1.1", "422", "Unprocessable Content")
+      page["Content-Type"] = "text/html; charset=utf-8"
+      def page.body = "<html lang=\"en\"><body>Try again</body></html>"
+      @catalog.define_singleton_method(:request) { |*| page }
+      failure = Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "document"))
+      assert_equal "422", failure.code
+      current = document.call(failure)
+      assert_operator current, :>, previous
+      assert_equal page.body, Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "empty")).body
+      assert_equal page.body, Net::HTTP.post(form, "", headers.merge("X-Faqieh-Turbo-Visit" => "true")).body
+      page = Net::HTTPOK.new("1.1", "200", "OK")
+      page["X-Faqieh-Desktop"] = "1"
+      page["Content-Type"] = "text/plain"
+      def page.body = "<html>Example</html>"
+      assert_equal page.body, Net::HTTP.get_response(form, headers).body
+      page["Content-Type"] = "text/html"
+      page["Content-Disposition"] = "attachment"
+      assert_equal page.body, Net::HTTP.get_response(form, headers).body
+      report = URI("#{@origin}/_desktop/displayed")
+      [previous, current].each do |number|
+        data = JSON.generate(id: "268454", version: "none", document: number, sequence: 1)
+        assert_equal number == current, JSON.parse(Net::HTTP.post(report, data, headers).body).fetch("accepted")
+      end
     ensure
       @profile.set("offline", "1")
     end
@@ -298,26 +335,26 @@ class WindowTest < DesktopTest
       page["Content-Type"] = "text/html"
       page["X-Faqieh-Desktop"] = "1"
       page.instance_variable_set(:@read, true)
-      page.body = "Live media"
+      page.body = "<html>Live media</html>"
       @catalog.define_singleton_method(:request) { |*| page }
       %w[none replacement audio-268454].each_with_index do |version, index|
         page["X-Faqieh-Audio-Version"] = version
         @profile.set("offline", "0")
         navigation = index.zero? ? headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true") : headers
         response = Net::HTTP.get_response(url, navigation)
-        assert_equal "Live media", response.body
+        assert_includes response.body, ">Live media</html>"
         assert_equal "strict-origin", response["Referrer-Policy"]
         # Reconnecting refreshes the account controls without changing the player.
         page["X-Faqieh-Audio-Version"] = version == "audio-268454" ? "none" : "audio-268454"
         refresh = headers.merge("Accept" => "*/*")
-        assert_equal "Live media", Net::HTTP.get_response(url, refresh).body
-        assert_equal "Live media", Net::HTTP.get_response(url, headers.merge("Sec-Fetch-Dest" => "empty")).body
+        assert_equal page.body, Net::HTTP.get_response(url, refresh).body
+        assert_equal page.body, Net::HTTP.get_response(url, headers.merge("Sec-Fetch-Dest" => "empty")).body
         prefetch = headers.merge("X-Faqieh-Turbo-Visit" => "true", "X-Sec-Purpose" => "prefetch")
-        assert_equal "Live media", Net::HTTP.get_response(url, prefetch).body
+        assert_equal page.body, Net::HTTP.get_response(url, prefetch).body
         # A morph can leave the old player mounted. Go offline before its
         # displayed POST arrives, or with that request lost altogether.
         turbo = headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
-        assert_equal "Live media", Net::HTTP.get_response(url, turbo).body
+        assert_equal page.body, Net::HTTP.get_response(url, turbo).body
         @profile.set("offline", "1")
         body = Net::HTTP.get_response(url, headers).body
         assert_equal (version == "audio-268454"), body.include?('data-study="268454"'), version

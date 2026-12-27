@@ -315,9 +315,10 @@ module Faqieh
       else
         @site.visit(req, res)
       end
-      # A background account refresh can redirect to another language or
-      # see a different recording without replacing the displayed page.
-      return unless res.status == 200 && navigation?(req)
+      return unless navigation?(req, res)
+      # A failed form submission (e.g. Devise's 422) replaces the document
+      # too. Only a successful page visit changes the language or recording.
+      return document(req, res) unless req.request_method == "GET" && res.status == 200
       if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
         @profile.set("language", utf8(lang)) unless @profile.language == lang
       end
@@ -357,14 +358,22 @@ module Faqieh
       end
     end
 
-    def navigation?(req)
-      return false unless req.request_method == "GET" && req["Accept"].to_s.include?("text/html")
+    def navigation?(req, res)
+      return false if req.request_method == "HEAD" || res.status.between?(300, 399)
+      return false unless res["Content-Type"].to_s.match?(%r{\Atext/html\s*(?:;|\z)}i)
+      return false if res["Content-Disposition"].to_s.match?(/\Aattachment\b/i)
       # The saved reader embeds live Notes and Bookmarks. Some webviews
       # omit Fetch Metadata, but these routes are always study frames.
       return false if STUDY.match?(req.path)
       return false if req["Turbo-Frame"] || req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
-      # Some webviews omit Fetch Metadata on the loopback origin.
-      req["Sec-Fetch-Dest"].to_s != "empty" || req["X-Faqieh-Turbo-Visit"] == "true"
+      # Account refreshes and Turbo both fetch HTML in the background.
+      # Only Turbo can install the response in the current document.
+      destination = req["Sec-Fetch-Dest"].to_s
+      unless destination == "document"
+        return false unless req["Accept"].to_s.include?("text/html")
+        return false unless destination.empty? || req["X-Faqieh-Turbo-Visit"] == "true"
+      end
+      res.body.to_s.match?(/<html[\s>]/i)
     end
 
     # WEBrick hands us byte strings, which SQLite would bind as blobs.
@@ -497,7 +506,7 @@ module Faqieh
       recent, version = @site.with_account { [@recent.dup, it] }
       view = View.new(library, @profile, online?, issue: @storage.issue, journal_path: @storage.journal_path, recent:, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
-      document(req, res) if navigation?(req) && res.body.match?(/<html[\s>]/i)
+      document(req, res) if navigation?(req, res)
     rescue WEBrick::HTTPStatus::NotFound
       # Back and Forward can point into a previous library or a removed download.
       query = params["q"] if %w[/speakers /channels /playlists].include?(path)

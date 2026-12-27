@@ -1,5 +1,25 @@
 (() => {
   if (window.faqiehDesktop || window.top !== window) return;
+  // A fallback reload keeps the original Turbo history. Back can move to
+  // another entry before either this deferred script or Turbo starts.
+  const navigation = performance.getEntriesByType('navigation')[0];
+  if (navigation?.type === 'reload') {
+    const address = href => {
+      const url = new URL(href);
+      url.searchParams.delete('desktop_recording');
+      return url.pathname + url.search;
+    };
+    const loaded = address(navigation.name);
+    function restore() {
+      if (window.Turbo || loaded === address(location.href)) return false;
+      document.documentElement.dataset.desktopReloading = '';
+      location.reload();
+      return true;
+    }
+    if (restore()) return;
+    window.addEventListener('popstate', restore);
+    document.addEventListener('DOMContentLoaded', () => window.removeEventListener('popstate', restore), {once:true});
+  }
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
@@ -698,7 +718,9 @@
   }, true);
   // A prefetched visit or Back can install a player without a new document
   // request. Opening a download must leave the last live recording intact.
-  let display = {document:Number(document.documentElement.dataset.desktopDocument), sequence:0};
+  // A page without a document number cannot confirm a Turbo replacement.
+  // Use zero so the visit stays current and takes the full-load fallback.
+  let display = {document:Number(document.documentElement.dataset.desktopDocument) || 0, sequence:0};
   const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
   const replacements = new WeakMap();
   let outgoingBody;
@@ -759,7 +781,7 @@
     }
     if (!current()) return false;
     pendingRecording(id, report.version);
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; report.document > 0 && attempt < 2; attempt++) {
       if (!current()) return false;
       try {
         const timeout = AbortSignal.timeout(2000);
