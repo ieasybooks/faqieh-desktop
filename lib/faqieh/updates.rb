@@ -50,12 +50,13 @@ module Faqieh
 
     def poll(manual: false)
       @lock.synchronize do
-        return if @status == :verification_failed
+        retry_verification = @status == :verification_failed
+        return if retry_verification && !manual
         return if @stopping || @startup || @thread&.alive? || !@online.call || [:development, :installing].include?(@status)
         now = Time.now.to_i
         return if !manual && (now < @retry_at || now - @profile.get("updates_at").to_i < 86_400)
         @status = :checking
-        @thread = Thread.new { check }
+        @thread = Thread.new { check(retry_verification) }
       end
     end
 
@@ -77,11 +78,11 @@ module Faqieh
       end
     end
 
-    # A linked or unregistered installation needs interactive Setup. Show
-    # the already verified installer without running it or closing the app.
+    # Linked, unregistered and relocated installations need interactive
+    # Setup. Reveal the verified installer without running it or quitting.
     def show_installer
       @lock.synchronize do
-        raise Release::Invalid unless @status == :installation_backup && @pending
+        raise Release::Invalid unless [:installation_backup, :reinstall].include?(@status) && @pending
         reveal(verified_package)
       end
     rescue SystemCallError, IOError, KeyError, ArgumentError
@@ -93,11 +94,11 @@ module Faqieh
         return if @status == :installing
         return if @status == :checking
         if @status == :verification_failed
-          load_pending
-          return if @status == :current
+          package = load_pending
+          return if [:current, :move_app, :reinstall].include?(@status)
         end
         raise Release::Invalid unless [:ready, :install_failed, *FOLDER_ISSUES].include?(@status) && @pending
-        package = verified_package
+        package ||= verified_package
         # Keep the window open and the verified package available for retry.
         # The updater checks again after the window and server have stopped.
         if (@blocked = installation_issue)
@@ -138,11 +139,15 @@ module Faqieh
 
     def read_receipt = Release.read(File.binread(receipt), @key, @platform)
 
+    def verify_package(path, entry) = Release.verify!(path, entry, @key)
+
     def verified_package
+      # Even if the receipt disappeared we still have the name from the
+      # signed manifest that supplied the current action.
+      package = File.join(@dir, @pending.fetch("name"))
       entry = read_receipt
       raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
-      package = File.join(@dir, entry["name"])
-      Release.verify!(package, entry, @key)
+      verify_package(package, entry)
       package
     rescue Release::Invalid, Errno::ENOENT, KeyError, ArgumentError
       discard_pending(package)
@@ -205,9 +210,10 @@ module Faqieh
       entry = read_receipt
       package = File.join(@dir, entry["name"])
       if Release.newer?(entry["version"], @current)
-        Release.verify!(package, entry, @key)
+        verify_package(package, entry)
         @pending = entry
         @status = pending_status
+        package
       elsif @startup
         @installed_package = package
       else
@@ -228,7 +234,7 @@ module Faqieh
       FileUtils.rm_f([receipt, package].compact)
     end
 
-    def check
+    def check(retry_verification)
       if @platform == "apt"
         policy, status = Open3.capture2(Device::HOST_ENV.merge("LC_ALL" => "C"), "apt-cache", "policy", "faqieh", err: File::NULL)
         candidate = policy[/Candidate: (\d+\.\d+\.\d+)\s*$/, 1]
@@ -243,13 +249,16 @@ module Faqieh
           download(envelope, entry)
         else
           @status = @pending ? pending_status : :current
+          load_pending if retry_verification
         end
       end
       @profile.set("updates_at", Time.now.to_i)
     rescue Interrupted
-      @status = @pending ? pending_status : :current
+      @status = retry_verification ? :verification_failed : :current
+      @status = pending_status if @pending
     rescue Release::Invalid, OpenSSL::OpenSSLError, Net::HTTPBadResponse, SocketError, SystemCallError, Timeout::Error, IOError, URI::InvalidURIError
-      @status = @pending ? pending_status : :error
+      @status = retry_verification ? :verification_failed : :error
+      @status = pending_status if @pending
       @retry_at = Time.now.to_i + 3600
     end
 

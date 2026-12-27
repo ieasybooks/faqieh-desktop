@@ -213,10 +213,18 @@ class FaqiehUpdate
                 message = arabic
                     ? "تعذّر إرجاع فقيه إلى مجلده الأصلي. توجد النسخة السابقة في المجلد الأول أدناه. لا تحذف أيًّا من هذه المجلدات حتى تعيد تثبيت فقيه ببرنامج التثبيت."
                     : "Faqieh could not return to its original folder. The first folder below contains the previous version. Do not delete any of these folders until you reinstall Faqieh with Setup.";
-            MessageBox(IntPtr.Zero, message + "\n\n" + String.Join("\n", kept), arabic ? "فقيه" : "Faqieh",
+            // Embed each path left to right, including paths with Arabic usernames.
+            var paths = arabic ? kept.ConvertAll(path => "\u202A" + path + "\u202C") : kept;
+            MessageBox(IntPtr.Zero, message + "\n\n" + String.Join("\n", paths), arabic ? "فقيه" : "Faqieh",
                 information | foreground | topmost | (arabic ? right | rtlReading : 0u));
         }
         return result;
+    }
+
+    static void Reopen(string exe)
+    {
+        try { Process.Start(exe); }
+        catch (Exception) { /* Still return the failure code and show any recovery instructions. */ }
     }
 
     static int Apply(string[] args)
@@ -233,7 +241,7 @@ class FaqiehUpdate
             // Files may have changed since the running app checked the folder.
             int check = CheckInstallation(root, false);
             if (check != 0) {
-                Process.Start(exe);
+                Reopen(exe);
                 return check;
             }
             bool moved = false;
@@ -265,14 +273,13 @@ class FaqiehUpdate
                         PointShortcutsAtBackup(root, backup);
                         kept.Add(backup);
                         if (Directory.Exists(incomplete)) kept.Add(incomplete);
-                        try { Process.Start(Path.Combine(backup, "Faqieh.exe")); }
-                        catch (Exception) { /* Still show the recovery instructions and backup path. */ }
+                        Reopen(Path.Combine(backup, "Faqieh.exe"));
                         return 6;
                     }
                     RestoreVersion(root);
                     Cleanup(incomplete);
                 }
-                Process.Start(exe);
+                Reopen(exe);
                 return 5;
             }
             Cleanup(backup);

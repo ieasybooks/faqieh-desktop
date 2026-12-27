@@ -1,21 +1,26 @@
-let language, markup, dialogNumber = 0;
+let templatesCache, dialogNumber = 0;
 
 function templates(signal) {
-  if (language !== document.documentElement.lang || !markup) {
-    language = document.documentElement.lang;
+  const language = document.documentElement.lang;
+  // A dialog must not share an unfinished request that a departing
+  // navigation can cancel. Completed markup is reusable by either caller.
+  if (templatesCache?.language !== language || (templatesCache.signal && templatesCache.signal !== signal)) {
+    const entry = {language, signal};
+    templatesCache = entry;
     // The module can finish loading during a provisional navigation.
     // As with state polls, let WebKit start the request until we abort it.
-    markup = fetch('/_desktop/chrome', {signal, keepalive:true}).then(async response => {
+    entry.markup = fetch('/_desktop/chrome', {signal, keepalive:true}).then(async response => {
       if (!response.ok) throw new Error('Desktop controls unavailable');
       const content = document.createElement('template');
       content.innerHTML = await response.text();
+      entry.signal = null;
       return content.content;
     }).catch(error => {
-      markup = null;
+      if (templatesCache === entry) templatesCache = null;
       throw error;
     });
   }
-  return markup;
+  return templatesCache.markup;
 }
 
 export async function navigation(state, signal) {
@@ -90,7 +95,7 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
   const $ = selector => document.querySelector(selector);
   const output = $('[data-update-status]');
   const advice = {
-    verification_failed: text('تعذّرت قراءة التحديث المنزّل. أعد المحاولة للتحقق منه قبل التثبيت.','Could not read the downloaded update. Retry to verify it before installation.'),
+    verification_failed: text('تعذّر فحص ملفات التحديث. أعد المحاولة للتحقّق منها قبل التثبيت.','Could not read the update files. Retry to verify them before installation.'),
     install_failed: text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.'),
     installation_files: text('انقل أي مكتبات أو ملفات شخصية من مجلد تثبيت فقيه إلى مكان آخر، ثم أعد المحاولة.','Move any libraries or personal files out of the Faqieh installation folder, then retry.'),
     installation_backup: text('مجلد التثبيت رابط أو قائمة ملفاته مفقودة. أغلق فقيه وشغّل برنامج التثبيت للاحتفاظ بنسخة احتياطية وإعادة التثبيت.','The installation folder is a link or its file list is missing. Close Faqieh and run Setup to keep a backup and reinstall.'),
@@ -115,7 +120,7 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
     const candidate = update.status === 'apt' && update.available ? ' · ' + update.available : '';
     output.textContent = failed || move || reopen || update.status === 'ready' ? update.version : update.version + ' · ' + labels[update.status] + candidate;
     const check = $('[data-update-check]');
-    check.hidden = ['development','apt','ready','installing','restart','verification_failed'].includes(update.status);
+    check.hidden = ['development','apt','ready','installing','restart'].includes(update.status);
     check.disabled = !online || update.status === 'checking';
   }
   const ready = $('#desktop-update');
@@ -136,14 +141,14 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
     : move ? destination : failed ? failure : text('تحديث فقيه جاهز','Faqieh update ready') + ' · ' + update.available;
   if (output) output.after(notice);
   else document.body.append(notice);
-  if (move || reopen) return;
-  if (update.status === 'installation_backup') {
+  if (update.status === 'installation_backup' || update.status === 'reinstall') {
     const show = document.createElement('button');
     show.dataset.showInstaller = '';
     show.textContent = text('عرض برنامج التثبيت في المجلد','Show Setup in folder');
     notice.append(show);
     return;
   }
+  if (move || reopen) return;
   const restart = document.createElement('button');
   restart.dataset.installUpdate = '';
   restart.textContent = failed ? text('إعادة محاولة التثبيت','Retry installation') : text('إعادة التشغيل والتحديث','Restart and update');

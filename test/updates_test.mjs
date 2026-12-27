@@ -54,4 +54,22 @@ test('Windows update refusals explain the remedy and give feedback on every retr
   const retry = notice.button;
   appUpdate({status:'verification_failed', available:null}, false, options);
   assert.equal(notice.button, retry);
+  appUpdate({status:'reinstall', available:'0.0.2'}, false, options);
+  assert.match(notice.textContent, /default folder/);
+  assert.equal(notice.button.dataset.showInstaller, '');
+  assert.equal(notice.button.dataset.installUpdate, undefined);
+});
+
+test('a manual check is available online after a read failure', t => {
+  const check = {}, output = {after() {}};
+  globalThis.document = {
+    querySelector:selector => ({'[data-update-status]':output, '[data-update-check]':check})[selector],
+    createElement:() => ({dataset:{}, setAttribute(){}, append(){}})
+  };
+  t.after(() => delete globalThis.document);
+  for (const online of [false, true]) {
+    appUpdate({status:'verification_failed', version:'0.0.1'}, online, {text:(_, en) => en});
+    assert.equal(check.hidden, false);
+    assert.equal(check.disabled, !online);
+  }
 });

@@ -192,6 +192,12 @@ class UpdatesTest < DesktopTest
     updates = trial
     updates.poll.join
     locked = Class.new(Trial) do
+      attr_reader :checks
+      def verify_package(*)
+        @checks = @checks.to_i + 1
+        super
+      end
+
       def read_receipt
         return super if @retried
         @retried = true
@@ -203,6 +209,7 @@ class UpdatesTest < DesktopTest
     assert_nil reopened.launched
     reopened.install
     assert_equal updates.package, reopened.launched
+    assert_equal 1, reopened.checks
     assert_equal :installing, reopened.state[:status]
     installed = locked.new(@profile, online: -> { false }, platform: "windows-x86_64", current: "0.0.2", key: @key)
     assert_equal :verification_failed, installed.state[:status]
@@ -210,6 +217,52 @@ class UpdatesTest < DesktopTest
     assert_equal :current, installed.state[:status]
     assert_nil installed.launched
     assert_empty Dir.children(File.join(@dir, "updates"))
+  end
+
+  def test_manual_check_recovers_from_unreadable_update_files_without_losing_offline_retry
+    updates = trial
+    updates.poll.join
+    locked = Class.new(Trial) do
+      def read_receipt = raise(Errno::EACCES)
+    end
+    reopened = locked.new(@profile, online: -> { true }, platform: "windows-x86_64", key: @key)
+    reopened.requests = []
+    reopened.manifest = "unavailable"
+    assert_nil reopened.poll
+    reopened.poll(manual: true).join
+    assert_equal :verification_failed, reopened.state[:status]
+    assert File.exist?(File.join(@dir, "updates", updates.package))
+    reopened.manifest, reopened.package = @manifest, updates.package
+    reopened.poll(manual: true).join
+    assert_equal :ready, reopened.state[:status]
+    assert_equal 3, reopened.requests.size
+    assert_nil reopened.launched
+  end
+
+  def test_a_temporary_lock_on_the_installer_allows_verified_retry_offline
+    updates = trial
+    updates.poll.join
+    @online = false
+    updates.define_singleton_method(:verify_package) { |*| raise Errno::EACCES }
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_equal :ready, updates.state[:status]
+    assert_nil updates.launched
+    updates.singleton_class.remove_method(:verify_package)
+    updates.install
+    assert_equal updates.package, updates.launched
+    assert_equal 2, updates.requests.size
+  end
+
+  def test_missing_receipt_discards_only_the_installer_named_by_the_verified_manifest
+    updates = trial
+    updates.poll.join
+    folder = File.join(@dir, "updates")
+    File.delete(File.join(folder, "verified.json"))
+    File.write(File.join(folder, "personal.exe"), "keep")
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_equal :error, updates.state[:status]
+    assert_nil updates.launched
+    assert_equal ["personal.exe"], Dir.children(folder)
   end
 
   def test_reopening_discards_a_corrupt_package_named_by_a_signed_receipt
@@ -341,6 +394,10 @@ class UpdatesTest < DesktopTest
     updates = trial
     updates.poll.join
     assert_equal :reinstall, updates.state[:status]
+    @online = false
+    updates.show_installer
+    assert_equal File.join(@dir, "updates", updates.package), updates.revealed
+    assert_nil updates.launched
     ENV["WERB_ROOT"] = File.join(@dir, "Programs", "Faqieh")
     assert_equal :ready, trial.state[:status]
   ensure
