@@ -34,6 +34,24 @@
     },
     { once: true, signal: early.signal }
   )
+  // WebKit can report the requested time on seeking, then finish a
+  // paused scrub at the old clock. Follow that first scrub across the
+  // controller handoff, without retrying a retry or a superseded seek.
+  const trackScrub = (audio, seeking) => {
+    const time = audio.currentTime
+    const source = audio.currentSrc
+    const scrub = (audio.faqiehPausedScrub = new AbortController())
+    scrub.signal.addEventListener('abort', () => delete audio.faqiehPausedScrub, { once: true })
+    const finish = (event) => {
+      if (event === seeking || (event.type === 'seeked' && audio.seeking)) return
+      scrub.abort()
+      if (event.type !== 'seeked' || !audio.isConnected || !audio.paused || audio.error) return
+      if (audio.currentSrc === source && Math.abs(audio.currentTime - time) > 0.05) audio.currentTime = time
+    }
+    for (const type of ['seeking', 'seeked', 'play', 'emptied', 'error']) {
+      audio.addEventListener(type, finish, { signal: scrub.signal })
+    }
+  }
   const capture = (event) => {
     const audio = event.target
     if (!(audio instanceof HTMLAudioElement)) return
@@ -70,6 +88,10 @@
         audio.faqiehOpeningAtEnd = true
       }
       delete audio.faqiehOpeningSeek
+      if (audio.faqiehNativeStart === 'play' && audio.paused && audio.seeking && !audio.ended) {
+        audio.faqiehNativeStart = 'seeking'
+        trackScrub(audio, event)
+      }
       // The first library poll consumes this position for Video and sign-in.
       if (!audio.faqiehListening) audio.faqiehPendingSeek = audio.currentTime
     }
