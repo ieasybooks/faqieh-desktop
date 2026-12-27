@@ -46,10 +46,14 @@ test('the live navbar keeps ordinary anchors on sign-in', t => {
 
 test('sign-out waits for live progress and proceeds even if the save fails', async t => {
   const document = new EventTarget();
+  document.documentElement = {dataset:{}};
   const location = new URL('http://localhost/en/media/1');
   document.action = new URL('/en/users/sign_out', location).href;
   const calls = [];
-  document.addEventListener('faqieh:signed-out', () => calls.push('locked'));
+  document.addEventListener('faqieh:signed-out', () => {
+    // No privacy listener has been installed in this document yet.
+    calls.push('privacyLock' in document.documentElement.dataset ? 'locked' : 'exposed');
+  });
   location.replace = path => calls.push(path);
   Object.assign(globalThis, {document, location, window:{}});
   t.after(() => {
@@ -57,6 +61,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
   });
   installAccount({send: async action => calls.push(action), depart:() => { calls.push('depart'); return () => true; }, warn:assert.fail});
   for (const failure of [false, true]) {
+    delete document.documentElement.dataset.privacyLock;
     const save = Promise.withResolvers();
     document.addEventListener('faqieh:before-signout', event => {
       calls.push('save');
@@ -180,6 +185,7 @@ test('the sign-in context menu keeps a local draft out of the return address', t
 
 test('Back during a sign-out POST keeps the newer navigation on success and failure', async t => {
   const document = new EventTarget();
+  document.documentElement = {dataset:{}};
   const location = new URL('http://localhost/en/search');
   document.action = new URL('/en/users/sign_out', location).href;
   location.replace = assert.fail;
@@ -190,6 +196,7 @@ test('Back during a sign-out POST keeps the newer navigation on success and fail
   let post, current, warnings = 0;
   installAccount({send:() => post.promise, depart:() => () => current, resumePolling:assert.fail, warn:() => warnings++});
   for (const failed of [false, true]) {
+    delete document.documentElement.dataset.privacyLock;
     current = true;
     post = Promise.withResolvers();
     document.dispatchEvent(new Event('submit', {cancelable:true}));
@@ -198,6 +205,7 @@ test('Back during a sign-out POST keeps the newer navigation on success and fail
     if (failed) post.reject(new Error('offline'));
     else post.resolve();
     await new Promise(setImmediate);
+    assert.equal('privacyLock' in document.documentElement.dataset, !failed);
   }
   assert.equal(warnings, 1);
 });

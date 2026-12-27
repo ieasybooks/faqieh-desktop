@@ -78,7 +78,11 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     try {
       await send('signout');
       window.Turbo?.cache.clear();
-      if (document.body === body) document.dispatchEvent(new Event('faqieh:signed-out'));
+      if (document.body === body) {
+        // The privacy module may still be loading when sign-out finishes.
+        document.documentElement.dataset.privacyLock = '';
+        document.dispatchEvent(new Event('faqieh:signed-out'));
+      }
       if (ownsDeparture()) location.replace('/_desktop/home');
     } catch (error) {
       if (ownsDeparture()) resumePolling();
