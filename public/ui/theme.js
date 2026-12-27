@@ -53,7 +53,7 @@
       delete audio.faqiehOpeningAtEnd
     }
     if (action === 'seeking') {
-      if (audio.faqiehOpeningSeek >= audio.duration && audio.currentTime === audio.duration) {
+      if (audio.faqiehOpeningSeek >= audio.duration && Math.abs(audio.currentTime - audio.duration) < 0.001) {
         audio.faqiehOpeningAtEnd = true
       }
       delete audio.faqiehOpeningSeek
