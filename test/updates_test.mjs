@@ -18,6 +18,7 @@ test('Windows update refusals explain the remedy and give feedback on every retr
   for (const [status, advice] of [
     ['installation_files', /Move any libraries or personal files/],
     ['installation_backup', /keep a backup and reinstall/],
+    ['install_space', /Free up disk space/],
     ['inspection_failed', /Run Faqieh Setup again/]
   ]) {
     const update = {status, available:'0.0.2', folder};
@@ -40,7 +41,7 @@ test('Windows update refusals explain the remedy and give feedback on every retr
     assert.ok(message.includes(folder));
     notice.remove();
     appUpdate(update, false, {...options, text:ar => ar});
-    assert.match(notice.textContent, /مجلد/);
+    assert.match(notice.textContent, status === 'install_space' ? /مساحة/ : /مجلد/);
     assert.ok(notice.textContent.includes('\u2066' + folder + '\u2069'));
   }
   appUpdate({status:'ready', available:'0.0.2'}, true, options);
@@ -78,4 +79,12 @@ test('a manual check is available online after a read failure', t => {
   appUpdate({status:'current', version:'0.0.1'}, true, {text:(_, en) => en});
   assert.equal(preserved.hidden, true);
   assert.ok(!output.textContent.includes('/profile/updates'));
+  for (const [status, en, ar] of [['space', /Free up disk space/, /مساحة/], ['deferred', /unmetered/, /غير محدود/]]) {
+    appUpdate({status, version:'0.0.1'}, true, {text:(_, english) => english});
+    assert.match(output.textContent, en);
+    assert.equal(check.hidden, false);
+    assert.equal(check.disabled, false);
+    appUpdate({status, version:'0.0.1'}, true, {text:arabic => arabic});
+    assert.match(output.textContent, ar);
+  }
 });

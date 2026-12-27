@@ -97,6 +97,7 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
   const advice = {
     verification_failed: text('تعذّر فحص ملفات التحديث. أعد المحاولة للتحقّق منها قبل التثبيت.','Could not read the update files. Retry to verify them before installation.'),
     install_failed: text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.'),
+    install_space: text('حرّر مساحة على القرص ثم أعد محاولة تثبيت التحديث.','Free up disk space, then retry installation.'),
     installation_files: text('انقل أي مكتبات أو ملفات شخصية من مجلد تثبيت فقيه إلى مكان آخر، ثم أعد المحاولة.','Move any libraries or personal files out of the Faqieh installation folder, then retry.'),
     installation_backup: text('مجلد التثبيت رابط أو قائمة ملفاته مفقودة. أغلق فقيه وشغّل برنامج التثبيت للاحتفاظ بنسخة احتياطية وإعادة التثبيت.','The installation folder is a link or its file list is missing. Close Faqieh and run Setup to keep a backup and reinstall.'),
     inspection_failed: text('تعذّر فحص مجلد التثبيت. شغّل برنامج تثبيت فقيه مجددًا لإصلاح التطبيق.','Could not check the installation folder. Run Faqieh Setup again to repair the app.')
@@ -113,6 +114,8 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
       apt: text('يتولّى مدير تحديثات النظام تحديث فقيه.','Your system updater manages Faqieh updates.'),
       current: text('لديك أحدث إصدار.','Faqieh is up to date.'),
       checking: text('جارٍ التحقق من التحديثات…','Checking for updates…'),
+      deferred: text('سيُستأنف التحقق من التحديثات عند توفر اتصال غير محدود.','Updates will resume on an unmetered connection.'),
+      space: text('حرّر مساحة على القرص ثم أعد التحقق من التحديثات.','Free up disk space, then check for updates again.'),
       development: text('نسخة تجريبية','Development build'),
       error: text('تعذّر إكمال التحديث. أعد المحاولة.','Update failed. Try again.'),
       installing: text('جارٍ تثبيت التحديث…','Installing update…')

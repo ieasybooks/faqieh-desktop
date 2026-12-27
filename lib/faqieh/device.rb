@@ -41,6 +41,7 @@ module Faqieh
           flags = 0x8 | (replace ? 0x1 : 0)
           return if MoveFileExW(*paths, flags) != 0
           error = FFI::LastError.winapi_error
+          raise Errno::ENOENT if [2, 3].include?(error)
           raise Errno::EEXIST if [80, 183].include?(error) || (!replace && (File.symlink?(target) || File.exist?(target)))
           raise Errno::EACCES if [5, 19, 32, 33].include?(error)
           raise Errno::ENOSPC if [39, 112, 1295].include?(error)

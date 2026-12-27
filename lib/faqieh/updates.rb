@@ -2,6 +2,7 @@ require "fileutils"
 require "open3"
 require "securerandom"
 require "net/http"
+require "tempfile"
 require_relative "release"
 require_relative "device"
 require_relative "download_space"
@@ -28,9 +29,11 @@ module Faqieh
       @lock = Mutex.new
       @status = @platform == "apt" ? :apt : @key ? :current : :development
       @retry_at = 0
+      @lock_delay = 60
       clear_window_requests if @platform.start_with?("windows")
       if @key && @platform != "apt"
         @installers = cleanup_receipts
+        clear_old_staging
         load_pending
         check_preserved_files
       end
@@ -62,7 +65,14 @@ module Faqieh
         return if retry_verification && !manual
         return if @stopping || @startup || @thread&.alive? || !@online.call || [:development, :installing].include?(@status)
         now = Time.now.to_i
-        return if !manual && (@metered.call || now < @retry_at || now - @profile.get("updates_at").to_i < 86_400)
+        unless manual
+          return if now < @retry_at || (@retry_at.zero? && now - @profile.get("updates_at").to_i < 86_400)
+          # apt-cache reads the local package lists without downloading.
+          if @platform != "apt" && @metered.call
+            @status = :deferred unless @pending
+            return
+          end
+        end
         @status = :checking
         @thread = Thread.new { check(retry_verification, manual) }
       rescue SQLite3::Exception
@@ -85,7 +95,10 @@ module Faqieh
         return unless @startup
         if /\A[0-9a-f]{32}\z/.match?(@startup)
           File.write(File.join(@profile.directory, "tmp", "started-#{@startup}"), "")
-          clear_receipt(@installed_package) if @installed_package
+          # Hashing a large retired package must not delay the first
+          # state response. The normal updater worker excludes checks
+          # during cleanup and is joined before the profile closes.
+          @thread = Thread.new { clear_receipt } if @installed_package
         end
         @startup = nil
       end
@@ -107,8 +120,10 @@ module Faqieh
         raise Release::Invalid unless @preserved && File.lstat(@dir).directory?
         command = if @platform.start_with?("windows")
           [File.join(ENV.fetch("SystemRoot"), "explorer.exe"), @dir.tr("/", "\\")]
-        else
+        elsif @platform.start_with?("macos")
           ["/usr/bin/open", @dir]
+        else
+          [Device::HOST_ENV, "xdg-open", @dir]
         end
         Process.detach(Process.spawn(*command))
       end
@@ -124,7 +139,7 @@ module Faqieh
           package = load_pending
           return if [:current, :move_app, :reinstall].include?(@status)
         end
-        raise Release::Invalid unless [:ready, :install_failed, *FOLDER_ISSUES].include?(@status) && @pending
+        raise Release::Invalid unless [:ready, :install_failed, :install_space, *FOLDER_ISSUES].include?(@status) && @pending
         package ||= verified_package
         # Keep the window open and the verified package available for retry.
         # The updater checks again after the window and server have stopped.
@@ -136,10 +151,10 @@ module Faqieh
         begin
           @profile.set("install_target", @pending["version"])
           launch(package, @pending)
-        rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError, SQLite3::Exception
+        rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError, SQLite3::Exception => error
           # A launch failure says nothing about the package. Allow an
           # offline retry, which will verify the installer again.
-          @status = :install_failed
+          @status = DownloadSpace::FULL.any? { error.is_a?(it) } ? :install_space : :install_failed
           clear_target
           raise Release::Invalid
         end
@@ -185,7 +200,7 @@ module Faqieh
       verify_package(package, entry)
       package
     rescue Release::Invalid, Errno::ENOENT, KeyError, ArgumentError
-      discard_pending(package)
+      discard_pending
       raise Release::Invalid
     rescue SystemCallError, IOError
       # A scanner can temporarily hold the receipt or the installer. Leave
@@ -193,10 +208,10 @@ module Faqieh
       raise Release::Invalid
     end
 
-    def discard_pending(package)
+    def discard_pending
       @pending = @blocked = nil
       @status = :error
-      clear_receipt(package)
+      clear_receipt
     end
 
     def reveal(package)
@@ -267,26 +282,26 @@ module Faqieh
       elsif @startup
         @installed_package = package
       else
-        clear_receipt(package)
+        clear_receipt
         @status = :current
       end
     rescue Errno::ENOENT
       if package || @status == :verification_failed
-        discard_pending(package)
+        discard_pending
       else
         cleanup_installers
         @status = :current if @status == :checking
       end
     rescue Release::Invalid
-      discard_pending(package)
+      discard_pending
     rescue SystemCallError, IOError
       @status = :verification_failed
     end
 
-    def clear_receipt(package)
+    def clear_receipt
       clear_target
       FileUtils.rm_f(receipt)
-      cleanup_installers(retiring: package)
+      cleanup_installers
     end
 
     def check(retry_verification, manual)
@@ -308,14 +323,25 @@ module Faqieh
           @status = @pending ? pending_status : :current
         end
       end
+      @retry_at = 0
+      @lock_delay = 60
       @profile.set("updates_at", Time.now.to_i)
     rescue SQLite3::Exception
       # A failed timestamp write after publication must not hide the update.
       @status = retry_verification ? :verification_failed : :error if @status == :checking
       @retry_at = Time.now.to_i + 3600
     rescue Interrupted
-      @status = retry_verification ? :verification_failed : :current
+      @status = retry_verification ? :verification_failed : :deferred
       @status = pending_status if @pending
+    rescue Errno::EACCES, Errno::EPERM, Errno::EBUSY
+      @status = retry_verification ? :verification_failed : :error
+      @status = pending_status if @pending
+      @retry_at = Time.now.to_i + @lock_delay
+      @lock_delay = [@lock_delay * 2, 3600].min
+    rescue *DownloadSpace::FULL
+      @status = retry_verification ? :verification_failed : :space
+      @status = pending_status if @pending
+      @retry_at = Time.now.to_i + 3600
     rescue Release::Invalid, OpenSSL::OpenSSLError, Net::HTTPBadResponse, SocketError, SystemCallError, Timeout::Error, IOError, URI::InvalidURIError
       @status = retry_verification ? :verification_failed : :error
       @status = pending_status if @pending
@@ -345,8 +371,9 @@ module Faqieh
       save_cleanup_receipts
     end
 
-    def cleanup_installers(retiring: nil)
+    def cleanup_installers
       removed = @installers.reject! do |envelope|
+        retry_duplicates = false
         entry = Release.read(envelope, @key, @platform)
         retry_duplicates = cleanup_duplicates(entry)
         next false if block_given? && !yield(entry["name"])
@@ -358,11 +385,11 @@ module Faqieh
           File.unlink(file) if installer_identity(file) == identity
         rescue Release::Invalid
           # A receipt proves the expected name, not the current contents.
-          preserve_package(file, identity, different: true) if file == retiring
+          preserve_package(file, identity, different: true)
         end
         !retry_duplicates
       rescue Errno::ENOENT, Release::Invalid
-        true # Gone or replaced. Never delete unrelated bytes.
+        !retry_duplicates # Gone or replaced. A locked duplicate may still need verification.
       rescue SystemCallError, IOError
         false # A scanner may still hold the file. Retry on the next launch.
       end
@@ -446,61 +473,126 @@ module Faqieh
       end
     end
 
+    # Prior builds used the release name for their exclusive staging file.
+    # Only remove our own temporary names, never a link or a directory.
+    def clear_old_staging
+      Dir.glob("Faqieh-*.part", base: @dir) do |name|
+        version = name[/\AFaqieh-(\d+\.\d+\.\d+)-/, 1]
+        next unless version && Release::VERSION.match?(version)
+        next unless name == "#{Release.files(version)[@platform]}.part"
+        path = File.join(@dir, name)
+        File.unlink(path) if File.lstat(path).file?
+      rescue SystemCallError
+        next
+      end
+      # Setup may have been run manually while publication was blocked.
+      path = File.join(@dir, "installer.part")
+      identity = installer_identity(path)
+      return unless identity
+      @installers.each do |envelope|
+        entry = Release.read(envelope, @key, @platform)
+        next if Release.newer?(entry["version"], @current)
+        next unless inspect_installer(path, entry) == :verified
+        File.unlink(path) if installer_identity(path) == identity
+        break
+      rescue Release::Invalid
+        next
+      end
+    rescue SystemCallError, IOError, Release::Invalid
+      # A scanner can hold the previous download across restarts.
+    end
+
     def available_space = Device.free_bytes(@dir)
 
-    def download(envelope, entry, manual)
-      FileUtils.mkdir_p(@dir, mode: 0o700)
-      package = File.join(@dir, entry["name"])
-      staged = File.join(@dir, "installer.part")
-      existing = installer_identity(package)
-      status = inspect_installer(package, entry) if existing
-      reuse = status == :verified
-      # A Windows scanner can block the final rename. Retain at most one
-      # staged installer and verify it against this check's signed manifest.
-      unless reuse || (installer_identity(staged) && inspect_installer(staged, entry) == :verified)
-        FileUtils.rm_f(staged)
-        raise Interrupted if !manual && @metered.call
-        raise Errno::ENOSPC if available_space < entry["bytes"] + DownloadSpace::HEADROOM
-        uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
-        stage(staged) do |output|
+    def with_headroom(bytes)
+      begin
+        raise Errno::ENOSPC if available_space < bytes + DownloadSpace::HEADROOM
+      rescue Device::SpaceUnavailable
+        # If the volume cannot report free space, hold the reserve for
+        # the duration of the write. The filesystem enforces the quota.
+        return Tempfile.create("headroom", @dir) do |file|
+          DownloadSpace.write_blocks(file, DownloadSpace::HEADROOM)
+          yield
+        end
+      end
+      yield
+    end
+
+    def staging_path(package)
+      path = File.join(@dir, "installer.part")
+      installer_identity(path)
+      path
+    rescue Release::Invalid
+      # A link or a folder occupies the usual staging name.
+      installer_identity(package + ".part")
+      package + ".part"
+    end
+
+    def stage_installer(path, entry, manual)
+      if installer_identity(path)
+        case inspect_installer(path, entry)
+        when :verified then return
+        when :unreadable then raise Errno::EACCES
+        end
+      end
+      FileUtils.rm_f(path)
+      raise Interrupted if !manual && @metered.call
+      uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
+      discard = true
+      with_headroom(entry["bytes"]) do
+        stage(path) do |output|
           fetch(uri, entry["bytes"]) do |chunk|
             raise Interrupted if !manual && @metered.call
             output.write(chunk)
           end
         end
-        Release.verify!(staged, entry, @key)
       end
-      stage(receipt + ".part") { |output| output.write(envelope) }
+      # A scanner can open a completed download before its first read.
+      # Retain it for verification on retry, never for unchecked use.
+      discard = false
+      begin
+        verify_package(path, entry)
+      rescue Release::Invalid
+        discard = true
+        raise
+      end
+    ensure
+      FileUtils.rm_f(path) if discard
+    end
+
+    def download(envelope, entry, manual)
+      FileUtils.mkdir_p(@dir, mode: 0o700)
+      package = File.join(@dir, entry["name"])
+      existing = installer_identity(package)
+      status = inspect_installer(package, entry) if existing
+      reuse = status == :verified
+      # A Windows scanner can block the final rename. Retain at most one
+      # staged installer and verify it against this check's signed manifest.
+      unless reuse
+        staged = staging_path(package)
+        stage_installer(staged, entry, manual)
+      end
       # Record the new package before publishing it. A crash on either
       # side of the receipt rename is recoverable on the next launch.
       remember_installer(envelope)
+      stage(receipt + ".part") { |output| output.write(envelope) }
       raise Release::Invalid unless installer_identity(package) == existing
       unless reuse
         # A power loss can leave an incomplete installer without a receipt.
         # Keep unrecognized bytes under a separate, non-executable name.
-        begin
-          preserve_package(package, existing, different: status == :different) if existing
-          Device.publish_file(staged, package)
-        rescue Errno::EACCES, Errno::EPERM, Errno::EBUSY
-          keep_staged = true
-          raise
-        end
+        preserve_package(package, existing, different: status == :different) if existing
+        Device.publish_file(staged, package)
+        published = true
         sync_folder
       end
-      begin
-        publish_receipt
-      rescue SystemCallError, IOError
-        # Do not discard a same-version installer named by a locked receipt.
-        cleanup_installers { |name| name == entry["name"] } unless existing
-        raise
-      end
+      # If the receipt is locked the old one remains authoritative. Leave
+      # the new package for the next check to verify and reuse.
+      publish_receipt
       cleanup_installers { |name| name != entry["name"] }
       @pending = entry
       @status = pending_status
-    rescue Device::SpaceUnavailable
-      raise IOError, "Cannot check update storage"
     ensure
-      FileUtils.rm_f(staged) if staged && !keep_staged
+      FileUtils.rm_f(staged) if published
       FileUtils.rm_f(receipt + ".part") if package
       check_preserved_files
     end
