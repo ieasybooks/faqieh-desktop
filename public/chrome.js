@@ -3,7 +3,9 @@ let language, markup, dialogNumber = 0;
 function templates(signal) {
   if (language !== document.documentElement.lang || !markup) {
     language = document.documentElement.lang;
-    markup = fetch('/_desktop/chrome', {signal}).then(async response => {
+    // The module can finish loading during a provisional navigation.
+    // As with state polls, let WebKit start the request until we abort it.
+    markup = fetch('/_desktop/chrome', {signal, keepalive:true}).then(async response => {
       if (!response.ok) throw new Error('Desktop controls unavailable');
       const content = document.createElement('template');
       content.innerHTML = await response.text();

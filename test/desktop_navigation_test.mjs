@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {navigation} from '../public/chrome.js';
 
 // Run the deferred script with the separate controls modules stubbed out.
 const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'utf8').replaceAll('import(', 'load(');
@@ -51,6 +52,27 @@ test('a failed Turbo script leaves Back protected even after DOMContentLoaded', 
   assert.equal(page.requests[0].signal.aborted, true);
   assert.equal(page.frame.disabled, true);
   assert.equal(page.dataset.desktopReloading, '');
+});
+
+test('provisional navigation permits the controls request but recovery can still cancel it', async t => {
+  const header = {isConnected:true, querySelector:() => null, append:assert.fail};
+  globalThis.document = {
+    documentElement:{lang:'en'}, querySelector:() => header,
+    createElement:() => ({content:{querySelector:assert.fail}})
+  };
+  t.after(() => delete globalThis.document);
+  const controller = new AbortController();
+  const response = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', (path, options) => {
+    assert.equal(path, '/_desktop/chrome');
+    assert.equal(options.keepalive, true);
+    assert.equal(options.signal, controller.signal);
+    return response.promise;
+  });
+  const pending = navigation({online:true}, controller.signal);
+  controller.abort();
+  response.resolve({ok:true, text:async () => ''});
+  await pending;
 });
 
 test('a second traversal can supersede the corrective reload, even after a navigation abort', () => {
