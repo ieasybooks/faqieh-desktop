@@ -160,9 +160,10 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
     let retried = false;
     audio.addEventListener('seeked', () => {
       if (audio.seeking) return;
-      // WebKit can finish at the previous end without another seeking
-      // event. Retry once, only while this is still the selected passage.
-      if (audio.ended && !retried && audio.isConnected !== false) {
+      // WebKit can finish at the old end or its automatic rewind to zero
+      // without another seeking event. A user scrub cancels above.
+      const stale = audio.ended || (target > 0 && audio.currentTime === 0);
+      if (stale && !retried && audio.isConnected !== false) {
         retried = true;
         audio.currentTime = target;
         if (audio.seeking) return;
@@ -193,7 +194,8 @@ export async function playAt(audio, position) {
   watchPendingPlay(audio, true);
   // Playing while WebKit is still seeking away from the end can replay
   // the old end event and rewind to zero instead of the selected passage.
-  const fromEnd = audio.paused && (audio.ended || replacingSeek) && position < audio.duration;
+  const rewound = !audio.paused && audio.currentTime === 0 && position > 0;
+  const fromEnd = (audio.ended || rewound || replacingSeek) && position < audio.duration;
   audio.currentTime = position;
   if (fromEnd && audio.seeking) {
     if (!await waitForMedia(audio, {target:position})) return;

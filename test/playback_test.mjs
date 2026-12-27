@@ -424,6 +424,25 @@ test('WebKit completing the new seek at the old end gets one retry within the sa
   }
 });
 
+test('a passage can replace an automatic rewind that is already playing at zero', async () => {
+  for (const scrub of [false,true]) {
+    const audio = endedPlayer();
+    Object.assign(audio, {paused:false, currentTime:0, seeking:false});
+    const pending = playAt(audio, 9);
+    audio.dispatchEvent(new Event('seeking'));
+    audio.currentTime = 0;
+    if (scrub) audio.dispatchEvent(new Event('seeking'));
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    assert.equal(audio.currentTime, scrub ? 0 : 9);
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await pending;
+    assert.equal(audio.plays, 0);
+    assert.equal(audio.paused, false);
+  }
+});
+
 test('a late seek from the end cannot override another action or restart a closed player', async () => {
   for (const action of ['pause','play','error','emptied','faqieh:audio-deactivate','scrub','end','cancel','disconnect','passage']) {
     const audio = endedPlayer();
