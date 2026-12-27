@@ -72,8 +72,12 @@
 [data-manual]:checked { justify-content: flex-end; background: var(--color-primary); }
 .dark [data-manual]:checked { background: var(--color-accent); }
 .dark [data-manual]:checked::before { background: var(--color-background); }
-#desktop-notice { position: fixed; inset-block-end: 32px; inset-inline-start: 50%; translate: -50% 0; z-index: 100; border-radius: 20px; padding: 10px 20px; background: var(--color-foreground); color: var(--color-background); }
-[dir=rtl] #desktop-notice { translate: 50% 0; }
+#desktop-notice, #desktop-stay { position: fixed; inset-block-end: 32px; inset-inline-start: 50%; translate: -50% 0; z-index: 100; border-radius: 20px; padding: 10px 20px; background: var(--color-foreground); color: var(--color-background); }
+[dir=rtl] :is(#desktop-notice, #desktop-stay) { translate: 50% 0; }
+#desktop-stay { inset-block-end: auto; inset-block-start: 32px; cursor: pointer; }
+#desktop-retry-page { margin: auto; background: transparent; }
+#desktop-retry-page::backdrop { background: var(--color-background); }
+#desktop-retry-page button { border-radius: 24px; padding: 10px 20px; background: var(--color-primary); color: white; cursor: pointer; }
 [data-disconnected] [data-sign-in-return], [data-disconnected] [data-online], [data-local] [hidden] { display: none !important; }
 [data-local] {
   --line: 1px solid var(--color-border);

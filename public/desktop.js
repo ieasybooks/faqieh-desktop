@@ -3,15 +3,16 @@
   // Back can move to another entry before this deferred script or Turbo
   // starts, including a second Back during a full history traversal.
   const navigation = performance.getEntriesByType('navigation')[0];
-  // Leave room for the proxy's connection and response timeouts. Some
-  // web views never report cancellation after an empty response.
+  // Some web views never report cancellation after an empty response.
+  // A slow redirect can also outlive this timer.
   const navigationTimeout = 30000;
+  const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let restoring, checking;
   let controls = new AbortController();
   // Consume the marker on every arrival. A second traversal before this
   // script runs can already have selected a different entry.
   const storageKey = 'faqieh-startup-reload';
-  const entryKey = () => window.navigation?.currentEntry?.key || history.state?.turbo?.restorationIdentifier;
+  const entryKey = () => window.navigation?.currentEntry?.key || history.state?.turbo?.restorationIdentifier || history.state?.faqiehEntry;
   let retried;
   try {
     retried = sessionStorage.getItem(storageKey);
@@ -25,12 +26,42 @@
     };
     const loaded = address(navigation.name);
     const suspended = [];
-    let recoveryTimer;
-    const resumeFrames = () => {
+    let recoveryTimer, retryDialog, retriedRequest;
+    const reload = () => {
       clearTimeout(recoveryTimer);
+      retryDialog?.remove();
+      recoveryTimer = setTimeout(() => recover(false), navigationTimeout);
+      location.reload();
+    };
+    const recover = cancelled => {
+      clearTimeout(recoveryTimer);
+      // A cancelled Back has already selected the earlier URL. Never
+      // reactivate the player or start its frames under that address.
+      if (address(location.href) !== loaded) {
+        if (cancelled && !retriedRequest) {
+          retriedRequest = true;
+          return reload();
+        }
+        // The proxy can return another empty response, or the web view
+        // may still be waiting. Let the reader retry without looping.
+        if (retryDialog?.isConnected) return;
+        retryDialog = document.createElement('dialog');
+        retryDialog.id = 'desktop-retry-page';
+        retryDialog.oncancel = event => event.preventDefault();
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = text('إعادة محاولة تحميل الصفحة','Retry loading this page');
+        button.onclick = reload;
+        retryDialog.append(button);
+        document.body.append(retryDialog);
+        retryDialog.showModal();
+        return;
+      }
+      retryDialog?.remove();
       restoring = null;
       for (const frame of suspended.splice(0)) frame.removeAttribute('disabled');
       delete document.documentElement.dataset.desktopReloading;
+      refresh();
     };
     const restore = event => {
       const selected = address(location.href);
@@ -41,6 +72,7 @@
       // A same-path traversal (even just another passage) can also cancel
       // the pending request. Reload the newly selected entry in that case.
       restoring = true;
+      retriedRequest = false;
       cancelPoll();
       controls.abort();
       document.documentElement.dataset.desktopReloading = '';
@@ -49,9 +81,13 @@
         suspended.push(frame);
         frame.setAttribute('disabled', '');
       }
-      clearTimeout(recoveryTimer);
-      recoveryTimer = setTimeout(resumeFrames, navigationTimeout);
-      location.reload();
+      // Older web views can have neither the Navigation API nor Turbo
+      // state. Give only this entry a key without persisting its URL.
+      if (!entryKey()) {
+        try { history.replaceState({...history.state, faqiehEntry:crypto.randomUUID()}, ''); } catch {}
+      }
+      if (!event && navigation.type === 'reload' && retried && retried === entryKey()) return recover(false);
+      reload();
     };
     window.addEventListener('popstate', restore);
     window.addEventListener('pagehide', () => {
@@ -61,23 +97,22 @@
       }
     });
     window.addEventListener('pageshow', event => {
-      if (event.persisted && restoring) resumeFrames();
+      if (event.persisted && restoring) recover(false);
     });
     window.navigation?.addEventListener('navigateerror', () => {
       // A newer history traversal first aborts the previous reload, then
       // delivers popstate. Let that traversal replace the recovery timer.
       if (!restoring) return;
       clearTimeout(recoveryTimer);
-      recoveryTimer = setTimeout(resumeFrames, 500);
+      recoveryTimer = setTimeout(() => recover(true), 500);
     });
     document.addEventListener('turbo:load', () => {
       if (!restoring) window.removeEventListener('popstate', restore);
     }, {once:true});
-    if (navigation.type !== 'reload' || !retried || retried !== entryKey()) restore();
+    restore();
   }
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
-  const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let state, monitorPlayer, account, privacy, switching = false, revision = 0;
   let changingLibrary = false, replacingPage = false;
   const chrome = () => import('/_desktop/chrome.js');
@@ -86,18 +121,49 @@
   const local = () => document.body.hasAttribute('data-local');
   // A state change can reload Settings or Downloads. Let an in-flight
   // document navigation finish first, including a slow redirect to Home.
-  let departing = false, departureTimer;
+  let departing = false, departureTimer, stay;
   function depart() {
+    stay?.remove();
     departing = true;
     cancelPoll();
     clearTimeout(departureTimer);
-    departureTimer = setTimeout(resumePolling, navigationTimeout);
+    departureTimer = setTimeout(() => {
+      // Keep updating progress, but a timeout alone cannot tell us
+      // whether an automatic reload would cancel the selected page.
+      departureTimer = null;
+      refresh();
+    }, navigationTimeout);
+  }
+  function endDeparture() {
+    clearTimeout(departureTimer);
+    departureTimer = null;
+    departing = false;
+    stay?.remove();
+    stay = null;
   }
   function resumePolling() {
     if (!departing) return;
-    departing = false;
-    clearTimeout(departureTimer);
+    endDeparture();
     refresh();
+  }
+  function deferReload(changedAccount) {
+    if (!departing) return false;
+    if (changedAccount) {
+      account?.(changedAccount);
+      privacy?.(changedAccount, {departing:true});
+    }
+    if (!stay?.isConnected) {
+      stay = document.createElement('button');
+      stay.id = 'desktop-stay';
+      stay.type = 'button';
+      stay.textContent = text('البقاء في هذه الصفحة','Stay on this page');
+      stay.onclick = () => {
+        window.stop();
+        resumePolling();
+      };
+      document.body.append(stay);
+    }
+    return true;
   }
   // A sign-out also pauses live searches pinned to Downloads. Ordinary
   // live form submissions can return 204 and must keep polling.
@@ -261,11 +327,12 @@
 
 
   function draw(next) {
-    if (restoring || departing) return;
+    if (restoring || departureTimer) return;
     const switchedAccount = state && state.accountVersion !== next.accountVersion;
     if (switchedAccount && !local() && savedSearch()) {
       const overlay = $('#global-search-overlay');
       if (!overlay) {
+        if (deferReload(next)) return;
         window.Turbo?.cache.clear();
         location.replace(root + 'search');
         return;
@@ -276,13 +343,15 @@
       input.dispatchEvent(new Event('input', {bubbles:true}));
     }
     if (local() && document.body.dataset.accountVersion !== String(next.accountVersion)) {
+      if (deferReload(next)) return;
       delete document.body.dataset.accountVersion;
       history.replaceState(null, '');
-      location.replace(document.body.dataset.local === 'search' ? root + 'search' : location.href);
+      if (document.body.dataset.local === 'search') location.replace(root + 'search');
+      else location.reload(); // Replacing the same URL with a fragment only scrolls.
       return;
     }
     if (!changingLibrary && state && next.generation !== state.generation && local() && !$('[data-study]')) {
-      location.reload();
+      if (!deferReload()) location.reload();
       return;
     }
     document.documentElement.toggleAttribute('data-readonly', next.readonly);
@@ -309,7 +378,10 @@
       check.disabled = next.feed === 'checking';
       if (state?.feed === 'checking' && !check.disabled) {
         if (next.feed === 'error') toast(text('تعذّر التحقق من التحديثات','Could not check for changes'));
-        else location.reload();
+        else {
+          if (deferReload()) return;
+          location.reload();
+        }
       }
     }
     const historyChanged = state && (next.online !== state.online || switchedAccount);
@@ -423,7 +495,7 @@
       if (coverage.textContent !== summary) coverage.textContent = summary;
     }
     if (next.saved && $('[data-empty-hint]')) {
-      location.replace(root + 'downloads');
+      if (!deferReload()) location.replace(root + 'downloads');
       return;
     }
     const idle = $('[data-idle]');
@@ -435,7 +507,7 @@
       if (label.textContent !== count) label.textContent = count;
       $('[data-queue-updates]').hidden = !next.catalogPending;
       idle.hidden = next.count > 0 || next.pendingText > 0 || next.catalogPending;
-      if (next.count && !$('[data-transfer]')) location.reload();
+      if (next.count && !$('[data-transfer]') && !deferReload()) location.reload();
     }
   }
 
@@ -451,7 +523,7 @@
   }
 
   async function refresh() {
-    if (checking || switching || replacingPage || restoring || departing) return;
+    if (checking || switching || replacingPage || restoring || departureTimer) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
@@ -576,8 +648,7 @@
     } else if (button.matches('[data-retry]')) {
       // A web view without navigateerror can recover on explicit Retry.
       // Focus and pointer changes alone can occur during a pending visit.
-      clearTimeout(departureTimer);
-      departing = false;
+      endDeparture();
       await send('retry');
       await refresh();
     } else if (button.matches('[data-existing],[data-move],[data-restore],[data-create-library]')) {
@@ -941,6 +1012,7 @@
   window.addEventListener('pagehide', () => {
     leave();
     clearTimeout(departureTimer);
+    stay?.remove();
     cancelPoll();
     controls.abort();
     // Back/Forward can reactivate an older JavaScript heap. Carry the
@@ -957,7 +1029,7 @@
     replacingPage = false;
     if (!restoring) delete document.documentElement.dataset.desktopReloading;
     if (event.persisted) {
-      departing = false;
+      endDeparture();
       // If storage is unavailable the proxy will reject the old document
       // and the versioned reload fallback still protects this recording.
       try {

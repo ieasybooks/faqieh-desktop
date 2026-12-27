@@ -54,7 +54,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  installAccount({send: async action => calls.push(action), warn:assert.fail});
+  installAccount({send: async action => calls.push(action), depart:() => calls.push('depart'), warn:assert.fail});
   for (const failure of [false, true]) {
     const save = Promise.withResolvers();
     document.addEventListener('faqieh:before-signout', event => {
@@ -67,7 +67,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
     if (failure) save.reject(new Error('offline'));
     else save.resolve();
     await new Promise(setImmediate);
-    assert.deepEqual(calls.splice(0), ['save', 'signout', '/_desktop/home']);
+    assert.deepEqual(calls.splice(0), ['save', 'depart', 'signout', '/_desktop/home']);
   }
 });
 

@@ -171,6 +171,16 @@ export function installPrivacy({text, toast, refresh}) {
     frame.onload = () => {
       if (!frame.isConnected) return;
       frame.contentDocument.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
+      // A session can expire between loading the study tool and its lazy
+      // list. The sign-in document belongs in the main window, not this frame.
+      frame.contentWindow.addEventListener('turbo:frame-missing', event => {
+        const response = event.detail.response;
+        if (!response.redirected) return;
+        const url = new URL(response.url);
+        if (url.origin !== location.origin || !/^\/(ar|en)\/users\/sign_in$/.test(url.pathname)) return;
+        event.preventDefault();
+        refresh();
+      });
       frame.contentWindow.addEventListener('transcript:seek', ({detail}) => {
         const audio = select('[data-study] audio');
         if (!detail.audioVersion || detail.audioVersion !== recordingVersion(audio)) return wrongRecording();
@@ -360,7 +370,7 @@ export function installPrivacy({text, toast, refresh}) {
     if (connection === false) event.preventDefault();
   });
 
-  return state => {
+  return (state, {departing = false} = {}) => {
 
     const changed = previousBody !== document.body;
     if (version !== undefined && state.accountVersion !== version) {
@@ -377,7 +387,9 @@ export function installPrivacy({text, toast, refresh}) {
     }
     previousBody = document.body;
     version = state.accountVersion;
-    if (state.online === null) return;
+    // Clear the previous account above, but never start a session refresh
+    // in a document that is still waiting for its replacement.
+    if (departing || state.online === null) return;
     if (!state.online) {
       if (connection !== false || changed) lock();
       connection = false;
