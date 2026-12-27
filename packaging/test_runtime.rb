@@ -104,6 +104,21 @@ if ARGV.first == "--inside"
         SignInFixture.mount(server, account)
       end
       driver = nil
+      # Keep the real controls module pending during the first sign-in.
+      # The second submission then exercises an already installed menu.
+      server.mount_proc("/_desktop/chrome.js") do |_, res|
+        res["Content-Type"] = "text/javascript; charset=utf-8"
+        res["Cache-Control"] = "no-store"
+        res.body = <<~JS
+          if (location.pathname === '/en/users/sign_in' && !document.querySelector('form[data-retry]')) {
+            await new Promise(resolve => {
+              window.finishControls = resolve;
+              window.dispatchEvent(new Event('loading-controls'));
+            });
+          }
+        JS
+        res.body << File.read("public/chrome.js")
+      end
       server.mount_proc("/_desktop/desktop.js") do |_, res|
         res["Content-Type"] = "text/javascript; charset=utf-8"
         res.body = File.read("public/desktop.js") + "\n;" + File.read(File.join(__dir__, "test_window.js")) +
