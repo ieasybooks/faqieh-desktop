@@ -310,7 +310,7 @@ class ResumeTest < DesktopTest
     @library.define_singleton_method(:probe_write) { raise quota }
     @library.define_singleton_method(:rebuild_batch) { raise SQLite3::IOException }
     paused = Queue.new
-    @queue.define_singleton_method(:wait_for_storage) { |delay| paused << true; super(delay) }
+    @queue.define_singleton_method(:wait_for_storage) { |*args| paused << true; super(*args) }
     @queue.start
     Timeout.timeout(5) { paused.pop }
     assert_equal "space", @library.item(1)["state"]
@@ -357,6 +357,32 @@ class ResumeTest < DesktopTest
     assert @library.full_after_io_error?
   end
 
+  def test_explicit_work_during_the_quota_probe_prevents_a_storage_wait
+    probing = Queue.new
+    release = Queue.new
+    retried = Queue.new
+    @library.define_singleton_method(:rebuild_batch) { raise SQLite3::IOException }
+    @library.define_singleton_method(:full_after_io_error?) do
+      probing << true
+      release.pop
+      false
+    end
+    @queue.define_singleton_method(:wait_for_storage) do |_, generation|
+      super(300, generation)
+      retried << true
+    end
+    capture_io do
+      @queue.start
+      assert probing.pop(timeout: 3)
+      @queue.retry_storage
+      release << true
+      assert retried.pop(timeout: 3)
+    ensure
+      release << true
+      @queue.stop
+    end
+  end
+
   def test_persistent_sqlite_io_errors_back_off_until_a_successful_batch
     count = 0
     @library.define_singleton_method(:rebuild_batch) do
@@ -366,9 +392,9 @@ class ResumeTest < DesktopTest
     end
     @library.define_singleton_method(:full_after_io_error?) { false }
     delays = Queue.new
-    @queue.define_singleton_method(:wait_for_storage) do |delay|
+    @queue.define_singleton_method(:wait_for_storage) do |delay, generation|
       delays << delay
-      super(300) if count > 12
+      super(300, generation) if count > 12
     end
     capture_io do
       @queue.start

@@ -30,15 +30,15 @@ class QueueTest < DesktopTest
       waiting << seconds
       super(lock, seconds)
     end
-    actions.each do |action|
-      worker = Thread.new { batch.send(:wait_for_storage, 300) }
+    actions.each_with_index do |action, generation|
+      worker = Thread.new { batch.send(:wait_for_storage, 300, generation) }
       assert_operator waiting.pop(timeout: 3), :>, 290
       batch.wake
       assert_operator waiting.pop(timeout: 3), :>, 290
       action.call
       assert worker.join(3), "storage delay survived explicit work"
     ensure
-      batch.retry_storage
+      batch.retry_storage if worker&.alive?
       worker&.join(3)
     end
   end

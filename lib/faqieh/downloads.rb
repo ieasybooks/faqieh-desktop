@@ -25,6 +25,7 @@ module Faqieh
       @covers = Queue.new
       @guard = Mutex.new
       @idle = ConditionVariable.new
+      @work_generation = 0
       @stopping = false
     end
 
@@ -33,6 +34,7 @@ module Faqieh
         delay = 1
         loop do
           break if @stopping
+          generation = @guard.synchronize { @work_generation }
           work_once
           delay = 1
         rescue *DownloadSpace::FULL
@@ -50,7 +52,7 @@ module Faqieh
             warn "Library unavailable: #{error.class}"
           end
           if error.is_a?(SQLite3::IOException)
-            wait_for_storage(delay)
+            wait_for_storage(delay, generation)
             delay = [delay * 2, 300].min
           else
             wait_for_work
@@ -81,11 +83,12 @@ module Faqieh
 
     # Periodic connectivity checks wake the queue too. A persistent disk
     # error should not cause another quota probe on every such wake.
-    private def wait_for_storage(delay)
+    # New work can arrive during the quota probe, before the wait starts.
+    private def wait_for_storage(delay, generation)
       @guard.synchronize do
-        @retry_storage = Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay
-        while @retry_storage && !@stopping
-          remaining = @retry_storage - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay
+        while generation == @work_generation && !@stopping
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           break unless remaining.positive?
           @idle.wait(@guard, remaining)
         end
@@ -111,7 +114,7 @@ module Faqieh
     def retry_storage = @guard.synchronize { signal_work }
 
     private def signal_work
-      @retry_storage = nil
+      @work_generation += 1
       @idle.broadcast
     end
 
