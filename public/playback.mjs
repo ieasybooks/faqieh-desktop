@@ -130,7 +130,7 @@ export function cancelSeek(audio) {
   pending.get(audio)?.abort();
 }
 
-function metadata(audio, {cancelOnPause = true} = {}) {
+function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
   return new Promise(resolve => {
     const controller = new AbortController();
     pending.set(audio, controller);
@@ -139,13 +139,36 @@ function metadata(audio, {cancelOnPause = true} = {}) {
       pending.delete(audio);
       resolve(false);
     }, {once:true});
-    audio.addEventListener('loadedmetadata', () => {
+    const complete = () => {
       resolve(true);
       controller.abort();
-    }, {signal});
+    };
     const cancel = () => controller.abort();
     audio.addEventListener('error', cancel, {signal, capture:true});
     if (cancelOnPause) audio.addEventListener('pause', cancel, {signal, capture:true});
+    if (target == null) {
+      audio.addEventListener('loadedmetadata', complete, {signal});
+      return;
+    }
+
+    const deadline = setTimeout(cancel, resumeWindow);
+    signal.addEventListener('abort', () => clearTimeout(deadline), {once:true});
+    for (const name of ['play','emptied','faqieh:audio-deactivate']) audio.addEventListener(name, cancel, {signal});
+    audio.addEventListener('seeking', () => {
+      if (Math.abs(audio.currentTime - target) > 0.05) cancel();
+    }, {signal});
+    let retried = false;
+    audio.addEventListener('seeked', () => {
+      if (audio.seeking) return;
+      // WebKit can finish at the previous end without another seeking
+      // event. Retry once, only while this is still the selected passage.
+      if (audio.ended && !retried && audio.isConnected !== false) {
+        retried = true;
+        audio.currentTime = target;
+        if (audio.seeking) return;
+      }
+      complete();
+    }, {signal});
   });
 }
 
@@ -157,6 +180,7 @@ export async function playAt(audio, position) {
     clearPendingPlay(audio);
     audio.faqiehPendingSeek = position;
   }
+  const replacingSeek = audio.seeking && pending.has(audio);
   cancelSeek(audio);
   // WebKitGTK can defer metadata until Play. A local seek needs that metadata
   // before it can start playback at the selected passage.
@@ -164,10 +188,17 @@ export async function playAt(audio, position) {
     audio.preload = 'auto';
     audio.load();
   }
-  if (audio.readyState < 1 && !await metadata(audio)) return;
+  if (audio.readyState < 1 && !await waitForMedia(audio)) return;
   if (audio.isConnected === false) return;
   watchPendingPlay(audio, true);
+  // Playing while WebKit is still seeking away from the end can replay
+  // the old end event and rewind to zero instead of the selected passage.
+  const fromEnd = audio.paused && (audio.ended || replacingSeek) && position < audio.duration;
   audio.currentTime = position;
+  if (fromEnd && audio.seeking) {
+    if (!await waitForMedia(audio, {target:position})) return;
+    if (audio.isConnected === false || audio.seeking || !audio.paused || audio.ended || Math.abs(audio.currentTime - position) > 0.05) return;
+  }
   return audio.play();
 }
 
@@ -422,7 +453,7 @@ export class Listening {
       a.removeAttribute('src');
       a.load();
       // A pause or an expired Play can still restore the requested position.
-      if (a.readyState < 1 && !await metadata(a, {cancelOnPause:false})) {
+      if (a.readyState < 1 && !await waitForMedia(a, {cancelOnPause:false})) {
         this.lost = true;
         return;
       }

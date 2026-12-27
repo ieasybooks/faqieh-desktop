@@ -377,6 +377,76 @@ test('the most recent transcript jump wins while the file is opening', async () 
   assert.equal(audio.plays, 1);
 });
 
+function endedPlayer() {
+  const audio = Object.assign(new Player(), {paused:true, duration:44.978, currentTime:44.978});
+  let time = audio.currentTime;
+  Object.defineProperties(audio, {
+    ended: {get: () => time === audio.duration},
+    currentTime: {get: () => time, set: value => { time = value; audio.seeking = true; }}
+  });
+  return audio;
+}
+
+test('a passage selected at the end of a recording starts only after its own seek finishes', async () => {
+  const audio = endedPlayer();
+  const pending = playAt(audio, 9);
+  assert.equal(audio.currentTime, 9);
+  assert.equal(audio.plays, 0);
+  audio.dispatchEvent(new Event('seeked')); // still seeking, from the opening timestamp
+  await Promise.resolve();
+  assert.equal(audio.plays, 0);
+  audio.seeking = false;
+  audio.dispatchEvent(new Event('seeked'));
+  await pending;
+  assert.equal(audio.plays, 1);
+  assert.equal(audio.currentTime, 9);
+});
+
+test('WebKit completing the new seek at the old end gets one retry within the same deadline', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  for (const result of ['success','stale','timeout']) {
+    const audio = endedPlayer();
+    const pending = playAt(audio, 9);
+    audio.dispatchEvent(new Event('seeking'));
+    t.mock.timers.tick(20000);
+    audio.currentTime = audio.duration;
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 9);
+    assert.equal(audio.plays, 0);
+    if (result === 'stale') audio.currentTime = audio.duration;
+    if (result === 'timeout') t.mock.timers.tick(10001);
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await pending;
+    assert.equal(audio.plays, result === 'success' ? 1 : 0, result);
+  }
+});
+
+test('a late seek from the end cannot override another action or restart a closed player', async () => {
+  for (const action of ['pause','play','error','emptied','faqieh:audio-deactivate','scrub','end','cancel','disconnect','passage']) {
+    const audio = endedPlayer();
+    const first = playAt(audio, 9);
+    let next;
+    if (action === 'scrub' || action === 'end') {
+      audio.currentTime = action === 'end' ? audio.duration : 4;
+      audio.dispatchEvent(new Event('seeking'));
+    } else if (action === 'cancel') cancelSeek(audio);
+    else if (action === 'disconnect') audio.isConnected = false;
+    else if (action === 'passage') {
+      next = playAt(audio, 13);
+      assert.equal(audio.plays, 0);
+    } else audio.dispatchEvent(new Event(action));
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await Promise.all([first, next]);
+    assert.equal(audio.plays, action === 'passage' ? 1 : 0, action);
+    if (action === 'end') assert.equal(audio.currentTime, audio.duration);
+    if (action === 'passage') assert.equal(audio.currentTime, 13);
+  }
+});
+
 test('source changes wait for metadata and restore the paused position and speed', async () => {
   const {audio,listening,update} = setup();
   audio.delay = true;
