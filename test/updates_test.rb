@@ -879,6 +879,24 @@ class UpdatesTest < DesktopTest
     assert_equal retried.package, retried.launched
   end
 
+  def test_repeated_capacity_errors_on_reopen_do_not_mark_a_partial_for_replacement
+    staged = interrupt_download
+    updates = trial
+    updates.define_singleton_method(:staging_handle_id) { |*| raise Errno::ENOSPC }
+    2.times do
+      updates.poll(manual: true).join
+      assert_equal :space, updates.state[:status]
+      assert_equal updates.package.byteslice(0, 5), File.binread(staged)
+      assert_in_delta Time.now.to_i + 3600, updates.instance_variable_get(:@retry_at), 2
+    end
+    restored = trial
+    restored.define_singleton_method(:available_space) { package.bytesize - 5 + Faqieh::DownloadSpace::HEADROOM }
+    restored.poll(manual: true).join
+    assert_equal :ready, restored.state[:status]
+    restored.install
+    assert_equal restored.package, restored.launched
+  end
+
   def test_a_scanner_blocking_inspection_on_close_keeps_the_prefix_for_a_same_session_retry
     staged = File.join(@dir, "updates", "installer.part")
     updates = trial
@@ -1367,11 +1385,30 @@ class UpdatesTest < DesktopTest
     end
     restored.poll.join
     assert_equal :space, restored.state[:status]
+    assert_in_delta Time.now.to_i + 60, restored.instance_variable_get(:@retry_at), 2
     assert File.exist?(withdrawn)
     restored.singleton_class.remove_method(:verify_package)
     restored.poll(manual: true).join
     refute File.exist?(withdrawn)
     assert_equal :ready, restored.state[:status]
+  end
+
+  def test_a_missing_receipt_during_manual_repair_allows_a_withdrawn_package_to_be_retired
+    updates = offer(trial, "0.0.3")
+    updates.define_singleton_method(:publish_receipt) { raise Errno::EACCES }
+    updates.poll.join
+    withdrawn = File.join(@dir, "updates", updates.package)
+    restored = offer(locked_receipt, "0.0.2")
+    assert_equal :verification_failed, restored.state[:status]
+    assert File.exist?(withdrawn)
+    restored.define_singleton_method(:read_receipt) { raise Errno::ENOENT }
+    restored.define_singleton_method(:available_space) do
+      Faqieh::DownloadSpace::HEADROOM + (File.exist?(withdrawn) ? 0 : package.bytesize)
+    end
+    restored.poll(manual: true).join
+    refute File.exist?(withdrawn)
+    assert_equal :ready, restored.state[:status]
+    assert_equal :ready, trial.state[:status]
   end
 
   def test_a_signed_receipt_protects_its_unreadable_package_during_withdrawal_and_repair
@@ -1413,7 +1450,7 @@ class UpdatesTest < DesktopTest
     updates.poll.join
     assert_equal updates.package, File.binread(blocked)
     offer(updates, "0.0.2")
-    2.times { updates.poll(manual: true).join }
+    updates.poll(manual: true).join
     assert_equal :ready, updates.state[:status]
     assert File.exist?(blocked)
     reopened = trial(current: "0.0.2")

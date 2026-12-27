@@ -334,9 +334,9 @@ module Faqieh
         fetch(URI("#{Release::BASE}/latest/download/updates.json"), 64 * 1024) { |chunk| envelope << chunk }
         entry = Release.read(envelope, @key, @platform)
         # Reclaim withdrawn packages before budgeting their replacement.
-        retire_withdrawn(entry, retry_verification)
+        retiring = retire_withdrawn(entry, retry_verification) || []
         if Release.newer?(entry["version"], @pending&.fetch("version") || @current)
-          download(envelope, entry, manual)
+          download(envelope, entry, manual, retiring)
         elsif retry_verification
           load_pending
         else
@@ -361,12 +361,16 @@ module Faqieh
     rescue Errno::EACCES, Errno::EPERM, Errno::EBUSY
       @status = retry_verification ? :verification_failed : :error
       @status = pending_status if @pending
-      @retry_at = Time.now.to_i + @lock_delay
-      @lock_delay = [@lock_delay * 2, 3600].min
+      retry_after_lock
     rescue *DownloadSpace::FULL
       @status = retry_verification ? :verification_failed : :space
       @status = pending_status if @pending
-      @retry_at = Time.now.to_i + 3600
+      # A scanner may still hold the bytes needed for the replacement.
+      if retiring&.any?
+        retry_after_lock
+      else
+        @retry_at = Time.now.to_i + 3600
+      end
     rescue *NETWORK_ERRORS
       # A blocked network read may time out before or after the monitor
       # observes the outage. A new connection may retry immediately.
@@ -381,6 +385,11 @@ module Faqieh
       @status = retry_verification ? :verification_failed : :error
       @status = pending_status if @pending
       @retry_at = Time.now.to_i + 3600
+    end
+
+    def retry_after_lock
+      @retry_at = Time.now.to_i + @lock_delay
+      @lock_delay = [@lock_delay * 2, 3600].min
     end
 
     # Keep signed cleanup receipts for both sides of a package swap until
@@ -472,6 +481,14 @@ module Faqieh
       @parts.any? { |_, part| part["package"] == name || Array(part["candidates"]).include?(name) }
     end
 
+    def protected_installer(retry_verification)
+      retry_verification ? read_receipt["name"] : @pending&.fetch("name")
+    rescue Errno::ENOENT
+      # The receipt disappeared after the failed read. Continue to protect
+      # any installer we already verified in this session.
+      @pending&.fetch("name")
+    end
+
     # Every retained signed record gets another chance after a lock, even
     # when a different installer has since taken over the staging slot.
     def retire_withdrawn(latest, retry_verification)
@@ -479,7 +496,7 @@ module Faqieh
       return if entries.empty?
       # A verified receipt protects its installer even if the installer
       # itself could not be read at startup. Don't guess if the receipt is locked.
-      protected_name = retry_verification ? read_receipt["name"] : @pending&.fetch("name")
+      protected_name = protected_installer(retry_verification)
       entries.reject! { |entry| entry["name"] == protected_name }
       return if entries.empty?
       names = entries.map { |entry| entry["name"] }
@@ -490,6 +507,7 @@ module Faqieh
       end
       finish_staging if names.include?(@staged)
       cleanup_installers { |name| names.include?(name) }
+      names & recorded_installers.map { |entry| entry["name"] }
     rescue Release::Invalid, SystemCallError, IOError
       # Leave an unconfirmed offline retry intact.
     end
@@ -751,7 +769,7 @@ module Faqieh
       File.unlink(path)
     end
 
-    def staging_path(entry, manual)
+    def staging_path(entry, manual, retiring)
       # Check both names before spending bandwidth. An inaccessible
       # primary can coexist with a completed or interrupted fallback.
       vacant = nil
@@ -759,23 +777,24 @@ module Faqieh
       waiting = false
       STAGING_NAMES.each do |name|
         path = File.join(@dir, name)
-        identity = installer_identity(path)
-        unless identity
-          vacant ||= path
-          next
-        end
-        if !@parts.dig(name, "replace") && partial_download?(path, identity, entry) && File.lstat(path).nlink == 1
+        stat = File.lstat(path)
+        identity = identity_of(stat)
+        if stat.nlink == 1 && !@parts.dig(name, "replace") && partial_download?(path, identity, entry)
           return [path, identity]
         end
         case inspect_installer(path, entry)
         when :verified then return [path, :verified]
         when :unreadable
           if wait_for_scanner?(path, identity, manual)
-            waiting = true
+            # A withdrawn file can wait for cleanup while the replacement
+            # uses the other slot. Still count retries if both are blocked.
+            waiting = true unless retiring.include?(@parts.dig(name, "package"))
             next
           end
         end
         replace << [path, identity]
+      rescue Errno::ENOENT
+        vacant ||= path
       rescue Release::Invalid
         next
       rescue SystemCallError, IOError
@@ -804,8 +823,8 @@ module Faqieh
       output.fsync
     end
 
-    def stage_installer(envelope, entry, manual)
-      path, resume = staging_path(entry, manual)
+    def stage_installer(envelope, entry, manual, retiring)
+      path, resume = staging_path(entry, manual, retiring)
       return path if resume == :verified
       raise Metered if !manual && @metered.call
       offset = resume ? resume[2] : 0
@@ -826,6 +845,10 @@ module Faqieh
         end
       rescue Interrupted, RequestFailed, *NETWORK_ERRORS
         keep = retain_interrupted_transfer(envelope, entry, path, opened) if opened
+        raise
+      rescue *DownloadSpace::FULL
+        # A capacity error reopening a partial says nothing about its
+        # readability. Leave the offset and scanner retry count intact.
         raise
       rescue SystemCallError, IOError, Release::Invalid => error
         # Keep the prefix through temporary locks, including across restarts.
@@ -861,7 +884,7 @@ module Faqieh
       end
     end
 
-    def download(envelope, entry, manual)
+    def download(envelope, entry, manual, retiring)
       FileUtils.mkdir_p(@dir, mode: 0o700)
       package = File.join(@dir, entry["name"])
       existing = installer_identity(package)
@@ -869,7 +892,7 @@ module Faqieh
       reuse = status == :verified
       # A Windows scanner can block the final rename. Verify any staged
       # download against this check's signed manifest before using it.
-      staged = stage_installer(envelope, entry, manual) unless reuse
+      staged = stage_installer(envelope, entry, manual, retiring) unless reuse
       # Record the new package before publishing it. A crash on either
       # side of the receipt rename is recoverable on the next launch.
       remember_installer(envelope, staged: entry["name"], path: staged)
