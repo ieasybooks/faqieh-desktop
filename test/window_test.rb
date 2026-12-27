@@ -728,6 +728,7 @@ class WindowTest < DesktopTest
     cases = [["ar", Errno::ENOSPC, "مساحة التخزين غير كافية"], ["en", SQLite3::FullException, "Not enough space"],
       ["ar", Errno::EACCES, "أذونات المجلد"], ["en", Errno::EPERM, "permissions"], ["en", Errno::EROFS, "permissions"]]
     cases << ["en", Errno::EDQUOT, "Not enough space"] if defined?(Errno::EDQUOT)
+    cases << ["en", SQLite3::IOException, "available space"]
     cases.each do |language, error, text|
       @profile.set("language", language)
       storage.define_singleton_method(:restore) { |confirmation:| raise error }

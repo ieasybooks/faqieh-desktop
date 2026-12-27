@@ -361,7 +361,7 @@ module Faqieh
           end
           run("INSERT OR REPLACE INTO pictures VALUES(?,?,?,?,?,?)", owner, id, source, digest, mime, bytes)
         end
-      rescue Errno::ENOSPC
+      rescue *DownloadSpace::FULL
         raise
       rescue *Catalog::TRANSPORT, Catalog::Failure, URI::InvalidURIError, ArgumentError
         missing = true

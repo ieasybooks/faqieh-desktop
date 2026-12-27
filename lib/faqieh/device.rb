@@ -53,18 +53,23 @@ module Faqieh
         paths = [part, target].map { (it.tr("/", "\\") + "\0").encode("UTF-16LE") }
         # Neither replacement nor a copy across volumes is allowed.
         return if Windows.MoveFileExW(*paths, 0) != 0
-        raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
+        error = FFI::LastError.winapi_error
+        raise Errno::EEXIST if [80, 183].include?(error) || File.symlink?(target) || File.exist?(target)
+        raise Errno::EACCES if [5, 19, 32, 33].include?(error) # Access denied, write-protected or locked
+        raise Errno::ENOSPC if [39, 112, 1295].include?(error) # Disk full or quota exceeded
         raise IOError, "Cannot save the marker archive"
       end
       File.link(part, target)
-    rescue Errno::EPERM, Errno::EOPNOTSUPP, Errno::ENOSYS
+    rescue Errno::EPERM, Errno::ENOTSUP, Errno::EOPNOTSUPP, Errno::ENOSYS
       # FAT and exFAT don't support hard links. Use the system's no-clobber
       # move on the same volume, where it cannot fall back to a file copy.
       raise if File.stat(part).dev != File.stat(File.dirname(target)).dev
       raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
       options = RUBY_PLATFORM.include?("darwin") ? "-hn" : "-nT"
-      system(HOST_ENV, "/bin/mv", options, part, target, exception: true)
-      raise Errno::EEXIST if File.exist?(part)
+      moved = system(HOST_ENV, "/bin/mv", options, part, target)
+      return if moved && !File.exist?(part)
+      raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
+      raise IOError, "Cannot save the marker archive"
     end
 
     def free_bytes(directory)

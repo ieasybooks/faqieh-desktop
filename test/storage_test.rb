@@ -955,22 +955,76 @@ class StorageTest < DesktopTest
     @storage.open(from)
     source = Dir[File.join(from, "library.id.damaged-*")].fetch(0)
     final = File.join(target, File.basename(source))
+    @storage.stop
+    @profile.close
     script = <<~RUBY
       require_relative "lib/faqieh/app"
       storage = Faqieh::Storage.allocate
+      storage.instance_variable_set(:@profile, Faqieh::Profile.new(ARGV[2]))
       storage.define_singleton_method(:write_archive) do |_, io|
         io.write("aft")
         io.fsync
         exit! 0
       end
-      storage.send(:copy_archive, ARGV[0], ARGV[1], staging: File.dirname(File.dirname(ARGV[1])))
+      storage.send(:copy_archive, ARGV[0], ARGV[1])
       exit! 1
     RUBY
-    system(RbConfig.ruby, "-e", script, source, final, chdir: File.expand_path("..", __dir__), exception: true)
+    system(RbConfig.ruby, "-e", script, source, final, @dir, chdir: File.expand_path("..", __dir__), exception: true)
+    @profile = Faqieh::Profile.new(@dir)
     refute File.exist?(final)
+    part = Dir[File.join(target, ".faqieh-archive-*.part")].fetch(0)
+    assert_equal "aft", File.read(part)
+    mount
+    refute File.exist?(part)
+    assert_nil @profile.get("move_archive")
     @storage.move(@dir)
     assert_equal target, @profile.library_path
     assert_equal "after rename", File.read(final)
+  end
+
+  def test_archive_recovery_leaves_unfamiliar_files_and_replacements_alone
+    source = File.join(@dir, "source")
+    File.write(source, "previous marker")
+    mount
+    part = File.join(@dir, ".faqieh-archive-#{SecureRandom.hex(12)}.part")
+    File.write(part, "personal")
+    marker = JSON.generate([part, @storage.send(:identity, part), source, @storage.send(:identity, @dir)])
+    @profile.set("move_archive", marker)
+    @storage.send(:recover_archive)
+    assert_equal "personal", File.read(part)
+    File.rename(part, part + ".saved")
+    File.write(part, "prev")
+    @storage.send(:recover_archive)
+    assert_equal "prev", File.read(part)
+    assert_equal "personal", File.read(part + ".saved")
+  end
+
+  def test_archive_publication_without_hard_links_preserves_conflicts
+    skip "Windows uses MoveFileExW" if Gem.win_platform?
+    script = <<~RUBY
+      require_relative "lib/faqieh/device"
+      def File.link(*) = raise(Errno::ENOTSUP)
+      part, target = ARGV
+      Faqieh::Device.publish_archive(part, target)
+      File.write(part, "keep")
+      begin
+        Faqieh::Device.publish_archive(part, target)
+        abort "conflict ignored"
+      rescue Errno::EEXIST
+      end
+      abort "archive replaced" unless File.read(target) == "marker"
+      File.unlink(target)
+      Faqieh::Device.define_singleton_method(:system) { |*| false }
+      begin
+        Faqieh::Device.publish_archive(part, target)
+        abort "failure ignored"
+      rescue IOError
+      end
+    RUBY
+    part, target = %w[part archive].map { File.join(@dir, it) }
+    File.write(part, "marker")
+    system(RbConfig.ruby, "-e", script, part, target, chdir: File.expand_path("..", __dir__), exception: true)
+    assert_equal "keep", File.read(part)
   end
 
   def test_a_conflicting_archive_appearing_during_publication_is_never_replaced

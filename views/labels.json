@@ -236,8 +236,12 @@
     "Not enough space. Free up space on the drive and try again."
   ],
   "library_permission": [
-    "تعذّرت الكتابة في مجلد المكتبة. تحقّق من أذونات المجلد والقرص ثم أعد المحاولة.",
-    "Cannot write to the library folder. Check the folder and drive permissions, then try again."
+    "تعذّر الوصول إلى ملفات المكتبة. تحقّق من أذونات المجلد والقرص ثم أعد المحاولة.",
+    "Cannot access the library files. Check the folder and drive permissions, then try again."
+  ],
+  "library_io": [
+    "تعذّرت قراءة المكتبة أو حفظها. تحقّق من اتصال القرص والمساحة المتاحة لك ثم أعد المحاولة.",
+    "Could not read or save the library. Check the drive connection and your available space, then try again."
   ],
   "library_link": [
     "يوجد رابط رمزي مكان أحد ملفات المكتبة أو مجلداتها. استبدله بالملف أو المجلد الأصلي ثم أعد محاولة النقل.",

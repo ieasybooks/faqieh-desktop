@@ -55,6 +55,15 @@ class FeedTest < DesktopTest
     assert_equal 2, @requests.count(["media", 1])
   end
 
+  def test_artwork_quota_errors_reach_the_download_space_pause
+    skip "No quota errno on this system" unless defined?(Errno::EDQUOT)
+    @record["image"] = "cover"
+    define_singleton_method(:picture) { |_| raise Errno::EDQUOT }
+    assert_raises(Errno::EDQUOT) { @feed.tick(86_401) }
+    assert_equal "checking", @feed.status
+    assert_equal 0, @library.first("SELECT retry_at FROM changes WHERE resource_id=1")["retry_at"]
+  end
+
   def test_a_truncated_picture_is_not_cached_and_retries_without_a_revision_change
     image = @record["image"] = "https://files.faqieh.com/cover.webp"
     catalog = Faqieh::Catalog.new("https://faqieh.test", offline: -> { false })

@@ -13,6 +13,7 @@ module Faqieh
       @lock = Monitor.new
       @generation = 0
       begin
+        recover_archive
         recover_mkdir
       rescue SQLite3::Exception, SystemCallError, IOError
         # Leave the intent intact for the next start or move. A cleanup
@@ -74,6 +75,7 @@ module Faqieh
         end
         if pending && File.identical?(path, pending["target"]) &&
             File.identical?(@profile.library_path, pending["from"]) && library.mounted?
+          recover_archive
           verify_existing(pending["from"], path)
         end
         candidate = load_existing(path) { |uuid| check_retired(path, uuid, retired, opening: true) }
@@ -118,6 +120,7 @@ module Faqieh
       begin
         id = @profile.get("library_id")
         raise IOError unless source.mounted? && copy_identity(from) == @copy_token
+        recover_archive
         pending = pending_move
         if pending && pending["target"] == target && pending["from"] == from && pending["id"] == id
           # A crash may have happened on either side of the final rename.
@@ -233,9 +236,9 @@ module Faqieh
         file = File.join(target, name)
         next if File.file?(file) && !File.symlink?(file)
         raise Blocked, "move_changed" unless token && verified_copy?(target, token)
-        # A crash can leave a partial file. Stage beside the destination
-        # library, outside the tree verified on the next retry.
-        copy_archive(File.join(from, name), file, staging: File.dirname(target))
+        copy_archive(File.join(from, name), file)
+      rescue Errno::EEXIST
+        raise Blocked, "move_changed"
       end
     end
 
@@ -835,15 +838,47 @@ module Faqieh
       end
     end
 
-    def copy_archive(source, target, staging: File.dirname(target))
+    # The drive root may be unwritable even when its library is writable.
+    # Stage inside the library and record the exact file before copying.
+    # After a crash, never sweep by name or remove unfamiliar bytes.
+    def recover_archive
+      saved = @profile.get("move_archive") or return
+      part, expected, source, parent = JSON.parse(saved)
+      return unless File.basename(part).match?(/\A\.faqieh-archive-[a-f0-9]{24}\.part\z/)
+      return unless identity(File.dirname(part)) == parent
+      unless staging_absent?(part, parent)
+        return unless File.file?(part) && !File.symlink?(part) && expected.last != 0 && identity(part) == expected
+        return unless File.file?(source) && !File.symlink?(source) && archive_prefix?(source, part)
+        return if File.symlink?(part) || identity(part) != expected
+        File.unlink(part)
+      end
+      @profile.set("move_archive", nil)
+    rescue SystemCallError, IOError
+      # If the drive is away or locked, try again on the next move.
+    end
+
+    def archive_prefix?(source, part)
+      File.open(source, "rb") do |original|
+        File.open(part, "rb") do |copy|
+          while (chunk = copy.read(64 * 1024))
+            return false unless original.read(chunk.bytesize) == chunk
+          end
+        end
+      end
+      true
+    end
+
+    def copy_archive(source, target)
       raise ArgumentError if File.symlink?(source)
       raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
-      part = File.join(staging, ".faqieh-archive-#{SecureRandom.hex(12)}.part")
+      part = File.join(File.dirname(target), ".faqieh-archive-#{SecureRandom.hex(12)}.part")
+      parent = identity(File.dirname(part))
       partial = nil
       File.open(part, "wbx", 0o600) do |out|
         created = identity(part)
         raise Blocked, "move_changed" if File.symlink?(part) || created.last != out.stat.ino
         partial = created
+        @profile.set("move_archive", JSON.generate([part, partial, source, parent]))
         write_archive(source, out)
       end
       raise Blocked, "move_changed" if File.symlink?(part) || identity(part) != partial || !FileUtils.compare_file(source, part)
@@ -852,8 +887,9 @@ module Faqieh
       raise Blocked, "move_changed" if File.symlink?(target) || !FileUtils.compare_file(source, target)
     ensure
       begin
-        File.unlink(part) if partial && !File.symlink?(part) && identity(part) == partial
-      rescue SystemCallError
+        File.unlink(part) if partial && !File.symlink?(part) && File.exist?(part) && identity(part) == partial
+        @profile.set("move_archive", nil) if partial && staging_absent?(part, parent)
+      rescue SystemCallError, SQLite3::Exception
         # The move may already have consumed the file or the drive left.
       end
     end

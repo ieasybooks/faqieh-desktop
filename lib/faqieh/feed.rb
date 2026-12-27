@@ -45,7 +45,7 @@ module Faqieh
       @limited_until = error.retry_at
       @library.set("catalog_after", @limited_until)
       @status = "error"
-    rescue Errno::ENOSPC
+    rescue *DownloadSpace::FULL
       raise
     rescue *ERRORS => e
       warn "Catalog check: #{e.class}"
@@ -131,7 +131,7 @@ module Faqieh
       rescue Catalog::NotFound
         # Only an explicit exclusion can mark a saved record unavailable.
         postpone(kind, id, now + DAY)
-      rescue Errno::ENOSPC
+      rescue *DownloadSpace::FULL
         raise
       rescue *ERRORS => error
         warn "Catalog #{kind} #{id}: #{error.class}"
