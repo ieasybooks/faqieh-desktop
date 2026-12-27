@@ -61,7 +61,7 @@ function restrictNetwork(livePlayback) {
 
 export function installPrivacy({text, toast, refresh, playback}) {
   const {activeRecording, livePlayback, playAt, playbackURL, recordingVersion} = playback;
-  let connection, previousBody, restore, version, confirmed = false;
+  let connection, previousBody, restore, version, confirmed = false, lockedOffline = false;
   const requires = () => text('هذه الميزة تتطلب اتصالًا بالإنترنت','An internet connection is required');
   const lost = () => text('انقطع الاتصال. لم يُحفظ النص.','Connection lost. Your text was not saved.');
 
@@ -94,6 +94,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
 
   function lock(offline = false) {
     restore?.abort();
+    lockedOffline = offline;
     connection = false;
     confirmed = false;
     // A signed-out document can still be online. Keep its account areas
@@ -224,6 +225,17 @@ export function installPrivacy({text, toast, refresh, playback}) {
   }
 
   function restoreTools(source) {
+    // Keep the navbar's search, theme and language controls in place.
+    // Guest sign-in links may be absent from the current document.
+    for (const area of document.querySelectorAll('[data-account-links]')) {
+      const key = area.dataset.accountLinks;
+      const fresh = select('[data-account-links="' + key + '"]', source);
+      if (!fresh) continue;
+      const action = ':scope > a:is([data-sign-in-return],[data-local-return],[href$="/users/sign_out"])';
+      select(action, area)?.remove();
+      const link = select(action, fresh);
+      if (link) area.append(link);
+    }
     for (const selector of [...panels, '#segment-note-modal','#transcript-segment-actions-dialog',
       '[data-media-watched-action]',...accountAreas]) {
       const previous = select(selector), fresh = select(selector, source);
@@ -299,7 +311,8 @@ export function installPrivacy({text, toast, refresh, playback}) {
     // The previous form can still be visible while Home loads. Once signed
     // in it can only redirect, so leave the next page to the navigation.
     if (live && state.signedIn && /\/users\/sign_(in|up)$/.test(location.pathname)) return;
-    const response = await fetch(live ? url : '/desktop/v1/session', {signal, cache:'no-store', redirect:'manual'});
+    const headers = live ? {Accept:'text/html', 'X-Requested-With':'XMLHttpRequest'} : {};
+    const response = await fetch(live ? url : '/desktop/v1/session', {signal, headers, cache:'no-store', redirect:'manual'});
     if (signal.aborted || body !== document.body) return;
     if (response.status !== 200 || response.redirected) throw new Error();
     if (response.headers.get('X-Faqieh-Account-Version') !== String(state.accountVersion)) {
@@ -403,7 +416,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
     version = state.accountVersion;
     if (state.online === null) return;
     if (!state.online) {
-      if (connection !== false || changed) lock(true);
+      if (connection !== false || changed || !lockedOffline) lock(true);
       if (state.manual) restrictNetwork(livePlayback);
       return;
     }

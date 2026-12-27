@@ -321,7 +321,13 @@ module Faqieh
       # response even if sign-out finishes before the first state poll.
       return unless navigation?(req, res)
       if (account = res["X-Faqieh-Account-Version"])
-        res.body = res.body.sub(/<body(?=[\s>])/i, %(<body data-account-version="#{Integer(account)}"))
+        # Ignore body-like text in the head's scripts and comments. Some
+        # minimal responses (such as validation failures) omit the head.
+        offset = res.body.index(%r{</head>}i) || 0
+        if (tag = res.body.match(/<body(?=[\s>])/i, offset))
+          stamp = %( data-account-version="#{Integer(account)}" data-account-pending)
+          res.body = res.body.dup.insert(tag.end(0), stamp)
+        end
       end
       return if prefetch?(req)
       # A failed form submission (e.g. Devise's 422) replaces the document

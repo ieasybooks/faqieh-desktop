@@ -105,8 +105,39 @@ for (const event of ['beforeunload', 'pagehide']) {
     save.resolve();
     await new Promise(setImmediate);
     assert.deepEqual(calls, ['signout:3','poll']);
+    assert.equal('privacyLock' in document.documentElement.dataset, false);
   });
 }
+
+test('a successful sign-out cannot restart the same departure or lock a newer account', async t => {
+  const document = new EventTarget();
+  const location = new URL('http://localhost/_desktop/settings');
+  document.documentElement = {dataset:{}};
+  document.action = new URL('/en/users/sign_out', location).href;
+  document.body = {dataset:{accountVersion:'1'}};
+  Object.assign(globalThis, {document, location, window:{}});
+  t.after(() => {
+    for (const key of ['document', 'location', 'window']) delete globalThis[key];
+  });
+  const calls = [];
+  let current = true;
+  location.replace = path => calls.push(path);
+  installAccount({signOut:async version => calls.push(version), depart:() => () => current, warn:assert.fail});
+  const submit = () => document.dispatchEvent(new Event('submit', {cancelable:true}));
+  submit();
+  await new Promise(setImmediate);
+  submit();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['1', '/_desktop/home']);
+  delete document.documentElement.dataset.privacyLock;
+  current = false;
+  document.body = {dataset:{accountVersion:'2'}};
+  submit();
+  document.body = {dataset:{accountVersion:'3'}};
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['1', '/_desktop/home', '2']);
+  assert.equal('privacyLock' in document.documentElement.dataset, false);
+});
 
 function signIn(t, path, {restricted = false, input, controls, collection, live = false, local = false, edit, menu = false} = {}) {
   const listeners = {};

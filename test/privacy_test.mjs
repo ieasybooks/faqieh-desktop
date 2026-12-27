@@ -24,7 +24,7 @@ function setup(t) {
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  const update = installPrivacy({playback, text:(_,en) => en, toast:message => toasts.push(message)});
+  const update = installPrivacy({playback, text:(_,en) => en, toast:message => toasts.push(message), refresh:() => {}});
   update({online:true});
   return {events, actions, toasts, location, audio, update};
 }
@@ -101,6 +101,23 @@ test('sign-out locks the old account immediately and waits for Stay to verify th
   assert.equal(document.body.dataset.accountVersion, '2');
   assert.equal(flags.size, 0);
 });
+
+for (const event of ['pageshow','faqieh:signed-out']) {
+  test('an offline poll after ' + event + ' corrects the locked page and panel labels', t => {
+    const {events, update} = setup(t);
+    const main = {}, panel = {};
+    document.documentElement = {style:{}, setAttribute() {}};
+    document.querySelectorAll = () => [];
+    document.querySelector = key => ({main, '#panel-notebook':panel})[key];
+    document.body.hasAttribute = key => key === 'data-private-page';
+    events[event]({persisted:true});
+    assert.equal(main.textContent, 'Sign in');
+    update({online:false}, {departing:true});
+    assert.equal(main.textContent, 'An internet connection is required');
+    assert.equal(document.title, main.textContent);
+    assert.equal(panel.textContent, main.textContent);
+  });
+}
 
 test('online sign-out clears personal text without reporting a connection failure', t => {
   const {events, toasts} = setup(t);

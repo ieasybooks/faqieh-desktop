@@ -173,7 +173,7 @@
   // WebKit can drop even a keepalive POST at unload. The next document
   // can finish it for this account version only. No identity is stored.
   const signOutKey = 'faqieh-signout';
-  let interruptedSignOut;
+  let interruptedSignOut, failedSignOut, unloading = false;
   function checkSignOut() {
     try { interruptedSignOut = sessionStorage.getItem(signOutKey); } catch {}
     if (interruptedSignOut && interruptedSignOut === document.body.dataset.accountVersion) {
@@ -186,7 +186,8 @@
       if (sessionStorage.getItem(signOutKey) === version) sessionStorage.removeItem(signOutKey);
     } catch {}
   }
-  async function signOut(accountVersion, ownsDeparture) {
+  async function signOut(accountVersion) {
+    failedSignOut = null;
     if (accountVersion != null) {
       try { sessionStorage.setItem(signOutKey, accountVersion); } catch {}
     }
@@ -194,17 +195,18 @@
       await send('signout', {accountVersion});
       forgetSignOut(accountVersion);
     } catch (error) {
-      // A fragment can take ownership without unloading this document.
-      // A failed click there must not sign out on some later page load.
-      if (ownsDeparture() || (departing && !departing.unloading)) forgetSignOut(accountVersion);
+      // Only a transport interruption during document unload may need
+      // replay. A failed Turbo visit or a server refusal is definitive.
+      if (unloading && !error.status) failedSignOut = accountVersion;
+      else forgetSignOut(accountVersion);
       throw error;
     }
   }
   // A state change can reload Settings or Downloads. Let an in-flight
   // document navigation finish first, including a slow redirect to Home.
-  function depart(unloading = false) {
+  function depart() {
     stay?.remove();
-    const departure = {body: document.body, unloading};
+    const departure = {body: document.body};
     departing = departure;
     cancelPoll();
     clearTimeout(departureTimer);
@@ -217,6 +219,13 @@
     // replacement can already be on its way when a request is cancelled.
     clearTimeout(departureTimer);
     departureTimer = null;
+    refresh();
+  }
+  function pollAfterSignOut() {
+    if (departing) return pollDuringDeparture();
+    if (unloading) return;
+    // A completed Turbo visit may have a pre-sign-out poll in flight.
+    cancelPoll();
     refresh();
   }
   function endDeparture() {
@@ -258,7 +267,8 @@
   // A sign-out also pauses live searches pinned to Downloads. Ordinary
   // live form submissions can return 204 and must keep polling.
   window.addEventListener('beforeunload', () => {
-    if (local() || departing) depart(true);
+    unloading = true;
+    if (local() || departing) depart();
   });
   document.addEventListener('turbo:before-visit', supersedeSignOut);
   window.navigation?.addEventListener('navigateerror', pollDuringDeparture);
@@ -281,9 +291,10 @@
     removeItem() { this.setItem(null, '[]'); }
   };
   const savedSearch = () => $('[data-global-search-url-value^="/_desktop/"]');
-  let providePlayback;
+  let providePlayback, provideStudy;
   window.faqiehDesktop = {
     playback:new Promise(resolve => { providePlayback = resolve; }),
+    studyReady:new Promise(resolve => { provideStudy = resolve; }),
     openExternal(url) { send('external', {url}).catch(warn); },
     preparePlayer,
     get searchStorage() {
@@ -372,7 +383,7 @@
       headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
     const body = await response.json();
-    if (!response.ok) throw Object.assign(new Error(body.error), body);
+    if (!response.ok) throw Object.assign(new Error(body.error), body, {status:response.status});
     return body;
   }
 
@@ -424,18 +435,28 @@
 
   function draw(next) {
     if (restoring || departureTimer) return;
+    // A cancelled document visit (including a 204) can keep this page
+    // alive after beforeunload. Do not replay its failure on a later visit.
+    unloading = false;
+    if (failedSignOut) {
+      forgetSignOut(failedSignOut);
+      failedSignOut = null;
+    }
     for (const load of interrupted) load();
     interrupted.clear();
     const rendered = document.body.dataset.accountVersion;
     const stale = rendered != null && rendered !== String(next.accountVersion);
     const switchedAccount = stale || (state && state.accountVersion !== next.accountVersion);
-    if (stale) document.documentElement.dataset.privacyLock = '';
+    if (stale || (!next.signedIn && document.body.hasAttribute('data-private-page'))) document.documentElement.dataset.privacyLock = '';
+    delete document.body.dataset.accountPending;
     if (switchedAccount && deferReload(next)) return;
     if (next.online && !next.signedIn && document.body.hasAttribute('data-private-page')) {
       if (deferReload(next)) return;
       window.Turbo?.cache.clear();
       depart();
-      location.replace('/' + next.lang + '/users/sign_in?return_to=' + encodeURIComponent(location.pathname));
+      const url = new URL(location.href);
+      url.searchParams.delete('desktop_recording');
+      location.replace('/' + next.lang + '/users/sign_in?return_to=' + encodeURIComponent(url.pathname + url.search + url.hash));
       return;
     }
     if (departing && !local() && next.online && 'privacyLock' in document.documentElement.dataset) deferReload();
@@ -669,12 +690,16 @@
       if (next && interruptedSignOut && !signal.aborted) {
         const version = interruptedSignOut;
         if (next.signedIn && version === String(next.accountVersion)) {
+          document.documentElement.dataset.privacyLock = '';
           try { await send('signout', {accountVersion:version}); }
           catch (error) {
             if (signal.aborted) return;
             warn(error);
           }
           next = await readState(query, signal);
+          // A lost response may still have cleared the session. Keep the
+          // account hidden and retry only while its version still matches.
+          if (!next || signal.aborted || (next.signedIn && version === String(next.accountVersion))) return;
         }
         forgetSignOut(version);
         interruptedSignOut = null;
@@ -1134,6 +1159,7 @@
     checking = null;
   }
   window.addEventListener('pagehide', () => {
+    unloading = true;
     leave();
     endDeparture();
     cancelPoll();
@@ -1142,6 +1168,9 @@
     // latest document and last issued sequence across the transition.
     try { sessionStorage.setItem('faqieh-display', JSON.stringify(display)); } catch {}
     display.sequence++;
+  });
+  document.addEventListener('turbo:before-cache', () => {
+    if (!local()) document.body.dataset.accountPending = '';
   });
   document.addEventListener('turbo:load', () => {
     if (departing && departing.body !== document.body) endDeparture();
@@ -1187,8 +1216,12 @@
     if (departureState || state) privacy(departureState || state, {departing:!!departing});
   }, playback);
   desktopModule('account.js', ({installAccount}) => {
-    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture, signOut});
+    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling, signOut,
+      pollDuringDeparture:pollAfterSignOut});
     if (departureState || state) account(departureState || state);
   });
-  desktopModule('study.js', ({install}, playback) => install({send, text, toast, warn, state:()=>state, playback}), playback);
+  desktopModule('study.js', ({install}, playback) => {
+    install({send, text, toast, warn, state:()=>state, playback});
+    provideStudy();
+  }, playback);
 })();

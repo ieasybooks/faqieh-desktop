@@ -253,7 +253,7 @@ class WindowTest < DesktopTest
       @catalog.define_singleton_method(:request) { |*| page }
       failure = Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "document"))
       assert_equal "422", failure.code
-      stamped = page.body.sub("<body>", %(<body data-account-version="#{failure['X-Faqieh-Account-Version']}">))
+      stamped = page.body.sub("<body>", %(<body data-account-version="#{failure['X-Faqieh-Account-Version']}" data-account-pending>))
       assert_includes failure.body, stamped[/<body.*<\/body>/]
       current = document.call(failure)
       assert_operator current, :>, previous
@@ -267,6 +267,10 @@ class WindowTest < DesktopTest
       turbo = headers.merge("X-Faqieh-Turbo-Visit" => "true")
       assert_equal stamped, Net::HTTP.post(form, "", turbo).body
       assert_equal stamped, Net::HTTP.get_response(form, turbo.merge("X-Sec-Purpose" => "prefetch")).body
+      def page.body = '<html><head><!-- <body> --><script>const markup = "<body class=x>"</script></head><body data-private-page>Note</body></html>'
+      prefetched = Net::HTTP.get_response(form, turbo.merge("X-Sec-Purpose" => "prefetch"))
+      assert_includes prefetched.body, '<!-- <body> --><script>const markup = "<body class=x>"</script>'
+      assert_match(/<body data-account-version="\d+" data-account-pending data-private-page>/, prefetched.body)
       assert_equal "403", Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "iframe")).code
       error = Net::HTTP.get_response(form, headers)
       assert_equal "422", error.code

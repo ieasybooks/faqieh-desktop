@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'u
 const media = 'http://localhost/en/media/1';
 const home = 'http://localhost/en';
 
-function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule} = {}) {
+function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule, post} = {}) {
   const window = Object.assign(new EventTarget(), {navigation:new EventTarget()});
   if (key) window.navigation.currentEntry = {key};
   else delete window.navigation;
@@ -52,6 +52,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     },
     fetch:async (url, {signal, keepalive}) => {
       requests.push({url, signal, keepalive});
+      if (post && url.endsWith('/signout')) return post();
       return {ok:!!state || url.endsWith('/signout'), json:async () => state};
     }
   });
@@ -326,6 +327,25 @@ test('a live sign-out loses redirect ownership when Back replaces the pending re
   page.window.navigation.dispatchEvent(new Event('navigateerror'));
   assert.equal(page.requests.length, 2);
 });
+
+for (const status of [0,409]) {
+  test('a retained document forgets a failed sign-out after beforeunload, status ' + status, async () => {
+    const state = {online:true, signedIn:true, accountVersion:1};
+    const page = start({type:'navigate', selected:home, state, loadControls:() => ({appUpdate() {}, navigation() {}}),
+      post:async () => {
+        if (!status) throw new TypeError('interrupted');
+        return {status, ok:false, json:async () => ({error:'library'})};
+      }});
+    await new Promise(setImmediate);
+    page.account.depart();
+    page.window.dispatchEvent(new Event('beforeunload'));
+    await assert.rejects(page.account.signOut('1'));
+    assert.equal(page.storage.has('faqieh-signout'), !status);
+    page.window.navigation.dispatchEvent(new Event('navigateerror'));
+    await new Promise(setImmediate);
+    assert.equal(page.storage.has('faqieh-signout'), false);
+  });
+}
 
 test('a locked live page offers Stay after a failed sign-out and a reconnect', async () => {
   const state = {online:true, signedIn:true, accountVersion:1};

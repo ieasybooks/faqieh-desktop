@@ -83,9 +83,11 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     });
   }
 
-  let signingOut = false;
+  let signingOut = false, signedOutVersion;
   async function leave() {
-    if (signingOut) return;
+    const body = document.body;
+    const version = body?.dataset?.accountVersion;
+    if (signingOut || (version != null && version === signedOutVersion)) return;
     signingOut = true;
     storedSearch();
     // Live pages pause and finish pending progress saves before we clear
@@ -94,19 +96,21 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     document.dispatchEvent(new CustomEvent('faqieh:before-signout', {detail}));
     // A Back or link visit can supersede us during the save or POST. Finish
     // signing out, but never redirect or resume the outgoing page over it.
-    const body = document.body;
-    const version = body?.dataset?.accountVersion;
     const ownsDeparture = depart();
     try {
-      await signOutAfter(detail.pending, () => signOut(version, ownsDeparture));
+      await signOutAfter(detail.pending, () => signOut(version));
+      signedOutVersion = version;
       window.Turbo?.cache.clear();
-      if (document.body === body) {
+      // Turbo can finish a visit before the POST returns. Its new body
+      // still belongs to the outgoing account if the version matches.
+      const outgoing = version == null ? document.body === body : document.body.dataset.accountVersion === version;
+      if (outgoing) {
         // The privacy module may still be loading when sign-out finishes.
         document.documentElement.dataset.privacyLock = '';
         document.dispatchEvent(new Event('faqieh:signed-out'));
       }
       if (ownsDeparture()) location.replace('/_desktop/home');
-      else if (document.body === body) pollDuringDeparture();
+      else if (outgoing || document.body === body) pollDuringDeparture();
     } catch (error) {
       if (ownsDeparture()) resumePolling();
       // WebKit can cancel the response after the proxy received sign-out.
