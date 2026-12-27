@@ -37,7 +37,7 @@ class UpdatesTest < DesktopTest
   def test_new_windows_session_clears_only_abandoned_window_requests
     tmp = File.join(@dir, "tmp")
     Dir.mkdir(tmp)
-    files = %w[update-123-456 update-123-456.part update-123-456.exe update-other started-123 update-123-456.txt update-other.exe]
+    files = %w[update-123-456 update-123-456.part update-123-456.exe update-123-456.123.exe update-other started-123 update-123-456.txt update-other.exe]
     files.each { File.write(File.join(tmp, it), "unfinished") }
     trial
     assert_equal %w[started-123 update-123-456.txt update-other update-other.exe], Dir.children(tmp).sort
@@ -50,15 +50,26 @@ class UpdatesTest < DesktopTest
     runtime = File.join(@dir, "app", "runtime")
     FileUtils.mkdir_p([tmp, runtime])
     File.write(File.join(runtime, "FaqiehUpdate.exe"), "new")
+    old = File.join(tmp, "update-123-456.999.exe")
+    # A helper can still be displaying a notice even after PID and port reuse.
+    # Keep the path occupied through real startup cleanup on every platform.
+    Dir.mkdir(old)
+    File.write(File.join(old, "locked"), "running")
     updates = trial
-    old = File.join(tmp, "update-111-222.exe")
-    File.write(old, "running")
     marker = File.join(tmp, "update-123-456")
     entry = {"version" => "0.0.2", "sha256" => "digest"}
     Faqieh::Updates.instance_method(:launch).bind_call(updates, nil, entry)
-    assert_equal "running", File.read(old)
-    assert_equal "new", File.read(marker + ".exe")
-    assert_equal "0.0.2|digest|#{Process.pid}", File.read(marker)
+    assert_equal "running", File.read(File.join(old, "locked"))
+    request = File.read(marker)
+    assert_match(/\A0\.0\.2\|digest\|#{Process.pid}\|ar\|\d+\z/, request)
+    helper = "#{marker}.#{request.split("|").last}.exe"
+    assert_equal "new", File.read(helper)
+    @profile.set("language", "en")
+    File.delete(marker)
+    Faqieh::Updates.instance_method(:launch).bind_call(updates, nil, entry)
+    assert_match(/\|en\|\d+\z/, File.read(marker))
+    refute_equal request.split("|").last, File.read(marker).split("|").last
+    assert_equal "new", File.read(helper)
   ensure
     ENV["WERB_ROOT"], ENV["FAQIEH_WINDOW_PID"], ENV["WERB_PORT"] = root, pid, port
   end
@@ -147,10 +158,69 @@ class UpdatesTest < DesktopTest
     assert_equal :error, updates.state[:status]
     assert_nil updates.state[:available]
     refute File.exist?(File.join(@dir, "updates", "verified.json"))
+    refute File.exist?(File.join(@dir, "updates", updates.package))
     @online = true
     updates.poll(manual: true).join
     assert_equal :ready, updates.state[:status]
     assert_equal 4, updates.requests.size
+  end
+
+  def test_temporarily_unreadable_receipts_allow_offline_retry_without_skipping_verification
+    updates = trial
+    updates.poll.join
+    @online = false
+    updates.inspection = 9
+    updates.install
+    updates.define_singleton_method(:read_receipt) { raise Errno::EACCES }
+    assert_raises(Faqieh::Release::Invalid) { updates.show_installer }
+    assert_nil updates.revealed
+    assert_equal :installation_backup, updates.state[:status]
+    updates.singleton_class.remove_method(:read_receipt)
+    updates.show_installer
+    assert_equal File.join(@dir, "updates", updates.package), updates.revealed
+    updates.inspection = 0
+    updates.define_singleton_method(:read_receipt) { raise IOError }
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_nil updates.launched
+    updates.singleton_class.remove_method(:read_receipt)
+    updates.install
+    assert_equal updates.package, updates.launched
+    assert_equal 2, updates.requests.length
+  end
+
+  def test_startup_read_failure_offers_verification_again_while_offline
+    updates = trial
+    updates.poll.join
+    locked = Class.new(Trial) do
+      def read_receipt
+        return super if @retried
+        @retried = true
+        raise Errno::EACCES
+      end
+    end
+    reopened = locked.new(@profile, online: -> { false }, platform: "windows-x86_64", key: @key)
+    assert_equal :verification_failed, reopened.state[:status]
+    assert_nil reopened.launched
+    reopened.install
+    assert_equal updates.package, reopened.launched
+    assert_equal :installing, reopened.state[:status]
+    installed = locked.new(@profile, online: -> { false }, platform: "windows-x86_64", current: "0.0.2", key: @key)
+    assert_equal :verification_failed, installed.state[:status]
+    installed.install
+    assert_equal :current, installed.state[:status]
+    assert_nil installed.launched
+    assert_empty Dir.children(File.join(@dir, "updates"))
+  end
+
+  def test_reopening_discards_a_corrupt_package_named_by_a_signed_receipt
+    updates = trial
+    updates.poll.join
+    path = File.join(@dir, "updates", updates.package)
+    File.write(path, "wrong")
+    reopened = trial
+    assert_equal :error, reopened.state[:status]
+    refute File.exist?(path)
+    assert_empty Dir.children(File.dirname(path))
   end
 
   def test_blocked_retry_after_a_rollback_returns_to_ready_once_the_folder_is_clear

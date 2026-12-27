@@ -48,4 +48,10 @@ test('Windows update refusals explain the remedy and give feedback on every retr
   assert.ok(!notice.textContent.includes(folder));
   appUpdate({status:'installing'}, true, options);
   assert.equal(notice, null);
+  appUpdate({status:'verification_failed', available:null}, false, options);
+  assert.match(notice.textContent, /Retry to verify/);
+  assert.equal(notice.button.dataset.installUpdate, '');
+  const retry = notice.button;
+  appUpdate({status:'verification_failed', available:null}, false, options);
+  assert.equal(notice.button, retry);
 });

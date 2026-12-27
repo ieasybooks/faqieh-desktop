@@ -88,6 +88,7 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
   const $ = selector => document.querySelector(selector);
   const output = $('[data-update-status]');
   const advice = {
+    verification_failed: text('تعذّرت قراءة التحديث المنزّل. أعد المحاولة للتحقق منه قبل التثبيت.','Could not read the downloaded update. Retry to verify it before installation.'),
     install_failed: text('تعذّر تثبيت التحديث. لا يزال الإصدار السابق قيد التشغيل.','Update failed. The previous version is still running.'),
     installation_files: text('انقل أي مكتبات أو ملفات شخصية من مجلد تثبيت فقيه إلى مكان آخر، ثم أعد المحاولة.','Move any libraries or personal files out of the Faqieh installation folder, then retry.'),
     installation_backup: text('مجلد التثبيت رابط أو قائمة ملفاته مفقودة. أغلق فقيه وشغّل برنامج التثبيت للاحتفاظ بنسخة احتياطية وإعادة التثبيت.','The installation folder is a link or its file list is missing. Close Faqieh and run Setup to keep a backup and reinstall.'),
@@ -112,12 +113,13 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
     const candidate = update.status === 'apt' && update.available ? ' · ' + update.available : '';
     output.textContent = failed || move || reopen || update.status === 'ready' ? update.version : update.version + ' · ' + labels[update.status] + candidate;
     const check = $('[data-update-check]');
-    check.hidden = ['development','apt','ready','installing','restart'].includes(update.status);
+    check.hidden = ['development','apt','ready','installing','restart','verification_failed'].includes(update.status);
     check.disabled = !online || update.status === 'checking';
   }
   const ready = $('#desktop-update');
   if (!failed && !move && !reopen && update.status !== 'ready') return ready?.remove();
-  if (ready?.dataset.status === update.status && ready.dataset.version === update.available) {
+  const available = update.available ?? '';
+  if (ready?.dataset.status === update.status && ready.dataset.version === available) {
     if (retry && failure) toast(failure);
     return;
   }
@@ -125,7 +127,7 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
   const notice = document.createElement('aside');
   notice.id = 'desktop-update';
   notice.dataset.status = update.status;
-  notice.dataset.version = update.available;
+  notice.dataset.version = available;
   notice.setAttribute('role','status');
   notice.textContent = reopen
     ? text('تم تحديث فقيه. أغلق التطبيق وافتحه مجددًا لاستخدام الإصدار الجديد.','Faqieh was updated. Quit and reopen it to use the new version.')

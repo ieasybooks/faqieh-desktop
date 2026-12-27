@@ -91,7 +91,9 @@ module WindowUpgrade
     ENV["WERB_ROOT"] = root
     file = File.join(root, "personal.txt")
     File.write(file, "keep", mode: "wx")
-    updates = Faqieh::Updates.new(profile, online: -> { false }, current: CURRENT, key:)
+    updates = with_locked_helper(root, profile) do
+      Faqieh::Updates.new(profile, online: -> { false }, current: CURRENT, key:)
+    end
     updates.install
     raise "Wrong update refusal" unless updates.state[:status] == :installation_files
     raise "Blocked update requested a restart" if profile.get("install_target")
@@ -99,6 +101,32 @@ module WindowUpgrade
     File.delete(file)
   ensure
     ENV["WERB_ROOT"] = previous
+  end
+
+  # A previous updater may still be displaying a notice when the next
+  # window starts. Hold its executable without delete sharing during cleanup.
+  def with_locked_helper(root, profile)
+    folder = File.join(profile.directory, "tmp")
+    FileUtils.mkdir_p(folder)
+    helper = File.join(folder, "update-123-456.789.exe")
+    FileUtils.cp(File.join(root, "app", "runtime", "FaqiehUpdate.exe"), helper)
+    script = <<~'POWERSHELL'
+      $ErrorActionPreference = 'Stop'
+      $lock = [IO.File]::OpenRead($env:FAQIEH_HELD_HELPER)
+      try {
+        [Console]::WriteLine('locked')
+        [void][Console]::ReadLine()
+      } finally { $lock.Dispose() }
+    POWERSHELL
+    command = [{"FAQIEH_HELD_HELPER" => helper}, "pwsh", "-NoProfile", "-NonInteractive", "-Command", script]
+    IO.popen(command, "r+") do |io|
+      raise "Could not hold the updater" unless io.gets&.strip == "locked"
+      result = yield
+      raise "Removed the active updater" unless File.file?(helper)
+      result
+    ensure
+      io.close_write
+    end
   end
 
   def windows(root, partial)

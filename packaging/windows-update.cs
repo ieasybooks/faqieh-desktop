@@ -178,7 +178,7 @@ class FaqiehUpdate
     {
         if (args.Length == 2 && (args[0] == "--check-installation" || args[0] == "--check-uninstall"))
             return CheckInstallation(args[1], args[0] == "--check-uninstall");
-        if (args.Length != 6) return 1;
+        if (args.Length != 6 && args.Length != 7) return 1;
         int result;
         // Manual Setup and uninstall also take this lock. The uninstaller's
         // delayed cleanup still owns a separate handle after its parent exits.
@@ -203,16 +203,18 @@ class FaqiehUpdate
             if (Environment.GetEnvironmentVariable("FAQIEH_UPDATE_UNATTENDED") == "1")
                 return result == 6 ? result : 10;
             const uint information = 0x40, foreground = 0x10000, topmost = 0x40000, right = 0x80000;
-            bool arabic = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";
+            const uint rtlReading = 0x100000;
+            bool arabic = args.Length == 7 ? args[6] == "ar" :
+                System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";
             string message = arabic
                 ? "احتفظ فقيه بهذه المجلدات. تحقّق مما إذا كانت تحتوي على ملفات شخصية."
                 : "Faqieh kept these folders. Check them for personal files.";
             if (result == 6)
                 message = arabic
-                    ? "تعذّر إرجاع فقيه إلى مجلده الأصلي. يعمل التطبيق الآن من المجلد الأول أدناه. لا تحذف أيًا من هذه المجلدات."
-                    : "Faqieh could not return to its original folder. It is running from the first folder below. Do not delete any of these folders.";
+                    ? "تعذّر إرجاع فقيه إلى مجلده الأصلي. توجد النسخة السابقة في المجلد الأول أدناه. لا تحذف أيًّا من هذه المجلدات حتى تعيد تثبيت فقيه ببرنامج التثبيت."
+                    : "Faqieh could not return to its original folder. The first folder below contains the previous version. Do not delete any of these folders until you reinstall Faqieh with Setup.";
             MessageBox(IntPtr.Zero, message + "\n\n" + String.Join("\n", kept), arabic ? "فقيه" : "Faqieh",
-                information | foreground | topmost | (arabic ? right : 0u));
+                information | foreground | topmost | (arabic ? right | rtlReading : 0u));
         }
         return result;
     }
@@ -263,7 +265,8 @@ class FaqiehUpdate
                         PointShortcutsAtBackup(root, backup);
                         kept.Add(backup);
                         if (Directory.Exists(incomplete)) kept.Add(incomplete);
-                        Process.Start(Path.Combine(backup, "Faqieh.exe"));
+                        try { Process.Start(Path.Combine(backup, "Faqieh.exe")); }
+                        catch (Exception) { /* Still show the recovery instructions and backup path. */ }
                         return 6;
                     }
                     RestoreVersion(root);

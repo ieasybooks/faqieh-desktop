@@ -254,7 +254,7 @@ module Shell
   def self.windows_updates(source)
     file = File.join(source, "desktop_windows.rb")
     shell = File.read(file)
-    raise "Check the Werb window timer" unless shell.sub!("    if a == 1\n      Win.KillTimer(window, 1) if check_server", <<~'SPINEL'.rstrip)
+    timer = <<~'SPINEL'
       if a == 1
         Win.KillTimer(window, 1) if check_server
       elsif a == 3
@@ -266,10 +266,13 @@ module Shell
             folder = "#{$profile}/updates"
             version = values[0]
             package = "#{folder}/Faqieh-#{version}-windows-x86_64-setup.exe"
-            Process.spawn("#{request}.exe", File.dirname(File.expand_path($0)), package, version, values[1], pid, values[2], chdir: folder, out: File::NULL, err: File::NULL)
+            helper = "#{request}.#{values[4].to_i}.exe"
+            Process.spawn(helper, File.dirname(File.expand_path($0)), package, version, values[1], pid, values[2], values[3], chdir: folder, out: File::NULL, err: File::NULL)
           end
         end
     SPINEL
+    original = "    if a == 1\n      Win.KillTimer(window, 1) if check_server"
+    raise "Check the Werb window timer" unless shell.sub!(original, timer.rstrip.gsub(/^/, "    "))
     raise "Check the Werb Windows run loop" unless shell.sub!("    message = Win.malloc(64)", "    Win.SetTimer($window, 3, 500, nil)\n    message = Win.malloc(64)")
     File.write(file, shell)
   end

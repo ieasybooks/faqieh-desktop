@@ -1,5 +1,6 @@
 require "fileutils"
 require "open3"
+require "securerandom"
 require "net/http"
 require_relative "release"
 require_relative "device"
@@ -49,6 +50,7 @@ module Faqieh
 
     def poll(manual: false)
       @lock.synchronize do
+        return if @status == :verification_failed
         return if @stopping || @startup || @thread&.alive? || !@online.call || [:development, :installing].include?(@status)
         now = Time.now.to_i
         return if !manual && (now < @retry_at || now - @profile.get("updates_at").to_i < 86_400)
@@ -82,7 +84,7 @@ module Faqieh
         raise Release::Invalid unless @status == :installation_backup && @pending
         reveal(verified_package)
       end
-    rescue SystemCallError, KeyError, ArgumentError
+    rescue SystemCallError, IOError, KeyError, ArgumentError
       raise Release::Invalid
     end
 
@@ -90,6 +92,10 @@ module Faqieh
       @lock.synchronize do
         return if @status == :installing
         return if @status == :checking
+        if @status == :verification_failed
+          load_pending
+          return if @status == :current
+        end
         raise Release::Invalid unless [:ready, :install_failed, *FOLDER_ISSUES].include?(@status) && @pending
         package = verified_package
         # Keep the window open and the verified package available for retry.
@@ -122,7 +128,7 @@ module Faqieh
       folder = File.join(@profile.directory, "tmp")
       return if File.symlink?(folder)
       Dir.glob("update-*", base: folder).each do |name|
-        FileUtils.rm_f(File.join(folder, name)) if name.match?(/\Aupdate-\d+-\d+(?:\.(?:part|exe))?\z/)
+        FileUtils.rm_f(File.join(folder, name)) if name.match?(/\Aupdate-\d+-\d+(?:\.part|(?:\.\d+)?\.exe)?\z/)
       end
     rescue SystemCallError
       # An inaccessible temporary folder must not prevent startup.
@@ -130,18 +136,27 @@ module Faqieh
 
     def receipt = File.join(@dir, "verified.json")
 
+    def read_receipt = Release.read(File.binread(receipt), @key, @platform)
+
     def verified_package
-      entry = Release.read(File.binread(receipt), @key, @platform)
+      entry = read_receipt
       raise Release::Invalid unless @pending == entry && Release.newer?(entry["version"], @current)
       package = File.join(@dir, entry["name"])
       Release.verify!(package, entry, @key)
       package
-    rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError
+    rescue Release::Invalid, Errno::ENOENT, KeyError, ArgumentError
+      discard_pending(package)
+      raise Release::Invalid
+    rescue SystemCallError, IOError
+      # A scanner can temporarily hold the receipt or the installer. Leave
+      # the current action available. Every retry verifies both again.
+      raise Release::Invalid
+    end
+
+    def discard_pending(package)
       @pending = @blocked = nil
       @status = :error
-      @profile.set("install_target", nil)
-      FileUtils.rm_f(receipt)
-      raise Release::Invalid
+      clear_receipt(package)
     end
 
     def reveal(package)
@@ -187,8 +202,7 @@ module Faqieh
     end
 
     def load_pending
-      return unless File.file?(receipt)
-      entry = Release.read(File.binread(receipt), @key, @platform)
+      entry = read_receipt
       package = File.join(@dir, entry["name"])
       if Release.newer?(entry["version"], @current)
         Release.verify!(package, entry, @key)
@@ -198,16 +212,20 @@ module Faqieh
         @installed_package = package
       else
         clear_receipt(package)
+        @status = :current
       end
-    rescue Release::Invalid, SystemCallError
-      @profile.set("install_target", nil)
-      FileUtils.rm_f(receipt)
-      @status = :error
+    rescue Errno::ENOENT
+      discard_pending(package) if package || @status == :verification_failed
+    rescue Release::Invalid
+      discard_pending(package)
+    rescue SystemCallError, IOError
+      @status = :verification_failed
     end
 
     def clear_receipt(package)
       @profile.set("install_target", nil)
-      FileUtils.rm_f([receipt, package])
+      # Only a verified manifest can supply a package name for cleanup.
+      FileUtils.rm_f([receipt, package].compact)
     end
 
     def check
@@ -290,8 +308,10 @@ module Faqieh
         # each window its own executable next to its restart request.
         port = Integer(ENV.fetch("WERB_PORT"))
         marker = File.join(@profile.directory, "tmp", "update-#{window}-#{port}")
-        FileUtils.cp(File.join(root, "app", "runtime", "FaqiehUpdate.exe"), marker + ".exe")
-        File.write(marker + ".part", [entry["version"], entry["sha256"], Process.pid].join("|"))
+        suffix = SecureRandom.random_number(1 << 48)
+        helper = "#{marker}.#{suffix}.exe"
+        File.open(helper, "wbx") { |out| IO.copy_stream(File.join(root, "app", "runtime", "FaqiehUpdate.exe"), out) }
+        File.write(marker + ".part", [entry["version"], entry["sha256"], Process.pid, @profile.language, suffix].join("|"))
         File.rename(marker + ".part", marker)
       end
     end
