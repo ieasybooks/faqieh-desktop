@@ -59,7 +59,7 @@
       return
     }
     if (openingEnd && !audio.ended) {
-      if (action === 'seeking' && openingEnd === 'ended' && !audio.paused && audio.currentTime === 0) {
+      if (action === 'seeking' && openingEnd === 'ended' && !audio.paused && audio.currentTime < 0.05) {
         audio.faqiehOpeningAtEnd = 'rewinding'
       } else if (audio.paused || action === 'seeking' || (action === 'play' && openingEnd !== 'rewinding')) {
         delete audio.faqiehOpeningAtEnd
