@@ -12,6 +12,9 @@ module Faqieh
     Interrupted = Class.new(StandardError)
     Metered = Class.new(Interrupted)
     STAGING_NAMES = %w[installer.part installer-retry.part].freeze
+    NETWORK_ERRORS = [Timeout::Error, SocketError, EOFError, Errno::ECONNRESET, Errno::ECONNREFUSED,
+                      Errno::ECONNABORTED, Errno::ETIMEDOUT, Errno::ENETDOWN, Errno::ENETUNREACH,
+                      Errno::EHOSTUNREACH, Errno::EPIPE].freeze
     HOSTS = %w[github.com release-assets.githubusercontent.com objects.githubusercontent.com].freeze
     KEY = File.expand_path("../../update.pem", __dir__)
     FOLDER_ISSUES = [:installation_files, :inspection_failed, :installation_backup].freeze
@@ -32,6 +35,7 @@ module Faqieh
       @status = @platform == "apt" ? :apt : @key ? :current : :development
       @retry_at = 0
       @lock_delay = 60
+      @network_generation = 0
       clear_window_requests if @platform.start_with?("windows")
       if @key && @platform != "apt"
         @installers = cleanup_receipts
@@ -61,12 +65,14 @@ module Faqieh
       end
     end
 
-    def poll(manual: false)
+    def poll(manual: false, reconnected: false)
       @lock.synchronize do
+        @network_generation += 1 if reconnected
         retry_verification = @status == :verification_failed
         return if retry_verification && !manual
         return if @stopping || @startup || @thread&.alive? || !@online.call || [:development, :installing].include?(@status)
         now = Time.now.to_i
+        @retry_at = now if @failed_network && @failed_network != @network_generation
         unless manual
           return if now < @retry_at || (@retry_at.zero? && now - @profile.get("updates_at").to_i < 86_400)
           # apt-cache reads the local package lists without downloading.
@@ -76,9 +82,11 @@ module Faqieh
           end
         end
         @status = :checking
+        @failed_network = nil
+        @checking_network = @network_generation
         @thread = Thread.new do
-          @staging_cleanup&.join
-          check(retry_verification, manual)
+          @staging_cleanup.join(0.1) while !@stopping && @staging_cleanup&.alive?
+          check(retry_verification, manual) unless @stopping
         end
       rescue SQLite3::Exception
         # Do not let a temporarily unreadable check timestamp interrupt
@@ -89,8 +97,9 @@ module Faqieh
     end
 
     def stop
-      @stopping = true
-      @staging_cleanup&.join
+      # The staging worker only reads files outside this lock. It can
+      # finish a large hash after stop, but can no longer remove anything.
+      @lock.synchronize { @stopping = true }
       @thread&.join
     end
 
@@ -331,6 +340,7 @@ module Faqieh
         else
           @status = @pending ? pending_status : :current
         end
+        retire_withdrawn(entry) unless @status == :verification_failed
       end
       @retry_at = 0
       @lock_delay = 60
@@ -355,7 +365,15 @@ module Faqieh
       @status = retry_verification ? :verification_failed : :space
       @status = pending_status if @pending
       @retry_at = Time.now.to_i + 3600
-    rescue Release::Invalid, OpenSSL::OpenSSLError, Net::HTTPBadResponse, SocketError, SystemCallError, Timeout::Error, IOError, URI::InvalidURIError
+    rescue *NETWORK_ERRORS
+      # A blocked network read may time out before or after the monitor
+      # observes the outage. A new connection may retry immediately.
+      @failed_network = @checking_network
+      @status = @online.call ? :error : :interrupted
+      @status = :verification_failed if retry_verification
+      @status = pending_status if @pending
+      @retry_at = Time.now.to_i + 3600
+    rescue Release::Invalid, OpenSSL::OpenSSLError, Net::HTTPBadResponse, SystemCallError, IOError, URI::InvalidURIError
       @status = retry_verification ? :verification_failed : :error
       @status = pending_status if @pending
       @retry_at = Time.now.to_i + 3600
@@ -364,6 +382,7 @@ module Faqieh
     # Keep signed cleanup receipts for both sides of a package swap until
     # the obsolete file is gone. Only verified.json authorizes installation.
     def cleanup_receipts
+      @unreadable = {}
       saved = @profile.get("update_cleanup")
       return [] unless saved
       # Earlier profiles stored a single signed envelope or a list.
@@ -371,43 +390,68 @@ module Faqieh
       return record.grep(String) if record.is_a?(Array)
       return [saved] unless record.is_a?(Hash) && record["installers"].is_a?(Array)
       @staged = record["staged"]
+      @partial = record["partial"]
+      @unreadable = record["unreadable"].slice(*STAGING_NAMES) if record["unreadable"].is_a?(Hash)
       record["installers"].grep(String)
     rescue SQLite3::Exception, JSON::ParserError
       []
     end
 
     def save_cleanup_receipts
-      record = {installers: @installers, staged: @staged}
-      @profile.set("update_cleanup", @installers.empty? ? nil : JSON.generate(record))
+      record = {installers: @installers, staged: @staged, partial: @partial, unreadable: @unreadable}
+      @profile.set("update_cleanup", @installers.empty? && @unreadable.empty? ? nil : JSON.generate(record))
     rescue SQLite3::Exception
       # Cleanup is best effort. The on-disk receipt survives a full profile.
     end
 
-    def remember_installer(envelope, staged: nil)
+    def remember_installer(envelope, staged: nil, partial: nil)
       known = @installers.include?(envelope)
-      return if known && (!staged || staged == @staged)
-      @staged = staged if staged
+      return if known && (!staged || (staged == @staged && partial == @partial))
+      @staged, @partial = staged, partial if staged
       @installers << envelope unless known
       save_cleanup_receipts
     end
 
     def finish_staging
-      @staged = nil
+      @staged = @partial = nil
+      @unreadable.clear
       save_cleanup_receipts
+    end
+
+    # A release can be withdrawn while a scanner is blocking publication.
+    # Only retire that unpublished release. Keep the active offline retry.
+    def retire_withdrawn(latest)
+      name = @staged
+      return unless name && name != latest["name"] && name != @pending&.fetch("name")
+      @installers.each do |envelope|
+        entry = Release.read(envelope, @key, @platform)
+        next unless entry["name"] == name && Release.newer?(entry["version"], latest["version"])
+        STAGING_NAMES.each do |part|
+          return if retire_staging(File.join(@dir, part), [entry]) == :retry
+        end
+        finish_staging
+        cleanup_installers { |candidate| candidate == name }
+        return
+      rescue Release::Invalid
+        next
+      end
     end
 
     def cleanup_installers
       removed = @installers.reject! do |envelope|
-        retry_duplicates = false
+        retry_cleanup = false
         entry = Release.read(envelope, @key, @platform)
-        retry_duplicates = cleanup_duplicates(entry)
+        retry_cleanup = cleanup_duplicates(entry)
+        # A manual Setup can leave only the staged file. The worker may
+        # still be verifying it, or a scanner may have blocked the read.
+        retry_cleanup ||= @retiring_staging && !Release.newer?(entry["version"], @current)
         next false if block_given? && !yield(entry["name"])
         # A locked receipt can leave the next package at its final name.
         # Retain it across restarts for verification by a fresh check.
         next false if entry["name"] == @staged && Release.newer?(entry["version"], @current)
         file = File.join(@dir, entry["name"])
         identity = installer_identity(file)
-        next !retry_duplicates unless identity
+        next !retry_cleanup unless identity
         begin
           verify_package(file, entry)
           File.unlink(file) if installer_identity(file) == identity
@@ -415,9 +459,9 @@ module Faqieh
           # A receipt proves the expected name, not the current contents.
           preserve_package(file, identity, different: true)
         end
-        !retry_duplicates
+        !retry_cleanup
       rescue Errno::ENOENT, Release::Invalid
-        !retry_duplicates # Gone or replaced. A locked duplicate may still need verification.
+        !retry_cleanup # Gone or replaced. Another copy may still need verification.
       rescue SystemCallError, IOError
         false # A scanner may still hold the file. Retry on the next launch.
       end
@@ -477,11 +521,23 @@ module Faqieh
     end
 
     def installer_identity(package)
-      stat = File.lstat(package)
-      raise Release::Invalid unless stat.file?
-      [stat.dev, stat.ino, stat.size, stat.mtime]
+      identity_of(File.lstat(package))
     rescue Errno::ENOENT
       nil
+    end
+
+    def identity_of(stat)
+      raise Release::Invalid unless stat.file?
+      [stat.dev, stat.ino, stat.size, stat.mtime]
+    end
+
+    def staging_token(path, identity)
+      dev, ino, size, mtime = identity
+      [File.basename(path), dev, ino, size, mtime.to_i, mtime.nsec]
+    end
+
+    def partial_download?(path, identity, entry)
+      identity[2].between?(1, entry["bytes"] - 1) && @partial == [entry["sha256"], staging_token(path, identity)]
     end
 
     def inspect_installer(package, entry)
@@ -517,7 +573,7 @@ module Faqieh
       # Only the next download needs to wait for a large staging file to
       # be verified. Keep startup and the first state request independent.
       paths = STAGING_NAMES.map { |name| File.join(@dir, name) }
-      return unless paths.any? { |path| File.exist?(path) }
+      return if paths.all? { |path| staging_absent?(path) }
       obsolete = @installers.filter_map do |envelope|
         entry = Release.read(envelope, @key, @platform)
         entry unless Release.newer?(entry["version"], @current)
@@ -525,19 +581,40 @@ module Faqieh
         nil
       end
       return if obsolete.empty?
-      @staging_cleanup = Thread.new { paths.each { |path| retire_staging(path, obsolete) } }
+      @retiring_staging = true
+      @staging_cleanup = Thread.new do
+        @retiring_staging = paths.map { |path| retire_staging(path, obsolete) }.include?(:retry)
+      end
+    end
+
+    def staging_absent?(path)
+      !File.lstat(path).file?
+    rescue Errno::ENOENT
+      true
+    rescue SystemCallError, IOError
+      false
     end
 
     def retire_staging(path, obsolete)
       identity = installer_identity(path)
       return unless identity
       obsolete.each do |entry|
-        next unless inspect_installer(path, entry) == :verified
-        File.unlink(path) if installer_identity(path) == identity
-        break
+        return :retry if @stopping
+        case partial_download?(path, identity, entry) ? :partial : inspect_installer(path, entry)
+        when :partial, :verified
+          @lock.synchronize do
+            return :retry if @stopping || installer_identity(path) != identity
+            File.unlink(path)
+          end
+          return
+        when :unreadable then return :retry
+        end
       end
-    rescue SystemCallError, IOError, Release::Invalid
-      # A scanner can hold the previous download across restarts.
+      nil
+    rescue Release::Invalid
+      nil # A directory or link is never ours to remove.
+    rescue SystemCallError, IOError
+      :retry
     end
 
     def available_space = Device.free_bytes(@dir)
@@ -556,60 +633,128 @@ module Faqieh
       yield
     end
 
-    def staging_path
-      # Prefer an existing download even if a folder or link blocking
-      # the primary name has disappeared since the previous launch.
-      vacant = nil
-      STAGING_NAMES.each do |name|
-        path = File.join(@dir, name)
-        return path if installer_identity(path)
-        vacant ||= path
-      rescue Release::Invalid
-        next
-      end
-      vacant || raise(Release::Invalid)
+    # Count failed reads of the same file across short app sessions. At
+    # the seventh failure the normal 60s doubling backoff reaches an hour.
+    def wait_for_scanner?(path, identity, manual)
+      name = File.basename(path)
+      token = staging_token(path, identity)
+      previous, count = @unreadable[name]
+      count = 0 unless previous == token && count.is_a?(Integer) && count.between?(1, 7)
+      @unreadable[name] = [token, [count + 1, 7].min]
+      save_cleanup_receipts
+      count < 6 && @lock_delay < 3600 && !(manual && count.positive?)
     end
 
-    def stage_installer(path, entry, manual)
-      if (identity = installer_identity(path))
-        case inspect_installer(path, entry)
-        when :verified then return
-        when :unreadable
-          # Wait out a temporary scanner lock. An explicit retry after
-          # another failed read or the backoff cap can repair bad storage.
-          retry_read = @unreadable_stage == identity
-          @unreadable_stage = identity
-          raise Errno::EACCES unless (manual && retry_read) || @lock_delay >= 3600
+    def remove_staging(path, identity)
+      raise Release::Invalid unless installer_identity(path) == identity
+      File.unlink(path)
+    end
+
+    def staging_path(entry, manual)
+      # Check both names before spending bandwidth. An inaccessible
+      # primary can coexist with a completed or interrupted fallback.
+      vacant = nil
+      replace = []
+      waiting = false
+      STAGING_NAMES.each do |name|
+        path = File.join(@dir, name)
+        identity = installer_identity(path)
+        unless identity
+          vacant ||= path
+          next
         end
-        raise Release::Invalid unless installer_identity(path) == identity
-        File.unlink(path)
-      end
-      @unreadable_stage = nil
-      raise Metered if !manual && @metered.call
-      uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
-      discard = true
-      with_headroom(entry["bytes"]) do
-        stage(path) do |output|
-          fetch(uri, entry["bytes"]) do |chunk|
-            raise Metered if !manual && @metered.call
-            output.write(chunk)
+        return [path, identity] if partial_download?(path, identity, entry)
+        case inspect_installer(path, entry)
+        when :verified then return [path, :verified]
+        when :unreadable
+          if wait_for_scanner?(path, identity, manual)
+            waiting = true
+            next
           end
         end
+        replace << [path, identity]
+      rescue Release::Invalid
+        next
+      rescue SystemCallError, IOError
+        next # Even lstat can be blocked by a file's permissions.
+      end
+      raise Errno::EACCES if waiting
+      replace.each do |path, identity|
+        remove_staging(path, identity)
+        return [path, nil]
+      rescue SystemCallError, IOError
+        next # A permanent read and delete denial must not block the other name.
+      end
+      [vacant || raise(Errno::EACCES), nil]
+    end
+
+    def transfer_installer(output, entry, manual)
+      uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
+      fetch(uri, entry["bytes"], offset: output.pos) do |chunk, restart|
+        raise Metered if !manual && @metered.call
+        if restart
+          output.rewind
+          output.truncate(0)
+        end
+        output.write(chunk)
+      end
+      output.fsync
+    end
+
+    def stage_installer(entry, manual)
+      path, resume = staging_path(entry, manual)
+      return path if resume == :verified
+      raise Metered if !manual && @metered.call
+      offset = resume ? resume[2] : 0
+      opened = nil
+      keep = false
+      with_headroom(entry["bytes"] - offset) do
+        File.open(path, resume ? "r+b" : "wbx", 0o600) do |output|
+          stat = output.stat
+          if resume
+            raise Release::Invalid unless stat.nlink == 1 && identity_of(stat) == resume && installer_identity(path) == resume
+            output.seek(offset)
+          end
+          opened = [stat.dev, stat.ino]
+          transfer_installer(output, entry, manual)
+        end
+      rescue Interrupted, *NETWORK_ERRORS
+        # Windows can finalize mtime on close. Match this file and the
+        # signed release again before asking for the remaining bytes.
+        identity = installer_identity(path)
+        if identity && identity.first(2) == opened && identity[2].positive?
+          keep = true
+          yield [entry["sha256"], staging_token(path, identity)]
+        end
+        raise
+      rescue SystemCallError, IOError, Release::Invalid
+        # A partial file which can no longer be opened for writing may
+        # still be removable or have a usable alternative staging name.
+        if resume && !opened
+          @partial = nil
+          save_cleanup_receipts
+        end
+        raise
       end
       # A scanner can open a completed download before its first read.
       # Retain it for verification on retry, never for unchecked use.
-      discard = false
       begin
         verify_package(path, entry)
-      rescue Release::Invalid
-        discard = true
-        raise
       rescue SystemCallError, IOError
+        keep = true
         yield # Keep the signed cleanup record even if the first read failed.
         raise
       end
+      keep = true
+      path
     ensure
-      FileUtils.rm_f(path) if discard
+      if opened && !keep
+        begin
+          File.unlink(path) if installer_identity(path)&.first(2) == opened
+        rescue SystemCallError, IOError, Release::Invalid
+          # It may have been replaced or temporarily locked.
+        end
+      end
     end
 
     def download(envelope, entry, manual)
@@ -621,8 +766,7 @@ module Faqieh
       # A Windows scanner can block the final rename. Retain at most one
       # staged installer and verify it against this check's signed manifest.
       unless reuse
-        staged = staging_path
-        stage_installer(staged, entry, manual) { remember_installer(envelope, staged: entry["name"]) }
+        staged = stage_installer(entry, manual) { |partial| remember_installer(envelope, staged: entry["name"], partial:) }
       end
       # Record the new package before publishing it. A crash on either
       # side of the receipt rename is recoverable on the next launch.
@@ -650,28 +794,41 @@ module Faqieh
       check_preserved_files
     end
 
-    def fetch(uri, limit, redirects = 4, &write)
+    def fetch(uri, limit, redirects = 4, offset: 0, &write)
       raise Interrupted if @stopping || !@online.call
       raise Release::Invalid unless uri.is_a?(URI::HTTPS) && !uri.userinfo && HOSTS.include?(uri.host) && uri.port == 443
       target = nil
-      Net::HTTP.start(uri.host, uri.port, **Device.https, max_retries: 0,
+      Net::HTTP.start(uri.host, uri.port, **Device.https, max_retries: 0, ignore_eof: false,
                       open_timeout: 4, read_timeout: 10) do |http|
         raise Interrupted if @stopping || !@online.call
-        http.request(Net::HTTP::Get.new(uri, "Accept-Encoding" => "identity")) do |response|
+        request = Net::HTTP::Get.new(uri, "Accept-Encoding" => "identity")
+        request["Range"] = "bytes=#{offset}-" if offset.positive?
+        http.request(request) do |response|
           if response.is_a?(Net::HTTPRedirection) && redirects.positive? && response["Location"]
             target = uri + response["Location"]
           else
-            raise Release::Invalid unless response.code == "200"
-            response.read_body do |chunk|
-              raise Interrupted if @stopping || !@online.call
-              limit -= chunk.bytesize
-              raise Release::Invalid if limit.negative?
-              write.call(chunk)
-            end
+            read_download(response, limit, offset, &write)
           end
         end
       end
-      fetch(target, limit, redirects-1, &write) if target
+      fetch(target, limit, redirects-1, offset:, &write) if target
+    end
+
+    def read_download(response, limit, offset)
+      if response.code == "200"
+        restart = offset.positive?
+      elsif response.code == "206" && offset.positive? && response["Content-Range"] == "bytes #{offset}-#{limit - 1}/#{limit}"
+        limit -= offset
+      else
+        raise Release::Invalid
+      end
+      response.read_body do |chunk|
+        raise Interrupted if @stopping || !@online.call
+        limit -= chunk.bytesize
+        raise Release::Invalid if limit.negative?
+        yield chunk, restart
+        restart = false
+      end
     end
 
     def launch(package, entry)

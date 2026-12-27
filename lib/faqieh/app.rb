@@ -109,6 +109,7 @@ module Faqieh
           cost = Device.metered?
           @next_cost_check = Time.now + 30
         end
+        reconnected = connected && @online == false
         @storage.use do
           previous = @cost.metered
           @cost.connect(downloads, cost, reconnect: !@online) if connected
@@ -116,7 +117,7 @@ module Faqieh
           @online = connected
           downloads.wake if online?
         end
-        @updates.poll if connected?
+        @updates.poll(reconnected:) if connected?
       end
     end
 
