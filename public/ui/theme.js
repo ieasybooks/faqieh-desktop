@@ -49,13 +49,19 @@
     }
     // The first library poll consumes this position for Video and sign-in.
     // Keep following scrubs even after the original start time is cancelled.
-    if (action === 'seeking' && !audio.faqiehListening) audio.faqiehPendingSeek = audio.currentTime
+    if (action === 'seeking') {
+      delete audio.faqiehOpeningSeek
+      if (!audio.faqiehListening) audio.faqiehPendingSeek = audio.currentTime
+    }
     if (audio.faqiehNativeStart) return
 
     // A cached clone gets a new audio element with no playback history.
     audio.faqiehNativeStart = action
     const start = Number(reader.dataset.mediaPlayerStartTimeValue)
-    if (action === 'play' && !audio.paused && !audio.seeking && start > 0) audio.currentTime = start
+    if (action === 'play' && !audio.paused && !audio.seeking && start > 0) {
+      audio.faqiehOpeningSeek = start
+      audio.currentTime = start
+    }
   }
   for (const type of ['play', 'pause', 'seeking', 'faqieh:audio-ready']) {
     document.addEventListener(type, capture, { capture: true, signal: early.signal })
