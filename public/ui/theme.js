@@ -47,13 +47,21 @@
       if (audio.faqiehNativeStart || audio.paused || audio.seeking) return
       action = 'play'
     }
-    // The controller may connect between an opening seek clamped to the
-    // end and the automatic pause or rewind that follows it.
-    if (audio.faqiehOpeningAtEnd && !audio.ended && (audio.paused || audio.seeking || action === 'play')) {
-      const rewind = action === 'pause' || audio.faqiehOpeningAtEnd === 'rewinding'
-      if (rewind && !audio.paused && audio.seeking && audio.currentTime === 0) {
+    // The controller can take over at any point in WebKit's automatic
+    // rewind. Carry one seek after ended across that handoff.
+    const openingEnd = audio.faqiehOpeningAtEnd
+    if (action === 'ended') {
+      if (openingEnd) audio.faqiehOpeningAtEnd = 'ended'
+      return
+    }
+    if (action === 'seeked') {
+      if (openingEnd === 'rewinding' && !audio.seeking && !audio.ended) delete audio.faqiehOpeningAtEnd
+      return
+    }
+    if (openingEnd && !audio.ended) {
+      if (action === 'seeking' && openingEnd === 'ended' && !audio.paused && audio.currentTime === 0) {
         audio.faqiehOpeningAtEnd = 'rewinding'
-      } else {
+      } else if (audio.paused || action === 'seeking' || (action === 'play' && openingEnd !== 'rewinding')) {
         delete audio.faqiehOpeningAtEnd
       }
     }
@@ -75,7 +83,7 @@
       audio.currentTime = start
     }
   }
-  for (const type of ['play', 'pause', 'seeking', 'faqieh:audio-ready']) {
+  for (const type of ['play', 'pause', 'seeking', 'seeked', 'ended', 'faqieh:audio-ready']) {
     document.addEventListener(type, capture, { capture: true, signal: early.signal })
   }
 })()
