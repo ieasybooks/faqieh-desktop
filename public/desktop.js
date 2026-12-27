@@ -173,10 +173,12 @@
   // WebKit can drop even a keepalive POST at unload. The next document
   // can finish it for this account version only. No identity is stored.
   const signOutKey = 'faqieh-signout';
-  let interruptedSignOut, failedSignOut, unloading = false;
+  let interruptedSignOut, unloading, leftDocument = false;
   function checkSignOut() {
-    try { interruptedSignOut = sessionStorage.getItem(signOutKey); } catch {}
-    if (interruptedSignOut && interruptedSignOut === document.body.dataset.accountVersion) {
+    let version;
+    try { version = sessionStorage.getItem(signOutKey); } catch {}
+    interruptedSignOut = version && {version, failures:0, retryAt:0};
+    if (version && version === document.body.dataset.accountVersion) {
       document.documentElement.dataset.privacyLock = '';
     }
   }
@@ -186,19 +188,22 @@
       if (sessionStorage.getItem(signOutKey) === version) sessionStorage.removeItem(signOutKey);
     } catch {}
   }
+  function rememberSignOut(version) {
+    if (version == null) return;
+    try { sessionStorage.setItem(signOutKey, version); } catch {}
+  }
   async function signOut(accountVersion) {
-    failedSignOut = null;
-    if (accountVersion != null) {
-      try { sessionStorage.setItem(signOutKey, accountVersion); } catch {}
-    }
+    if (unloading) delete unloading.retry;
+    rememberSignOut(accountVersion);
     try {
       await send('signout', {accountVersion});
       forgetSignOut(accountVersion);
     } catch (error) {
-      // Only a transport interruption during document unload may need
-      // replay. A failed Turbo visit or a server refusal is definitive.
-      if (unloading && !error.status) failedSignOut = accountVersion;
-      else forgetSignOut(accountVersion);
+      // Back can still be loading when the transport fails. Keep this
+      // attempt in memory until pagehide confirms the departure. A 204
+      // followed by a separate reload must never replay a failed action.
+      if (unloading && !error.status) unloading.retry = accountVersion;
+      if (!leftDocument || error.status) forgetSignOut(accountVersion);
       throw error;
     }
   }
@@ -223,7 +228,7 @@
   }
   function pollAfterSignOut() {
     if (departing) return pollDuringDeparture();
-    if (unloading) return;
+    if (leftDocument) return;
     // A completed Turbo visit may have a pre-sign-out poll in flight.
     cancelPoll();
     refresh();
@@ -267,11 +272,14 @@
   // A sign-out also pauses live searches pinned to Downloads. Ordinary
   // live form submissions can return 204 and must keep polling.
   window.addEventListener('beforeunload', () => {
-    unloading = true;
+    unloading = {};
     if (local() || departing) depart();
   });
   document.addEventListener('turbo:before-visit', supersedeSignOut);
-  window.navigation?.addEventListener('navigateerror', pollDuringDeparture);
+  window.navigation?.addEventListener('navigateerror', () => {
+    unloading = null;
+    pollDuringDeparture();
+  });
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
 
@@ -382,9 +390,9 @@
       method: 'POST', signal, keepalive: action === 'recent' || action === 'signout',
       headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
-    const body = await response.json();
-    if (!response.ok) throw Object.assign(new Error(body.error), body, {status:response.status});
-    return body;
+    if (response.ok) return response.json();
+    const body = await response.json().catch(() => null);
+    throw Object.assign(new Error(body?.error), body, {status:response.status});
   }
 
   const countLabel = n => n.toLocaleString(text('ar-EG','en'), {useGrouping:false});
@@ -435,20 +443,18 @@
 
   function draw(next) {
     if (restoring || departureTimer) return;
-    // A cancelled document visit (including a 204) can keep this page
-    // alive after beforeunload. Do not replay its failure on a later visit.
-    unloading = false;
-    if (failedSignOut) {
-      forgetSignOut(failedSignOut);
-      failedSignOut = null;
-    }
     for (const load of interrupted) load();
     interrupted.clear();
     const rendered = document.body.dataset.accountVersion;
     const stale = rendered != null && rendered !== String(next.accountVersion);
     const switchedAccount = stale || (state && state.accountVersion !== next.accountVersion);
-    if (stale || (!next.signedIn && document.body.hasAttribute('data-private-page'))) document.documentElement.dataset.privacyLock = '';
-    delete document.body.dataset.accountPending;
+    if (stale || next.online === false || (!next.signedIn && document.body.hasAttribute('data-private-page'))) {
+      document.documentElement.dataset.privacyLock = '';
+    }
+    if (next.online !== null && 'accountPending' in document.body.dataset) {
+      delete document.body.dataset.accountPending;
+      if (!stale && next.online && next.signedIn) document.body.dispatchEvent(new Event('faqieh:account-confirmed'));
+    }
     if (switchedAccount && deferReload(next)) return;
     if (next.online && !next.signedIn && document.body.hasAttribute('data-private-page')) {
       if (deferReload(next)) return;
@@ -652,8 +658,42 @@
     } catch { return null; }
   }
 
+  async function finishSignOut(next, query, signal) {
+    const attempt = interruptedSignOut;
+    const {version} = attempt;
+    const matches = state => state.signedIn && version === String(state.accountVersion);
+    if (matches(next)) {
+      document.documentElement.dataset.privacyLock = '';
+      if (Date.now() < attempt.retryAt) return;
+      try { await send('signout', {accountVersion:version}); }
+      catch (error) {
+        if (error.status) {
+          // A refusal is final. Restore controls for an explicit retry.
+          forgetSignOut(version);
+          if (attempt === interruptedSignOut) interruptedSignOut = null;
+          if (signal.aborted) return;
+          warn(error);
+          return readState(query, signal);
+        }
+        if (signal.aborted) return;
+        // A transport failure leaves the result unknown. Recheck the
+        // account every poll, but back off repeated attempts to clear it.
+        if (++attempt.failures > 1) {
+          attempt.retryAt = Date.now() + Math.min(30000, 1000 * 2 ** attempt.failures);
+          if (attempt.failures === 2) toast(text('جارٍ إعادة محاولة تسجيل الخروج…','Retrying sign out…'));
+        }
+      }
+      if (signal.aborted) return;
+      next = await readState(query, signal);
+      if (!next || signal.aborted || matches(next)) return;
+    }
+    forgetSignOut(version);
+    if (attempt === interruptedSignOut) interruptedSignOut = null;
+    return next;
+  }
+
   async function refresh() {
-    if (checking || switching || replacingPage || restoring || departureTimer) return;
+    if (leftDocument || checking || switching || replacingPage || restoring || departureTimer) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
@@ -687,23 +727,7 @@
       const pending = [...new Set(ids)];
       const query = 'reading=' + reading + '&ids=' + pending.splice(0, 200).join(',');
       let next = await readState(query, signal);
-      if (next && interruptedSignOut && !signal.aborted) {
-        const version = interruptedSignOut;
-        if (next.signedIn && version === String(next.accountVersion)) {
-          document.documentElement.dataset.privacyLock = '';
-          try { await send('signout', {accountVersion:version}); }
-          catch (error) {
-            if (signal.aborted) return;
-            warn(error);
-          }
-          next = await readState(query, signal);
-          // A lost response may still have cleared the session. Keep the
-          // account hidden and retry only while its version still matches.
-          if (!next || signal.aborted || (next.signedIn && version === String(next.accountVersion))) return;
-        }
-        forgetSignOut(version);
-        interruptedSignOut = null;
-      }
+      if (next && interruptedSignOut && !signal.aborted) next = await finishSignOut(next, query, signal);
       if (!next) return;
       while (pending.length) {
         const extra = await readState('ids=' + pending.splice(0, 200).join(','), signal);
@@ -774,11 +798,18 @@
     }
     if (button.matches('[data-update-check],[data-install-update],[data-show-installer],[data-show-preserved]')) {
       button.disabled = true;
+      const show = button.hasAttribute('data-show-installer');
+      const preserved = button.hasAttribute('data-show-preserved');
       try {
         const install = button.hasAttribute('data-install-update');
-        const update = await send('update', {install, show:button.hasAttribute('data-show-installer'),
-          preserved:button.hasAttribute('data-show-preserved')});
+        if (button.hasAttribute('data-update-check') && state?.metered &&
+            !await ask(text('قد يُنزّل فقيه تحديثًا بحجم يصل إلى ٥١٢ ميبي بايت على هذا الاتصال المحدود. هل تريد المتابعة؟',
+              'Checking for updates may download up to 512 MiB on this metered connection. Continue?'), text('متابعة','Continue'))) return;
+        const update = await send('update', {install, show, preserved});
         (await chrome()).appUpdate(update, state.connected, {text, toast, retry:install});
+      } catch (error) {
+        if (!show && !preserved) throw error;
+        toast(text('تعذّر فتح مجلد التحديثات. أعد المحاولة.','Could not open the updates folder. Try again.'));
       } finally { button.disabled = false; }
       return;
     }
@@ -1159,7 +1190,11 @@
     checking = null;
   }
   window.addEventListener('pagehide', () => {
-    unloading = true;
+    leftDocument = true;
+    rememberSignOut(unloading?.retry);
+    unloading = null;
+    // Back can restore the document before privacy.js has ever loaded.
+    if (!local()) document.body.dataset.accountPending = '';
     leave();
     endDeparture();
     cancelPoll();
@@ -1173,12 +1208,15 @@
     if (!local()) document.body.dataset.accountPending = '';
   });
   document.addEventListener('turbo:load', () => {
+    unloading = null;
     if (departing && departing.body !== document.body) endDeparture();
     cancelPoll();
     refresh();
   });
   document.addEventListener('turbo:frame-load', refresh);
   window.addEventListener('pageshow', event => {
+    unloading = null;
+    leftDocument = false;
     replacingPage = false;
     if (!restoring) delete document.documentElement.dataset.desktopReloading;
     if (event.persisted) {

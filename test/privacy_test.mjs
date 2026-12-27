@@ -116,6 +116,9 @@ for (const event of ['pageshow','faqieh:signed-out']) {
     assert.equal(main.textContent, 'An internet connection is required');
     assert.equal(document.title, main.textContent);
     assert.equal(panel.textContent, main.textContent);
+    events.pageshow({persisted:true});
+    assert.equal(main.textContent, 'An internet connection is required');
+    assert.equal(panel.textContent, main.textContent);
   });
 }
 

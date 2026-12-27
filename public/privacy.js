@@ -385,7 +385,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {
-      lock();
+      lock(connection === false && lockedOffline);
       document.documentElement.style.visibility = '';
       refresh();
     }

@@ -340,12 +340,100 @@ for (const status of [0,409]) {
     page.account.depart();
     page.window.dispatchEvent(new Event('beforeunload'));
     await assert.rejects(page.account.signOut('1'));
-    assert.equal(page.storage.has('faqieh-signout'), !status);
+    // A reload is possible before any recovery poll completes.
+    assert.equal(page.storage.has('faqieh-signout'), false);
     page.window.navigation.dispatchEvent(new Event('navigateerror'));
     await new Promise(setImmediate);
     assert.equal(page.storage.has('faqieh-signout'), false);
+    page.window.dispatchEvent(new Event('pagehide'));
+    assert.equal(page.storage.has('faqieh-signout'), false);
   });
 }
+
+for (const reload of [false, true]) {
+  test('transport failure during Back survives polling only for the same departure, reload ' + reload, async () => {
+    const draws = [];
+    const state = {online:true, signedIn:true, accountVersion:1};
+    const page = start({type:'navigate', selected:home, state, key:null,
+      loadControls:() => ({appUpdate() {}, navigation() { draws.push('draw'); }}),
+      post:async () => { throw new TypeError('interrupted'); }});
+    await new Promise(setImmediate);
+    page.account.depart();
+    page.window.dispatchEvent(new Event('beforeunload'));
+    await assert.rejects(page.account.signOut('1'));
+    page.account.pollDuringDeparture();
+    await new Promise(setImmediate);
+    assert.equal(draws.length, 2);
+    assert.equal(page.storage.has('faqieh-signout'), false);
+    if (reload) page.window.dispatchEvent(new Event('beforeunload'));
+    page.window.dispatchEvent(new Event('pagehide'));
+    assert.equal(page.storage.get('faqieh-signout'), reload ? undefined : '1');
+    assert.equal(page.document.body.dataset.accountPending, '');
+  });
+}
+
+test('a transport failure following pagehide leaves the interrupted action for the destination', async () => {
+  const page = start({type:'navigate', post:async () => { throw new TypeError('interrupted'); }});
+  await new Promise(setImmediate);
+  page.window.dispatchEvent(new Event('pagehide'));
+  await assert.rejects(page.account.signOut('1'));
+  assert.equal(page.storage.get('faqieh-signout'), '1');
+});
+
+test('repeated transport failures slow down sign-out without revealing or clearing the wrong account', async () => {
+  const state = {online:true, signedIn:true, accountVersion:1};
+  const notices = [];
+  let posts = 0;
+  const page = start({type:'navigate', state,
+    loadControls:() => ({appUpdate() {}, navigation() {}}),
+    post:async () => { posts++; throw new TypeError('interrupted'); }});
+  await new Promise(setImmediate);
+  page.window.toast = message => notices.push(message);
+  page.document.closest = () => null;
+  page.storage.set('faqieh-signout', '1');
+  page.window.dispatchEvent(Object.assign(new Event('pageshow'), {persisted:true}));
+  await new Promise(setImmediate);
+  for (let index = 0; index < 3; index++) {
+    page.document.dispatchEvent(new Event('turbo:frame-load'));
+    await new Promise(setImmediate);
+    assert.equal(page.dataset.privacyLock, '');
+    assert.equal(page.storage.get('faqieh-signout'), '1');
+  }
+  assert.equal(posts, 2);
+  assert.equal(notices.length, 1);
+  state.accountVersion = 2;
+  page.document.dispatchEvent(new Event('turbo:frame-load'));
+  await new Promise(setImmediate);
+  assert.equal(posts, 2);
+  assert.equal(page.storage.has('faqieh-signout'), false);
+});
+
+test('checking on a metered connection explains the download before sending the request', async () => {
+  let dialog;
+  const page = start({type:'navigate', state:{online:true, connected:true, metered:true},
+    loadControls:() => ({appUpdate() {}, navigation() {}, showDialog({message}) {
+      dialog = Object.assign(new EventTarget(), {message});
+      return dialog;
+    }})});
+  await new Promise(setImmediate);
+  const button = {dataset:{}, matches:selector => selector.includes('[data-update-check]'),
+    hasAttribute:key => key === 'data-update-check'};
+  for (const value of ['cancel','accept']) {
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', {value:{closest:key => key === 'button,a' ? button : null}});
+    page.document.dispatchEvent(event);
+    await new Promise(setImmediate);
+    assert.match(dialog.message, /512 MiB/);
+    assert.ok(button.disabled);
+    assert.equal(page.requests.length, 1);
+    dialog.returnValue = value;
+    dialog.dispatchEvent(new Event('close'));
+    await new Promise(setImmediate);
+    assert.equal(button.disabled, false);
+  }
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests.at(-1).url, '/_desktop/update');
+});
 
 test('a locked live page offers Stay after a failed sign-out and a reconnect', async () => {
   const state = {online:true, signedIn:true, accountVersion:1};
