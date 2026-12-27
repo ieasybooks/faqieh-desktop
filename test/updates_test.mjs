@@ -61,9 +61,9 @@ test('Windows update refusals explain the remedy and give feedback on every retr
 });
 
 test('a manual check is available online after a read failure', t => {
-  const check = {}, output = {after() {}};
+  const check = {}, preserved = {}, output = {after() {}};
   globalThis.document = {
-    querySelector:selector => ({'[data-update-status]':output, '[data-update-check]':check})[selector],
+    querySelector:selector => ({'[data-update-status]':output, '[data-update-check]':check, '[data-show-preserved]':preserved})[selector],
     createElement:() => ({dataset:{}, setAttribute(){}, append(){}})
   };
   t.after(() => delete globalThis.document);
@@ -74,4 +74,8 @@ test('a manual check is available online after a read failure', t => {
   }
   appUpdate({status:'current', version:'0.0.1', preserved:'/profile/updates'}, true, {text:(_, en) => en});
   assert.match(output.textContent, /Unverified update files were kept in .*\/profile\/updates/);
+  assert.equal(preserved.hidden, false);
+  appUpdate({status:'current', version:'0.0.1'}, true, {text:(_, en) => en});
+  assert.equal(preserved.hidden, true);
+  assert.ok(!output.textContent.includes('/profile/updates'));
 });

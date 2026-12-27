@@ -383,6 +383,10 @@
     "تحديثات فقيه",
     "Faqieh updates"
   ],
+  "show_updates": [
+    "فتح مجلد التحديثات",
+    "Open updates folder"
+  ],
   "check_app": [
     "التحقق من التحديثات",
     "Check for updates"

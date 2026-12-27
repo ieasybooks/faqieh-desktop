@@ -747,11 +747,12 @@
     if (state?.online === false && button.matches('.global-search-tab, .global-search-expand')) {
       searchDownloads(button.closest('[data-global-search-url-value]'));
     }
-    if (button.matches('[data-update-check],[data-install-update],[data-show-installer]')) {
+    if (button.matches('[data-update-check],[data-install-update],[data-show-installer],[data-show-preserved]')) {
       button.disabled = true;
       try {
         const install = button.hasAttribute('data-install-update');
-        const update = await send('update', {install, show:button.hasAttribute('data-show-installer')});
+        const update = await send('update', {install, show:button.hasAttribute('data-show-installer'),
+          preserved:button.hasAttribute('data-show-preserved')});
         (await chrome()).appUpdate(update, state.connected, {text, toast, retry:install});
       } finally { button.disabled = false; }
       return;

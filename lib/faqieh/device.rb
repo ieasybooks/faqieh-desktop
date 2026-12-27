@@ -35,6 +35,18 @@ module Faqieh
         attach_function :GetDiskFreeSpaceExW, [:buffer_in, :pointer, :pointer, :pointer], :int
         attach_function :MoveFileExW, [:buffer_in, :buffer_in, :uint], :int
 
+        def self.move(part, target, replace: false)
+          paths = [part, target].map { (it.tr("/", "\\") + "\0").encode("UTF-16LE") }
+          # MOVEFILE_WRITE_THROUGH, with REPLACE_EXISTING only for receipts.
+          flags = 0x8 | (replace ? 0x1 : 0)
+          return if MoveFileExW(*paths, flags) != 0
+          error = FFI::LastError.winapi_error
+          raise Errno::EEXIST if [80, 183].include?(error) || (!replace && (File.symlink?(target) || File.exist?(target)))
+          raise Errno::EACCES if [5, 19, 32, 33].include?(error)
+          raise Errno::ENOSPC if [39, 112, 1295].include?(error)
+          raise IOError, "Cannot publish the file"
+        end
+
         def self.free_bytes(directory)
           # UNC shares require a trailing backslash.
           path = (File.join(directory, "").tr("/", "\\") + "\0").encode("UTF-16LE")
@@ -50,16 +62,7 @@ module Faqieh
     # Publish a finished file without replacing a conflicting destination.
     # A successful hard link leaves the staging name for the caller to remove.
     def publish_file(part, target)
-      if Gem.win_platform?
-        paths = [part, target].map { (it.tr("/", "\\") + "\0").encode("UTF-16LE") }
-        # Neither replacement nor a copy across volumes is allowed.
-        return if Windows.MoveFileExW(*paths, 0) != 0
-        error = FFI::LastError.winapi_error
-        raise Errno::EEXIST if [80, 183].include?(error) || File.symlink?(target) || File.exist?(target)
-        raise Errno::EACCES if [5, 19, 32, 33].include?(error) # Access denied, write-protected or locked
-        raise Errno::ENOSPC if [39, 112, 1295].include?(error) # Disk full or quota exceeded
-        raise IOError, "Cannot publish the file"
-      end
+      return Windows.move(part, target) if Gem.win_platform?
       File.link(part, target)
     rescue Errno::EPERM, Errno::ENOTSUP, Errno::EOPNOTSUPP, Errno::ENOSYS
       # FAT and exFAT don't support hard links. Use the system's no-clobber

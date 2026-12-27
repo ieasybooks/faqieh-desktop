@@ -4,6 +4,7 @@ require "securerandom"
 require "net/http"
 require_relative "release"
 require_relative "device"
+require_relative "download_space"
 
 module Faqieh
   class Updates
@@ -18,8 +19,9 @@ module Faqieh
       "apt"
     end
 
-    def initialize(profile, online:, platform: Updates.platform, current: ENV.fetch("WERB_VERSION", "0.0.1"), key: nil)
+    def initialize(profile, online:, platform: Updates.platform, current: ENV.fetch("WERB_VERSION", "0.0.1"), key: nil, metered: -> { false })
       @profile, @online, @platform, @current = profile, online, platform, current
+      @metered = metered
       @key = key || (OpenSSL::PKey.read(File.read(KEY)) if File.file?(KEY))
       @dir = File.join(profile.directory, "updates")
       @startup = ENV.delete("FAQIEH_UPDATE_START")
@@ -45,6 +47,7 @@ module Faqieh
       @lock.synchronize do
         @status = :install_failed if @status == :installing && Time.now > @deadline
         state = {status: @status, version: @current, available: @pending&.fetch("version") || @candidate}
+        check_preserved_files if @preserved
         state[:preserved] = @dir.tr("/", File::ALT_SEPARATOR || "/") if @preserved
         if FOLDER_ISSUES.include?(@status) && ENV["WERB_ROOT"]
           state[:folder] = File.expand_path(ENV["WERB_ROOT"]).tr("/", File::ALT_SEPARATOR || "/")
@@ -59,9 +62,14 @@ module Faqieh
         return if retry_verification && !manual
         return if @stopping || @startup || @thread&.alive? || !@online.call || [:development, :installing].include?(@status)
         now = Time.now.to_i
-        return if !manual && (now < @retry_at || now - @profile.get("updates_at").to_i < 86_400)
+        return if !manual && (@metered.call || now < @retry_at || now - @profile.get("updates_at").to_i < 86_400)
         @status = :checking
-        @thread = Thread.new { check(retry_verification) }
+        @thread = Thread.new { check(retry_verification, manual) }
+      rescue SQLite3::Exception
+        # Do not let a temporarily unreadable check timestamp interrupt
+        # connectivity checks or hide an already verified update.
+        @retry_at = Time.now.to_i + 3600
+        nil
       end
     end
 
@@ -94,6 +102,20 @@ module Faqieh
       raise Release::Invalid
     end
 
+    def show_preserved
+      @lock.synchronize do
+        raise Release::Invalid unless @preserved && File.lstat(@dir).directory?
+        command = if @platform.start_with?("windows")
+          [File.join(ENV.fetch("SystemRoot"), "explorer.exe"), @dir.tr("/", "\\")]
+        else
+          ["/usr/bin/open", @dir]
+        end
+        Process.detach(Process.spawn(*command))
+      end
+    rescue SystemCallError, IOError, KeyError, ArgumentError
+      raise Release::Invalid
+    end
+
     def install
       @lock.synchronize do
         return if @status == :installing
@@ -107,18 +129,18 @@ module Faqieh
         # Keep the window open and the verified package available for retry.
         # The updater checks again after the window and server have stopped.
         if (@blocked = installation_issue)
-          @profile.set("install_target", nil)
           @status = @blocked
+          clear_target
           return
         end
-        @profile.set("install_target", @pending["version"])
         begin
+          @profile.set("install_target", @pending["version"])
           launch(package, @pending)
-        rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError
+        rescue Release::Invalid, SystemCallError, IOError, KeyError, ArgumentError, SQLite3::Exception
           # A launch failure says nothing about the package. Allow an
           # offline retry, which will verify the installer again.
-          @profile.set("install_target", nil)
           @status = :install_failed
+          clear_target
           raise Release::Invalid
         end
         @deadline = Time.now + 90
@@ -149,7 +171,10 @@ module Faqieh
       entry
     end
 
-    def verify_package(path, entry) = Release.verify!(path, entry, @key)
+    def verify_package(path, entry)
+      raise Release::Invalid unless File.lstat(path).file?
+      Release.verify!(path, entry, @key)
+    end
 
     def verified_package
       # Even if the receipt disappeared we still have the name from the
@@ -225,7 +250,7 @@ module Faqieh
     end
 
     def clear_target
-      @profile.set("install_target", nil) if install_target
+      @profile.run("DELETE FROM settings WHERE key='install_target'")
     rescue SQLite3::Exception
       nil
     end
@@ -260,12 +285,11 @@ module Faqieh
 
     def clear_receipt(package)
       clear_target
-      # Only a verified manifest can supply a package name for cleanup.
-      FileUtils.rm_f([receipt, package].compact)
-      cleanup_installers
+      FileUtils.rm_f(receipt)
+      cleanup_installers(retiring: package)
     end
 
-    def check(retry_verification)
+    def check(retry_verification, manual)
       if @platform == "apt"
         policy, status = Open3.capture2(Device::HOST_ENV.merge("LC_ALL" => "C"), "apt-cache", "policy", "faqieh", err: File::NULL)
         candidate = policy[/Candidate: (\d+\.\d+\.\d+)\s*$/, 1]
@@ -277,7 +301,7 @@ module Faqieh
         fetch(URI("#{Release::BASE}/latest/download/updates.json"), 64 * 1024) { |chunk| envelope << chunk }
         entry = Release.read(envelope, @key, @platform)
         if Release.newer?(entry["version"], @pending&.fetch("version") || @current)
-          download(envelope, entry)
+          download(envelope, entry, manual)
         elsif retry_verification
           load_pending
         else
@@ -321,26 +345,33 @@ module Faqieh
       save_cleanup_receipts
     end
 
-    def cleanup_installers
+    def cleanup_installers(retiring: nil)
       removed = @installers.reject! do |envelope|
         entry = Release.read(envelope, @key, @platform)
-        cleanup_duplicates(entry)
+        retry_duplicates = cleanup_duplicates(entry)
         next false if block_given? && !yield(entry["name"])
         file = File.join(@dir, entry["name"])
-        next true unless File.lstat(file).file?
-        verify_package(file, entry)
-        File.unlink(file)
-        true
+        identity = installer_identity(file)
+        next !retry_duplicates unless identity
+        begin
+          verify_package(file, entry)
+          File.unlink(file) if installer_identity(file) == identity
+        rescue Release::Invalid
+          # A receipt proves the expected name, not the current contents.
+          preserve_package(file, identity, different: true) if file == retiring
+        end
+        !retry_duplicates
       rescue Errno::ENOENT, Release::Invalid
         true # Gone or replaced. Never delete unrelated bytes.
       rescue SystemCallError, IOError
         false # A scanner may still hold the file. Retry on the next launch.
       end
       save_cleanup_receipts if removed
+      check_preserved_files
     end
 
     def check_preserved_files
-      @preserved = Dir.glob("*.unverified-*", base: @dir).any? { it.match?(/\.unverified-[0-9a-f]{24}\z/) }
+      @preserved = Dir.glob("*.unverified-*", base: @dir).any? { it.match?(/\.unverified-[0-9a-f]{24}(?:\.kept)?\z/) }
     rescue SystemCallError
       # An inaccessible folder must not block startup.
     end
@@ -349,19 +380,37 @@ module Faqieh
     # verification after it was moved aside and on later launches. Leave
     # unknown bytes intact and tell the reader where to find them.
     def cleanup_duplicates(entry)
+      retry_later = false
       Dir.glob("#{entry['name']}.unverified-*", base: @dir) do |name|
         next unless name.match?(/\.unverified-[0-9a-f]{24}\z/)
         path = File.join(@dir, name)
         identity = installer_identity(path)
         next unless identity
-        verify_package(path, entry)
-        File.unlink(path) if installer_identity(path) == identity
+        status = inspect_installer(path, entry)
+        next unless installer_identity(path) == identity
+        case status
+        when :verified then File.unlink(path)
+        when :different then preserve_package(path, identity, different: true, original: entry["name"])
+        when :unreadable then retry_later = true
+        end
       rescue Release::Invalid, Errno::ENOENT
         next
+      rescue SystemCallError, IOError
+        retry_later = true
       end
+      retry_later
+    end
+
+    # A proven mismatch never needs another full read. Temporarily
+    # unreadable files still need a later verification attempt.
+    def preserve_package(path, identity, different:, original: File.basename(path))
+      raise Release::Invalid unless installer_identity(path) == identity
+      destination = File.join(@dir, "#{original}.unverified-#{SecureRandom.hex(12)}")
+      File.rename(path, different ? destination + ".kept" : destination)
     end
 
     def publish_receipt
+      return Device::Windows.move(receipt + ".part", receipt, replace: true) if Gem.win_platform?
       File.rename(receipt + ".part", receipt)
       sync_folder
     end
@@ -380,13 +429,13 @@ module Faqieh
       nil
     end
 
-    def reuse_installer?(package, entry)
+    def inspect_installer(package, entry)
       verify_package(package, entry)
-      true
-    rescue Release::Invalid, SystemCallError, IOError
-      # Publication preserves an unreadable regular file, even if its
-      # original receipt is no longer available.
-      false
+      :verified
+    rescue Release::Invalid
+      :different
+    rescue SystemCallError, IOError
+      :unreadable
     end
 
     def stage(path)
@@ -397,17 +446,29 @@ module Faqieh
       end
     end
 
-    def download(envelope, entry)
+    def available_space = Device.free_bytes(@dir)
+
+    def download(envelope, entry, manual)
       FileUtils.mkdir_p(@dir, mode: 0o700)
       package = File.join(@dir, entry["name"])
+      staged = File.join(@dir, "installer.part")
       existing = installer_identity(package)
-      reuse = existing && reuse_installer?(package, entry)
-      unless reuse
+      status = inspect_installer(package, entry) if existing
+      reuse = status == :verified
+      # A Windows scanner can block the final rename. Retain at most one
+      # staged installer and verify it against this check's signed manifest.
+      unless reuse || (installer_identity(staged) && inspect_installer(staged, entry) == :verified)
+        FileUtils.rm_f(staged)
+        raise Interrupted if !manual && @metered.call
+        raise Errno::ENOSPC if available_space < entry["bytes"] + DownloadSpace::HEADROOM
         uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
-        stage(package + ".part") do |output|
-          fetch(uri, entry["bytes"]) { |chunk| output.write(chunk) }
+        stage(staged) do |output|
+          fetch(uri, entry["bytes"]) do |chunk|
+            raise Interrupted if !manual && @metered.call
+            output.write(chunk)
+          end
         end
-        Release.verify!(package + ".part", entry, @key)
+        Release.verify!(staged, entry, @key)
       end
       stage(receipt + ".part") { |output| output.write(envelope) }
       # Record the new package before publishing it. A crash on either
@@ -417,8 +478,13 @@ module Faqieh
       unless reuse
         # A power loss can leave an incomplete installer without a receipt.
         # Keep unrecognized bytes under a separate, non-executable name.
-        File.rename(package, "#{package}.unverified-#{SecureRandom.hex(12)}") if existing
-        Device.publish_file(package + ".part", package)
+        begin
+          preserve_package(package, existing, different: status == :different) if existing
+          Device.publish_file(staged, package)
+        rescue Errno::EACCES, Errno::EPERM, Errno::EBUSY
+          keep_staged = true
+          raise
+        end
         sync_folder
       end
       begin
@@ -431,8 +497,11 @@ module Faqieh
       cleanup_installers { |name| name != entry["name"] }
       @pending = entry
       @status = pending_status
+    rescue Device::SpaceUnavailable
+      raise IOError, "Cannot check update storage"
     ensure
-      FileUtils.rm_f([package + ".part", receipt + ".part"]) if package
+      FileUtils.rm_f(staged) if staged && !keep_staged
+      FileUtils.rm_f(receipt + ".part") if package
       check_preserved_files
     end
 

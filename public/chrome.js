@@ -124,6 +124,8 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
         ' \u2066' + update.preserved + '\u2069';
     }
     const check = $('[data-update-check]');
+    const preserved = $('[data-show-preserved]');
+    if (preserved) preserved.hidden = !update.preserved;
     check.hidden = ['development','apt','ready','installing','restart'].includes(update.status);
     check.disabled = !online || update.status === 'checking';
   }

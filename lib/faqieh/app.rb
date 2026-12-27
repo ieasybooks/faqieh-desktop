@@ -42,8 +42,8 @@ module Faqieh
       @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
       @home = :unknown
-      @updates = Updates.new(profile, online: -> { connected? })
       @cost = MeteredQueue.new
+      @updates = Updates.new(profile, online: -> { connected? }, metered: -> { @cost.metered })
       @storage = Storage.new(profile, @catalog, active: -> { @online && online? && !@cost.approval }) do |queue|
         @cost.connect(queue, nil)
       end
@@ -136,7 +136,9 @@ module Faqieh
         if path == "/update" && req.request_method == "POST"
           begin
             action = JSON.parse(req.body)
-            if action["show"]
+            if action["preserved"]
+              @updates.show_preserved
+            elsif action["show"]
               @updates.show_installer
             elsif action["install"]
               @updates.install

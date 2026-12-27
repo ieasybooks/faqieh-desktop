@@ -26,8 +26,8 @@ class UpdatesTest < DesktopTest
     @manifest = Sign.envelope(@dir, "0.0.2", @key)
   end
 
-  def trial(platform: "windows-x86_64", current: "0.0.1")
-    Trial.new(@profile, online: -> { @online }, platform:, current:, key: OpenSSL::PKey.read(@key.public_to_pem)).tap do |updates|
+  def trial(platform: "windows-x86_64", current: "0.0.1", **options)
+    Trial.new(@profile, online: -> { @online }, platform:, current:, key: OpenSSL::PKey.read(@key.public_to_pem), **options).tap do |updates|
       updates.requests = []
       updates.manifest = @manifest
       updates.package = Faqieh::Release.files("0.0.2").fetch(platform)
@@ -307,6 +307,77 @@ class UpdatesTest < DesktopTest
     updates.install
     assert_equal updates.package, updates.launched
     refute File.exist?(File.join(@dir, "updates", original.package))
+    FileUtils.mkdir_p(File.join(@dir, "tmp"))
+    ENV["FAQIEH_UPDATE_START"] = SecureRandom.hex(16)
+    replacement = trial(current: "0.0.3")
+    replacement.confirm_start
+    assert replacement.state[:preserved]
+    reopened = trial(current: "0.0.3")
+    assert reopened.state[:preserved]
+    unknown = Dir[file + ".unverified-*"].fetch(0)
+    assert_equal "keep", File.read(unknown)
+    File.unlink(unknown)
+    assert_nil reopened.state[:preserved]
+  ensure
+    ENV.delete("FAQIEH_UPDATE_START")
+  end
+
+  def test_a_scanner_blocking_rename_reuses_one_staged_package_only_after_reverification
+    updates = trial
+    path = File.join(@dir, "updates", updates.package)
+    staged = File.join(@dir, "updates", "installer.part")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "keep")
+    updates.define_singleton_method(:preserve_package) { |*, **| raise Errno::EACCES }
+    2.times do
+      updates.poll(manual: true).join
+      assert_equal :error, updates.state[:status]
+      assert_equal updates.package, File.binread(staged)
+      assert_equal "keep", File.read(path)
+      assert_equal 1, updates.requests.count { it.path.end_with?(".exe") }
+    end
+    File.write(staged, "incomplete")
+    updates.singleton_class.remove_method(:preserve_package)
+    updates.poll(manual: true).join
+    assert_equal 2, updates.requests.count { it.path.end_with?(".exe") }
+    assert_equal :ready, updates.state[:status]
+    refute File.exist?(staged)
+    updates.install
+    assert_equal updates.package, updates.launched
+  end
+
+  def test_a_duplicate_locked_across_cleanup_does_not_block_retiring_the_main_package
+    updates = trial
+    updates.poll.join
+    path = File.join(@dir, "updates", updates.package)
+    copy = path + ".unverified-" + SecureRandom.hex(12)
+    FileUtils.cp(path, copy)
+    locked = Class.new(Trial) do
+      define_method(:verify_package) do |file, entry|
+        raise Errno::EACCES if file == copy
+        super(file, entry)
+      end
+    end
+    replacement = locked.new(@profile, online: -> { false }, platform: "windows-x86_64", current: "0.0.2", key: @key)
+    assert replacement.state[:preserved]
+    assert File.exist?(copy)
+    refute File.exist?(path)
+    assert_nil trial(current: "0.0.2").state[:preserved]
+    refute File.exist?(copy)
+  end
+
+  def test_a_metered_connection_requires_a_manual_check_and_low_space_prevents_a_download
+    updates = trial(metered: -> { true })
+    assert_nil updates.poll
+    assert_empty updates.requests
+    updates.define_singleton_method(:available_space) { Faqieh::DownloadSpace::HEADROOM }
+    updates.poll(manual: true).join
+    assert_equal :error, updates.state[:status]
+    assert_equal 1, updates.requests.size
+    assert_empty Dir.children(File.join(@dir, "updates"))
+    updates.singleton_class.remove_method(:available_space)
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
   end
 
   def test_a_partial_installer_without_a_receipt_can_be_repaired_once
@@ -438,6 +509,18 @@ class UpdatesTest < DesktopTest
     assert_equal previous.package, restored.launched
   end
 
+  def test_a_failed_timestamp_read_does_not_interrupt_polling_or_a_manual_retry
+    @profile.define_singleton_method(:get) do |key|
+      raise SQLite3::IOException if key == "updates_at"
+      super(key)
+    end
+    updates = trial
+    assert_nil updates.poll
+    assert_empty updates.requests
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
+  end
+
   def test_a_failed_cleanup_or_timestamp_write_does_not_leave_the_update_checking
     @profile.define_singleton_method(:set) do |key, value|
       raise SQLite3::FullException if key == "update_cleanup"
@@ -547,7 +630,7 @@ class UpdatesTest < DesktopTest
     assert_equal ["personal.exe"], Dir.children(folder)
   end
 
-  def test_reopening_discards_a_corrupt_package_named_by_a_signed_receipt
+  def test_reopening_retires_a_corrupt_package_but_preserves_unrecognized_bytes
     updates = trial
     updates.poll.join
     path = File.join(@dir, "updates", updates.package)
@@ -555,7 +638,62 @@ class UpdatesTest < DesktopTest
     reopened = trial
     assert_equal :error, reopened.state[:status]
     refute File.exist?(path)
-    assert_empty Dir.children(File.dirname(path))
+    assert_equal ["wrong"], Dir[path + ".unverified-*"].map { File.read(it) }
+    assert reopened.state[:preserved]
+    refute File.exist?(File.join(File.dirname(path), "verified.json"))
+  end
+
+  def test_same_size_mismatches_are_preserved_without_rehashing_on_each_launch
+    updates = trial
+    path = File.join(@dir, "updates", updates.package)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "x" * updates.package.bytesize)
+    updates.poll.join
+    reopened = Class.new(Trial) do
+      def verify_package(path, entry)
+        raise "hashed the same mismatch again" if path.include?(".unverified-")
+        super
+      end
+    end.new(@profile, online: -> { false }, platform: "windows-x86_64", key: @key)
+    assert reopened.state[:preserved]
+    assert_equal :ready, reopened.state[:status]
+  end
+
+  def test_install_keeps_a_verified_offline_retry_when_the_profile_fills
+    updates = trial
+    updates.poll.join
+    @profile.define_singleton_method(:set) do |key, value|
+      raise SQLite3::FullException if key == "install_target"
+      super(key, value)
+    end
+    @online = false
+    assert_raises(Faqieh::Release::Invalid) { updates.install }
+    assert_nil updates.launched
+    assert_equal :install_failed, updates.state[:status]
+    updates.inspection = 7
+    updates.install
+    assert_equal :installation_files, updates.state[:status]
+    assert_nil updates.launched
+    @profile.singleton_class.remove_method(:set)
+    updates.inspection = 0
+    updates.install
+    assert_equal updates.package, updates.launched
+  end
+
+  def test_a_blocked_install_can_clear_the_attempt_without_reading_it
+    updates = trial
+    updates.poll.join
+    @profile.set("install_target", "0.0.2")
+    @profile.define_singleton_method(:get) do |key|
+      raise SQLite3::IOException if key == "install_target"
+      super(key)
+    end
+    updates.inspection = 7
+    updates.install
+    assert_equal :installation_files, updates.state[:status]
+    @profile.singleton_class.remove_method(:get)
+    assert_nil @profile.get("install_target")
+    assert_equal :ready, trial.state[:status]
   end
 
   def test_blocked_retry_after_a_rollback_returns_to_ready_once_the_folder_is_clear
