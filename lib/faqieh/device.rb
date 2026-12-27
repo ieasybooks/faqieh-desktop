@@ -47,8 +47,9 @@ module Faqieh
 
     module_function
 
-    # Publish a finished file without ever replacing a conflicting archive.
-    def publish_archive(part, target)
+    # Publish a finished file without replacing a conflicting destination.
+    # A successful hard link leaves the staging name for the caller to remove.
+    def publish_file(part, target)
       if Gem.win_platform?
         paths = [part, target].map { (it.tr("/", "\\") + "\0").encode("UTF-16LE") }
         # Neither replacement nor a copy across volumes is allowed.
@@ -57,7 +58,7 @@ module Faqieh
         raise Errno::EEXIST if [80, 183].include?(error) || File.symlink?(target) || File.exist?(target)
         raise Errno::EACCES if [5, 19, 32, 33].include?(error) # Access denied, write-protected or locked
         raise Errno::ENOSPC if [39, 112, 1295].include?(error) # Disk full or quota exceeded
-        raise IOError, "Cannot save the marker archive"
+        raise IOError, "Cannot publish the file"
       end
       File.link(part, target)
     rescue Errno::EPERM, Errno::ENOTSUP, Errno::EOPNOTSUPP, Errno::ENOSYS
@@ -69,7 +70,7 @@ module Faqieh
       moved = system(HOST_ENV, "/bin/mv", options, part, target)
       return if moved && !File.exist?(part)
       raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
-      raise IOError, "Cannot save the marker archive"
+      raise IOError, "Cannot publish the file"
     end
 
     def free_bytes(directory)

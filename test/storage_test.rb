@@ -1115,10 +1115,10 @@ class StorageTest < DesktopTest
       require_relative "lib/faqieh/device"
       def File.link(*) = raise(Errno::ENOTSUP)
       part, target = ARGV
-      Faqieh::Device.publish_archive(part, target)
+      Faqieh::Device.publish_file(part, target)
       File.write(part, "keep")
       begin
-        Faqieh::Device.publish_archive(part, target)
+        Faqieh::Device.publish_file(part, target)
         abort "conflict ignored"
       rescue Errno::EEXIST
       end
@@ -1126,7 +1126,7 @@ class StorageTest < DesktopTest
       File.unlink(target)
       Faqieh::Device.define_singleton_method(:system) { |*| false }
       begin
-        Faqieh::Device.publish_archive(part, target)
+        Faqieh::Device.publish_file(part, target)
         abort "failure ignored"
       rescue IOError
       end

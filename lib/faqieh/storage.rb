@@ -927,7 +927,7 @@ module Faqieh
         write_archive(source, out)
       end
       raise Blocked, "move_changed" if File.symlink?(part) || identity(part) != partial || !FileUtils.compare_file(source, part)
-      Device.publish_archive(part, target)
+      Device.publish_file(part, target)
       sync_directory(File.dirname(target))
       raise Blocked, "move_changed" if File.symlink?(target) || !FileUtils.compare_file(source, target)
     ensure

@@ -235,7 +235,9 @@ class UpdatesTest < DesktopTest
     reopened.manifest, reopened.package = @manifest, updates.package
     reopened.poll(manual: true).join
     assert_equal :ready, reopened.state[:status]
-    assert_equal 3, reopened.requests.size
+    # A fresh signed manifest can verify the existing file without fetching it again.
+    assert_equal 2, reopened.requests.size
+    assert reopened.requests.all? { |request| request.path.end_with?(".json") }
     assert_nil reopened.launched
   end
 
@@ -279,10 +281,67 @@ class UpdatesTest < DesktopTest
     file = File.join(@dir, "updates", updates.package)
     File.write(file, "keep")
     updates.poll(manual: true).join
-    assert_equal "keep", File.read(file)
+    assert_equal ["keep"], Dir[file + ".unverified-*"].map { File.binread(it) }
+    assert_equal updates.package, File.binread(file)
     assert_equal :ready, updates.state[:status]
     updates.install
-    assert_equal original.package, updates.launched
+    assert_equal updates.package, updates.launched
+    refute File.exist?(File.join(@dir, "updates", original.package))
+  end
+
+  def test_a_partial_installer_without_a_receipt_can_be_repaired_once
+    updates = trial
+    updates.poll.join
+    folder = File.join(@dir, "updates")
+    file = File.join(folder, updates.package)
+    File.unlink(File.join(folder, "verified.json"))
+    File.write(file, "interrupted")
+    reopened = trial
+    reopened.poll(manual: true).join
+    reopened.poll(manual: true).join
+    assert_equal 1, reopened.requests.count { |request| request.path.end_with?(".exe") }
+    assert_equal ["interrupted"], Dir[file + ".unverified-*"].map { File.binread(it) }
+    @online = false
+    repaired = trial
+    repaired.install
+    assert_equal updates.package, repaired.launched
+  end
+
+  def test_a_failed_download_does_not_move_a_conflicting_file
+    updates = trial
+    file = File.join(@dir, "updates", updates.package)
+    FileUtils.mkdir_p(File.dirname(file))
+    File.write(file, "keep")
+    updates.package = "invalid"
+    updates.poll.join
+    assert_equal :error, updates.state[:status]
+    assert_equal "keep", File.read(file)
+    assert_empty Dir[file + ".unverified-*"]
+  end
+
+  def test_a_conflicting_link_stops_the_check_before_downloading
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    updates = trial
+    file = File.join(@dir, "updates", updates.package)
+    FileUtils.mkdir_p(File.dirname(file))
+    File.symlink(file + ".missing", file)
+    updates.poll.join
+    assert_equal 1, updates.requests.length
+    assert_equal :error, updates.state[:status]
+    assert File.symlink?(file)
+  end
+
+  def test_a_file_appearing_during_a_download_is_left_alone
+    updates = trial
+    file = File.join(@dir, "updates", updates.package)
+    updates.define_singleton_method(:fetch) do |uri, limit, &write|
+      File.write(file, "keep") if uri.path.end_with?(".exe")
+      super(uri, limit, &write)
+    end
+    updates.poll.join
+    assert_equal :error, updates.state[:status]
+    assert_equal "keep", File.read(file)
+    assert_nil updates.state[:available]
   end
 
   def offer(updates, version)
@@ -372,6 +431,21 @@ class UpdatesTest < DesktopTest
     restored = trial
     restored.install
     assert_equal updates.package, restored.launched
+  end
+
+  def test_an_unreadable_attempt_setting_keeps_a_verified_installer_available
+    @profile.define_singleton_method(:get) do |key|
+      raise SQLite3::IOException if key == "install_target"
+      super(key)
+    end
+    updates = trial
+    updates.poll.join
+    assert_equal :ready, updates.state[:status]
+    @online = false
+    reopened = trial
+    assert_equal :ready, reopened.state[:status]
+    reopened.install
+    assert_equal updates.package, reopened.launched
   end
 
   def test_a_previous_cleanup_record_can_remove_only_verified_bytes_after_a_corrupt_receipt

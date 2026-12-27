@@ -212,6 +212,10 @@ module Faqieh
         return @blocked
       end
       attempted ? :install_failed : :ready
+    rescue SQLite3::Exception
+      # This setting describes a previous attempt. The signed package is
+      # still available, and install checks the installation again.
+      @blocked || :ready
     end
 
     def load_pending
@@ -326,32 +330,57 @@ module Faqieh
       File.rename(receipt + ".part", receipt)
     end
 
+    def installer_identity(package)
+      stat = File.lstat(package)
+      raise Release::Invalid unless stat.file?
+      [stat.dev, stat.ino, stat.size, stat.mtime]
+    rescue Errno::ENOENT
+      nil
+    end
+
     def reuse_installer?(package, entry)
       verify_package(package, entry)
       true
-    rescue SystemCallError, IOError, Release::Invalid
+    rescue Release::Invalid
+      false
+    rescue SystemCallError, IOError
       # A manual check can repair an unreadable package. Only replace it
       # when the signed receipt on disk identifies this exact release.
       raise unless read_receipt == entry
       false
     end
 
+    def stage(path)
+      FileUtils.rm_f(path)
+      File.open(path, "wbx", 0o600) do |output|
+        yield output
+        output.fsync
+      end
+    end
+
     def download(envelope, entry)
       FileUtils.mkdir_p(@dir, mode: 0o700)
       package = File.join(@dir, entry["name"])
-      uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
-      File.open(package + ".part", "wb") do |output|
-        fetch(uri, entry["bytes"]) { |chunk| output.write(chunk) }
+      existing = installer_identity(package)
+      reuse = existing && reuse_installer?(package, entry)
+      unless reuse
+        uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
+        stage(package + ".part") do |output|
+          fetch(uri, entry["bytes"]) { |chunk| output.write(chunk) }
+        end
+        Release.verify!(package + ".part", entry, @key)
       end
-      Release.verify!(package + ".part", entry, @key)
-      File.binwrite(receipt + ".part", envelope)
+      stage(receipt + ".part") { |output| output.write(envelope) }
       # Record the new package before publishing it. A crash on either
       # side of the receipt rename is recoverable on the next launch.
-      existing = File.exist?(package)
-      raise Release::Invalid if File.symlink?(package) || (existing && !File.file?(package))
-      reuse = existing && reuse_installer?(package, entry)
       remember_installer(envelope)
-      File.rename(package + ".part", package) unless reuse
+      raise Release::Invalid unless installer_identity(package) == existing
+      unless reuse
+        # A power loss can leave an incomplete installer without a receipt.
+        # Keep unrecognized bytes under a separate, non-executable name.
+        File.rename(package, "#{package}.unverified-#{SecureRandom.hex(12)}") if existing
+        Device.publish_file(package + ".part", package)
+      end
       begin
         publish_receipt
       rescue SystemCallError, IOError
