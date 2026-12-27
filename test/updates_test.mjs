@@ -79,7 +79,11 @@ test('a manual check is available online after a read failure', t => {
   appUpdate({status:'current', version:'0.0.1'}, true, {text:(_, en) => en});
   assert.equal(preserved.hidden, true);
   assert.ok(!output.textContent.includes('/profile/updates'));
-  for (const [status, en, ar] of [['space', /Free up disk space/, /مساحة/], ['deferred', /unmetered/, /غير محدود/]]) {
+  for (const [status, en, ar] of [
+    ['space', /Free up disk space/, /مساحة/],
+    ['deferred', /unmetered/, /غير محدود/],
+    ['interrupted', /retry when connected/, /عودة الاتصال/]
+  ]) {
     appUpdate({status, version:'0.0.1'}, true, {text:(_, english) => english});
     assert.match(output.textContent, en);
     assert.equal(check.hidden, false);

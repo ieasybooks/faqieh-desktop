@@ -114,6 +114,7 @@ export function appUpdate(update, online, {text, toast, retry = false}) {
       apt: text('يتولّى مدير تحديثات النظام تحديث فقيه.','Your system updater manages Faqieh updates.'),
       current: text('لديك أحدث إصدار.','Faqieh is up to date.'),
       checking: text('جارٍ التحقق من التحديثات…','Checking for updates…'),
+      interrupted: text('توقّف التحقق من التحديثات. ستتم إعادة المحاولة عند عودة الاتصال.','Update check interrupted. Faqieh will retry when connected.'),
       deferred: text('سيُستأنف التحقق من التحديثات عند توفر اتصال غير محدود.','Updates will resume on an unmetered connection.'),
       space: text('حرّر مساحة على القرص ثم أعد التحقق من التحديثات.','Free up disk space, then check for updates again.'),
       development: text('نسخة تجريبية','Development build'),

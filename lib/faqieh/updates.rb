@@ -10,6 +10,8 @@ require_relative "download_space"
 module Faqieh
   class Updates
     Interrupted = Class.new(StandardError)
+    Metered = Class.new(Interrupted)
+    STAGING_NAMES = %w[installer.part installer-retry.part].freeze
     HOSTS = %w[github.com release-assets.githubusercontent.com objects.githubusercontent.com].freeze
     KEY = File.expand_path("../../update.pem", __dir__)
     FOLDER_ISSUES = [:installation_files, :inspection_failed, :installation_backup].freeze
@@ -74,7 +76,10 @@ module Faqieh
           end
         end
         @status = :checking
-        @thread = Thread.new { check(retry_verification, manual) }
+        @thread = Thread.new do
+          @staging_cleanup&.join
+          check(retry_verification, manual)
+        end
       rescue SQLite3::Exception
         # Do not let a temporarily unreadable check timestamp interrupt
         # connectivity checks or hide an already verified update.
@@ -85,6 +90,7 @@ module Faqieh
 
     def stop
       @stopping = true
+      @staging_cleanup&.join
       @thread&.join
     end
 
@@ -272,6 +278,9 @@ module Faqieh
 
     def load_pending
       entry = read_receipt { |envelope| remember_installer(envelope) }
+      # A crash immediately after receipt publication can leave the
+      # cleanup record one step behind the authoritative receipt.
+      finish_staging if entry["name"] == @staged
       cleanup_installers { |name| name != entry["name"] }
       package = File.join(@dir, entry["name"])
       if Release.newer?(entry["version"], @current)
@@ -330,9 +339,13 @@ module Faqieh
       # A failed timestamp write after publication must not hide the update.
       @status = retry_verification ? :verification_failed : :error if @status == :checking
       @retry_at = Time.now.to_i + 3600
-    rescue Interrupted
-      @status = retry_verification ? :verification_failed : :deferred
+    rescue Interrupted => error
+      @status = error.is_a?(Metered) ? :deferred : :interrupted
+      @status = :verification_failed if retry_verification
       @status = pending_status if @pending
+      # Even a manual check after a recent success can be interrupted.
+      # Recheck on reconnect, subject to the normal metering policy.
+      @retry_at = Time.now.to_i
     rescue Errno::EACCES, Errno::EPERM, Errno::EBUSY
       @status = retry_verification ? :verification_failed : :error
       @status = pending_status if @pending
@@ -353,21 +366,33 @@ module Faqieh
     def cleanup_receipts
       saved = @profile.get("update_cleanup")
       return [] unless saved
-      # Earlier profiles stored a single signed envelope.
-      saved.start_with?("[") ? JSON.parse(saved).grep(String) : [saved]
+      # Earlier profiles stored a single signed envelope or a list.
+      record = JSON.parse(saved)
+      return record.grep(String) if record.is_a?(Array)
+      return [saved] unless record.is_a?(Hash) && record["installers"].is_a?(Array)
+      @staged = record["staged"]
+      record["installers"].grep(String)
     rescue SQLite3::Exception, JSON::ParserError
       []
     end
 
     def save_cleanup_receipts
-      @profile.set("update_cleanup", @installers.empty? ? nil : JSON.generate(@installers))
+      record = {installers: @installers, staged: @staged}
+      @profile.set("update_cleanup", @installers.empty? ? nil : JSON.generate(record))
     rescue SQLite3::Exception
       # Cleanup is best effort. The on-disk receipt survives a full profile.
     end
 
-    def remember_installer(envelope)
-      return if @installers.include?(envelope)
-      @installers << envelope
+    def remember_installer(envelope, staged: nil)
+      known = @installers.include?(envelope)
+      return if known && (!staged || staged == @staged)
+      @staged = staged if staged
+      @installers << envelope unless known
+      save_cleanup_receipts
+    end
+
+    def finish_staging
+      @staged = nil
       save_cleanup_receipts
     end
 
@@ -377,6 +402,9 @@ module Faqieh
         entry = Release.read(envelope, @key, @platform)
         retry_duplicates = cleanup_duplicates(entry)
         next false if block_given? && !yield(entry["name"])
+        # A locked receipt can leave the next package at its final name.
+        # Retain it across restarts for verification by a fresh check.
+        next false if entry["name"] == @staged && Release.newer?(entry["version"], @current)
         file = File.join(@dir, entry["name"])
         identity = installer_identity(file)
         next !retry_duplicates unless identity
@@ -486,17 +514,27 @@ module Faqieh
         next
       end
       # Setup may have been run manually while publication was blocked.
-      path = File.join(@dir, "installer.part")
+      # Only the next download needs to wait for a large staging file to
+      # be verified. Keep startup and the first state request independent.
+      paths = STAGING_NAMES.map { |name| File.join(@dir, name) }
+      return unless paths.any? { |path| File.exist?(path) }
+      obsolete = @installers.filter_map do |envelope|
+        entry = Release.read(envelope, @key, @platform)
+        entry unless Release.newer?(entry["version"], @current)
+      rescue Release::Invalid
+        nil
+      end
+      return if obsolete.empty?
+      @staging_cleanup = Thread.new { paths.each { |path| retire_staging(path, obsolete) } }
+    end
+
+    def retire_staging(path, obsolete)
       identity = installer_identity(path)
       return unless identity
-      @installers.each do |envelope|
-        entry = Release.read(envelope, @key, @platform)
-        next if Release.newer?(entry["version"], @current)
+      obsolete.each do |entry|
         next unless inspect_installer(path, entry) == :verified
         File.unlink(path) if installer_identity(path) == identity
         break
-      rescue Release::Invalid
-        next
       end
     rescue SystemCallError, IOError, Release::Invalid
       # A scanner can hold the previous download across restarts.
@@ -510,39 +548,50 @@ module Faqieh
       rescue Device::SpaceUnavailable
         # If the volume cannot report free space, hold the reserve for
         # the duration of the write. The filesystem enforces the quota.
-        return Tempfile.create("headroom", @dir) do |file|
+        return Tempfile.create("headroom", @dir, anonymous: true) do |file|
           DownloadSpace.write_blocks(file, DownloadSpace::HEADROOM)
-          yield
+          yield file
         end
       end
       yield
     end
 
-    def staging_path(package)
-      path = File.join(@dir, "installer.part")
-      installer_identity(path)
-      path
-    rescue Release::Invalid
-      # A link or a folder occupies the usual staging name.
-      installer_identity(package + ".part")
-      package + ".part"
+    def staging_path
+      # Prefer an existing download even if a folder or link blocking
+      # the primary name has disappeared since the previous launch.
+      vacant = nil
+      STAGING_NAMES.each do |name|
+        path = File.join(@dir, name)
+        return path if installer_identity(path)
+        vacant ||= path
+      rescue Release::Invalid
+        next
+      end
+      vacant || raise(Release::Invalid)
     end
 
     def stage_installer(path, entry, manual)
-      if installer_identity(path)
+      if (identity = installer_identity(path))
         case inspect_installer(path, entry)
         when :verified then return
-        when :unreadable then raise Errno::EACCES
+        when :unreadable
+          # Wait out a temporary scanner lock. An explicit retry after
+          # another failed read or the backoff cap can repair bad storage.
+          retry_read = @unreadable_stage == identity
+          @unreadable_stage = identity
+          raise Errno::EACCES unless (manual && retry_read) || @lock_delay >= 3600
         end
+        raise Release::Invalid unless installer_identity(path) == identity
+        File.unlink(path)
       end
-      FileUtils.rm_f(path)
-      raise Interrupted if !manual && @metered.call
+      @unreadable_stage = nil
+      raise Metered if !manual && @metered.call
       uri = URI("#{Release::BASE}/download/v#{entry["version"]}/#{entry["name"]}")
       discard = true
       with_headroom(entry["bytes"]) do
         stage(path) do |output|
           fetch(uri, entry["bytes"]) do |chunk|
-            raise Interrupted if !manual && @metered.call
+            raise Metered if !manual && @metered.call
             output.write(chunk)
           end
         end
@@ -554,6 +603,9 @@ module Faqieh
         verify_package(path, entry)
       rescue Release::Invalid
         discard = true
+        raise
+      rescue SystemCallError, IOError
+        yield # Keep the signed cleanup record even if the first read failed.
         raise
       end
     ensure
@@ -569,12 +621,12 @@ module Faqieh
       # A Windows scanner can block the final rename. Retain at most one
       # staged installer and verify it against this check's signed manifest.
       unless reuse
-        staged = staging_path(package)
-        stage_installer(staged, entry, manual)
+        staged = staging_path
+        stage_installer(staged, entry, manual) { remember_installer(envelope, staged: entry["name"]) }
       end
       # Record the new package before publishing it. A crash on either
       # side of the receipt rename is recoverable on the next launch.
-      remember_installer(envelope)
+      remember_installer(envelope, staged: entry["name"])
       stage(receipt + ".part") { |output| output.write(envelope) }
       raise Release::Invalid unless installer_identity(package) == existing
       unless reuse
@@ -588,6 +640,7 @@ module Faqieh
       # If the receipt is locked the old one remains authoritative. Leave
       # the new package for the next check to verify and reuse.
       publish_receipt
+      finish_staging
       cleanup_installers { |name| name != entry["name"] }
       @pending = entry
       @status = pending_status

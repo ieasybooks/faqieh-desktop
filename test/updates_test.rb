@@ -379,11 +379,105 @@ class UpdatesTest < DesktopTest
     File.write(File.join(dir, updates.package + ".part"), "old download")
     File.write(File.join(dir, "personal.part"), "personal")
     installed = trial(current: "0.0.2")
+    installed.stop
     refute File.exist?(File.join(dir, "installer.part"))
     refute File.exist?(File.join(dir, updates.package + ".part"))
     assert_equal "personal", File.read(File.join(dir, "personal.part"))
     assert installed.state[:preserved]
     assert_equal ["keep"], Dir[File.join(dir, "*.kept")].map { File.read(it) }
+  end
+
+  def test_a_blocked_first_read_still_allows_manual_install_cleanup_after_restart
+    updates = trial
+    staged = File.join(@dir, "updates", "installer.part")
+    updates.define_singleton_method(:verify_package) do |path, entry|
+      raise Errno::EACCES if path == staged
+      super(path, entry)
+    end
+    updates.poll.join
+    assert_equal :error, updates.state[:status]
+    reopened = trial
+    assert_raises(Faqieh::Release::Invalid) { reopened.install }
+    assert_equal updates.package, File.binread(staged)
+    trial(current: "0.0.2").stop
+    refute File.exist?(staged)
+  end
+
+  def test_a_persistently_unreadable_staging_file_can_be_replaced
+    updates = trial
+    staged = File.join(@dir, "updates", "installer.part")
+    FileUtils.mkdir_p(File.dirname(staged))
+    File.write(staged, "unreadable")
+    updates.define_singleton_method(:verify_package) do |path, entry|
+      raise Errno::EIO if path == staged && File.read(path) == "unreadable"
+      super(path, entry)
+    end
+    updates.poll.join
+    assert_equal :error, updates.state[:status]
+    assert_equal "unreadable", File.read(staged)
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
+    assert_equal 1, updates.requests.count { it.path.end_with?(".exe") }
+    updates.install
+    assert_equal updates.package, updates.launched
+  end
+
+  def test_manual_install_cleanup_does_not_hold_up_startup_or_race_a_following_download
+    dir = File.join(@dir, "updates")
+    FileUtils.mkdir_p(dir)
+    staged = File.join(dir, "installer.part")
+    File.write(staged, trial.package)
+    @profile.set("update_cleanup", @manifest)
+    verifying = Queue.new
+    release = Queue.new
+    slow = Class.new(Trial) do
+      define_method(:verify_package) do |path, entry|
+        if path == staged && entry["version"] == "0.0.2"
+          verifying << true
+          release.pop(timeout: 5)
+        end
+        super(path, entry)
+      end
+    end
+    installed = slow.new(@profile, online: -> { true }, platform: "windows-x86_64", current: "0.0.2", key: @key)
+    assert verifying.pop(timeout: 3)
+    assert_equal :current, installed.state[:status]
+    assert File.exist?(staged)
+    offer(installed, "0.0.3")
+    check = installed.poll(manual: true)
+    assert_equal :checking, installed.state[:status]
+    release << true
+    check.join
+    assert_equal :ready, installed.state[:status]
+    refute File.exist?(staged)
+    installed.install
+    assert_equal installed.package, installed.launched
+  ensure
+    release&.close
+    installed&.stop
+  end
+
+  def test_a_blocked_fallback_download_survives_restart_and_is_verified_before_reuse
+    updates = trial
+    dir = File.join(@dir, "updates")
+    blocker = File.join(dir, "installer.part")
+    FileUtils.mkdir_p(blocker)
+    File.write(File.join(dir, updates.package), "keep")
+    updates.define_singleton_method(:preserve_package) { |*, **| raise Errno::EACCES }
+    updates.poll.join
+    assert_equal :error, updates.state[:status]
+    staged = File.join(dir, "installer-retry.part")
+    assert_equal updates.package, File.binread(staged)
+    Dir.rmdir(blocker)
+    reopened = trial
+    assert_raises(Faqieh::Release::Invalid) { reopened.install }
+    reopened.poll(manual: true).join
+    assert_equal :ready, reopened.state[:status]
+    assert_equal 0, reopened.requests.count { it.path.end_with?(".exe") }
+    assert_equal ["keep"], Dir[File.join(dir, "*.kept")].map { File.read(it) }
+    refute File.exist?(staged)
+    reopened.install
+    assert_equal updates.package, reopened.launched
   end
 
   def test_a_directory_at_the_staging_name_does_not_block_a_verified_download
@@ -457,15 +551,40 @@ class UpdatesTest < DesktopTest
   def test_unknown_free_space_holds_a_real_reserve_until_the_download_finishes
     updates = trial
     dir = File.join(@dir, "updates")
-    reserved = nil
+    reserve = reserved = visible = nil
     updates.define_singleton_method(:available_space) { raise Faqieh::Device::SpaceUnavailable }
+    updates.define_singleton_method(:with_headroom) do |bytes, &transfer|
+      super(bytes) do |file|
+        reserve = file
+        transfer.call
+      end
+    end
     updates.define_singleton_method(:fetch) do |uri, limit, &write|
-      reserved = Dir[File.join(dir, "headroom*")].map { File.size(it) } if uri.path.end_with?(".exe")
+      if uri.path.end_with?(".exe")
+        reserved = reserve.stat.size
+        visible = Dir[File.join(dir, "headroom*")]
+      end
       super(uri, limit, &write)
     end
     updates.poll.join
-    assert_equal [Faqieh::DownloadSpace::HEADROOM], reserved
+    assert_equal Faqieh::DownloadSpace::HEADROOM, reserved
+    assert_empty visible
+    assert reserve.closed?
     assert_empty Dir[File.join(dir, "headroom*")]
+    assert_equal :ready, updates.state[:status]
+  end
+
+  def test_a_manual_check_interrupted_offline_retries_on_reconnect_even_after_a_recent_success
+    updates = trial
+    @profile.set("updates_at", Time.now.to_i)
+    updates.define_singleton_method(:fetch) { |*| raise Faqieh::Updates::Interrupted }
+    updates.poll(manual: true).join
+    assert_equal :interrupted, updates.state[:status]
+    @online = false
+    assert_nil updates.poll
+    updates.singleton_class.remove_method(:fetch)
+    @online = true
+    updates.poll.join
     assert_equal :ready, updates.state[:status]
   end
 
@@ -629,6 +748,14 @@ class UpdatesTest < DesktopTest
     restored = trial
     restored.install
     assert_equal previous.package, restored.launched
+    assert_equal updates.package, File.binread(File.join(folder, updates.package))
+    @online = true
+    retried = offer(trial, "0.0.3")
+    retried.poll(manual: true).join
+    assert_equal :ready, retried.state[:status]
+    assert_equal 0, retried.requests.count { it.path.end_with?(".exe") }
+    retried.install
+    assert_equal updates.package, retried.launched
   end
 
   def test_a_locked_first_receipt_can_be_published_without_a_second_download
@@ -637,11 +764,12 @@ class UpdatesTest < DesktopTest
     updates.poll.join
     assert_equal :error, updates.state[:status]
     assert_raises(Faqieh::Release::Invalid) { updates.install }
-    updates.singleton_class.remove_method(:publish_receipt)
-    updates.poll(manual: true).join
-    assert_equal 1, updates.requests.count { it.path.end_with?(".exe") }
-    updates.install
-    assert_equal updates.package, updates.launched
+    reopened = trial
+    assert_raises(Faqieh::Release::Invalid) { reopened.install }
+    reopened.poll(manual: true).join
+    assert_equal 0, reopened.requests.count { it.path.end_with?(".exe") }
+    reopened.install
+    assert_equal updates.package, reopened.launched
   end
 
   def test_a_failed_timestamp_read_does_not_interrupt_polling_or_a_manual_retry
