@@ -11,10 +11,9 @@ module Faqieh
   class Updates
     Interrupted = Class.new(StandardError)
     Metered = Class.new(Interrupted)
+    HTTPFailure = Class.new(Release::Invalid)
     STAGING_NAMES = %w[installer.part installer-retry.part].freeze
-    NETWORK_ERRORS = [Timeout::Error, SocketError, EOFError, Errno::ECONNRESET, Errno::ECONNREFUSED,
-                      Errno::ECONNABORTED, Errno::ETIMEDOUT, Errno::ENETDOWN, Errno::ENETUNREACH,
-                      Errno::EHOSTUNREACH, Errno::EPIPE].freeze
+    NETWORK_ERRORS = [Timeout::Error, SocketError, EOFError, OpenSSL::SSL::SSLError, Net::HTTPBadResponse].freeze
     HOSTS = %w[github.com release-assets.githubusercontent.com objects.githubusercontent.com].freeze
     KEY = File.expand_path("../../update.pem", __dir__)
     FOLDER_ISSUES = [:installation_files, :inspection_failed, :installation_backup].freeze
@@ -35,6 +34,7 @@ module Faqieh
       @status = @platform == "apt" ? :apt : @key ? :current : :development
       @retry_at = 0
       @lock_delay = 60
+      @network_delay = 60
       @network_generation = 0
       clear_window_requests if @platform.start_with?("windows")
       if @key && @platform != "apt"
@@ -287,13 +287,13 @@ module Faqieh
 
     def load_pending
       entry = read_receipt { |envelope| remember_installer(envelope) }
-      # A crash immediately after receipt publication can leave the
-      # cleanup record one step behind the authoritative receipt.
-      finish_staging if entry["name"] == @staged
       cleanup_installers { |name| name != entry["name"] }
       package = File.join(@dir, entry["name"])
       if Release.newer?(entry["version"], @current)
         verify_package(package, entry)
+        # A matching receipt can also name an unreadable package whose
+        # repair was interrupted. Only a verified file proves publication.
+        finish_staging if entry["name"] == @staged
         @pending = entry
         @status = pending_status
         package
@@ -333,17 +333,21 @@ module Faqieh
         envelope = +"".b
         fetch(URI("#{Release::BASE}/latest/download/updates.json"), 64 * 1024) { |chunk| envelope << chunk }
         entry = Release.read(envelope, @key, @platform)
+        # Reclaim the withdrawn package before budgeting its replacement.
+        # An unreadable receipt still needs to be checked first.
+        retire_withdrawn(entry) unless retry_verification
         if Release.newer?(entry["version"], @pending&.fetch("version") || @current)
           download(envelope, entry, manual)
         elsif retry_verification
           load_pending
+          retire_withdrawn(entry) unless @status == :verification_failed
         else
           @status = @pending ? pending_status : :current
         end
-        retire_withdrawn(entry) unless @status == :verification_failed
       end
       @retry_at = 0
       @lock_delay = 60
+      @network_delay = 60
       @profile.set("updates_at", Time.now.to_i)
     rescue SQLite3::Exception
       # A failed timestamp write after publication must not hide the update.
@@ -372,8 +376,10 @@ module Faqieh
       @status = @online.call ? :error : :interrupted
       @status = :verification_failed if retry_verification
       @status = pending_status if @pending
-      @retry_at = Time.now.to_i + 3600
-    rescue Release::Invalid, OpenSSL::OpenSSLError, Net::HTTPBadResponse, SystemCallError, IOError, URI::InvalidURIError
+      # Brief drops can fall between connectivity probes.
+      @retry_at = Time.now.to_i + @network_delay
+      @network_delay = [@network_delay * 2, 3600].min
+    rescue Release::Invalid, OpenSSL::OpenSSLError, SystemCallError, IOError, URI::InvalidURIError
       @status = retry_verification ? :verification_failed : :error
       @status = pending_status if @pending
       @retry_at = Time.now.to_i + 3600
@@ -383,6 +389,7 @@ module Faqieh
     # the obsolete file is gone. Only verified.json authorizes installation.
     def cleanup_receipts
       @unreadable = {}
+      @parts = {}
       saved = @profile.get("update_cleanup")
       return [] unless saved
       # Earlier profiles stored a single signed envelope or a list.
@@ -390,31 +397,41 @@ module Faqieh
       return record.grep(String) if record.is_a?(Array)
       return [saved] unless record.is_a?(Hash) && record["installers"].is_a?(Array)
       @staged = record["staged"]
-      @partial = record["partial"]
+      if record["parts"].is_a?(Hash)
+        @parts = record["parts"].slice(*STAGING_NAMES).select { |_, part| part.is_a?(Hash) }
+      elsif (partial = record["partial"]).is_a?(Array) && partial.last.is_a?(Array) && STAGING_NAMES.include?(partial.last.first)
+        @parts[partial.last.first] = {"package" => @staged, "partial" => partial}
+      end
       @unreadable = record["unreadable"].slice(*STAGING_NAMES) if record["unreadable"].is_a?(Hash)
       record["installers"].grep(String)
     rescue SQLite3::Exception, JSON::ParserError
       []
     end
 
-    def save_cleanup_receipts
-      record = {installers: @installers, staged: @staged, partial: @partial, unreadable: @unreadable}
-      @profile.set("update_cleanup", @installers.empty? && @unreadable.empty? ? nil : JSON.generate(record))
+    def save_cleanup_receipts(installers: @installers, staged: @staged, parts: @parts)
+      record = {installers:, staged:, parts:, unreadable: @unreadable}
+      @profile.set("update_cleanup", installers.empty? && @unreadable.empty? ? nil : JSON.generate(record))
     rescue SQLite3::Exception
       # Cleanup is best effort. The on-disk receipt survives a full profile.
     end
 
-    def remember_installer(envelope, staged: nil, partial: nil)
+    def remember_installer(envelope, staged: nil, path: nil, partial: nil)
       known = @installers.include?(envelope)
-      return if known && (!staged || (staged == @staged && partial == @partial))
-      @staged, @partial = staged, partial if staged
+      return if known && !staged
+      @staged = staged if staged
+      # Either staging name can be scanner-held across publication of
+      # the other one. Keep their cleanup records independent.
+      @parts[File.basename(path)] = {"package" => staged, "partial" => partial} if path
       @installers << envelope unless known
       save_cleanup_receipts
     end
 
-    def finish_staging
-      @staged = @partial = nil
-      @unreadable.clear
+    def finish_staging(published = nil)
+      @staged = nil
+      if published
+        @parts.delete(File.basename(published))
+        @unreadable.delete(File.basename(published))
+      end
       save_cleanup_receipts
     end
 
@@ -427,6 +444,8 @@ module Faqieh
         entry = Release.read(envelope, @key, @platform)
         next unless entry["name"] == name && Release.newer?(entry["version"], latest["version"])
         STAGING_NAMES.each do |part|
+          owner = @parts.dig(part, "package")
+          next if owner && owner != name
           return if retire_staging(File.join(@dir, part), [entry]) == :retry
         end
         finish_staging
@@ -438,13 +457,16 @@ module Faqieh
     end
 
     def cleanup_installers
+      removed_parts = @parts.reject! { |name, _| staging_absent?(File.join(@dir, name)) }
+      removed_locks = @unreadable.reject! { |name, _| staging_absent?(File.join(@dir, name)) }
       removed = @installers.reject! do |envelope|
         retry_cleanup = false
         entry = Release.read(envelope, @key, @platform)
         retry_cleanup = cleanup_duplicates(entry)
+        retry_cleanup ||= @parts.any? { |_, part| part["package"] == entry["name"] }
         # A manual Setup can leave only the staged file. The worker may
         # still be verifying it, or a scanner may have blocked the read.
-        retry_cleanup ||= @retiring_staging && !Release.newer?(entry["version"], @current)
+        retry_cleanup ||= @retiring_staging&.include?(entry["name"])
         next false if block_given? && !yield(entry["name"])
         # A locked receipt can leave the next package at its final name.
         # Retain it across restarts for verification by a fresh check.
@@ -465,7 +487,7 @@ module Faqieh
       rescue SystemCallError, IOError
         false # A scanner may still hold the file. Retry on the next launch.
       end
-      save_cleanup_receipts if removed
+      save_cleanup_receipts if removed || removed_parts || removed_locks
       check_preserved_files
     end
 
@@ -531,13 +553,31 @@ module Faqieh
       [stat.dev, stat.ino, stat.size, stat.mtime]
     end
 
+    # On Windows fstat reports a CRT device number, while lstat uses the
+    # drive. Resolve the volume from the staging directory, as Storage does.
+    def staging_handle_id(stat)
+      [Gem.win_platform? ? File.stat(@dir).dev : stat.dev, stat.ino]
+    end
+
     def staging_token(path, identity)
       dev, ino, size, mtime = identity
       [File.basename(path), dev, ino, size, mtime.to_i, mtime.nsec]
     end
 
     def partial_download?(path, identity, entry)
-      identity[2].between?(1, entry["bytes"] - 1) && @partial == [entry["sha256"], staging_token(path, identity)]
+      part = @parts[File.basename(path)]
+      return false unless part && part["package"] == entry["name"] && identity[2].between?(1, entry["bytes"] - 1)
+      part["partial"] == [entry["sha256"], staging_token(path, identity)] ||
+        part["writing"] == [entry["sha256"], *identity.first(2)]
+    end
+
+    # A hard exit skips the interruption handler. Save the open file ID
+    # before writing, then replace it with the exact closed-file token on
+    # a handled interruption. Neither record can authorize publication.
+    def record_transfer(envelope, entry, path, opened)
+      part = {"package" => entry["name"], "writing" => [entry["sha256"], *opened]}
+      save_cleanup_receipts(installers: @installers | [envelope], staged: entry["name"],
+                            parts: @parts.merge(File.basename(path) => part))
     end
 
     def inspect_installer(package, entry)
@@ -572,8 +612,8 @@ module Faqieh
       # Setup may have been run manually while publication was blocked.
       # Only the next download needs to wait for a large staging file to
       # be verified. Keep startup and the first state request independent.
-      paths = STAGING_NAMES.map { |name| File.join(@dir, name) }
-      return if paths.all? { |path| staging_absent?(path) }
+      paths = STAGING_NAMES.map { |name| File.join(@dir, name) }.reject { |path| staging_absent?(path) }
+      return if paths.empty?
       obsolete = @installers.filter_map do |envelope|
         entry = Release.read(envelope, @key, @platform)
         entry unless Release.newer?(entry["version"], @current)
@@ -581,9 +621,16 @@ module Faqieh
         nil
       end
       return if obsolete.empty?
-      @retiring_staging = true
+      # One locked file must not keep every old release's receipt. Legacy
+      # profiles without a file mapping still need a content check.
+      jobs = paths.to_h do |path|
+        package = @parts.dig(File.basename(path), "package")
+        [path, package ? obsolete.select { |entry| entry["name"] == package } : obsolete]
+      end
+      @retiring_staging = jobs.values.flatten.map { |entry| entry["name"] }
       @staging_cleanup = Thread.new do
-        @retiring_staging = paths.map { |path| retire_staging(path, obsolete) }.include?(:retry)
+        pending = jobs.select { |path, entries| retire_staging(path, entries) == :retry }
+        @retiring_staging = pending.values.flatten.map { |entry| entry["name"] }
       end
     end
 
@@ -663,7 +710,7 @@ module Faqieh
           vacant ||= path
           next
         end
-        return [path, identity] if partial_download?(path, identity, entry)
+        return [path, identity] if !@parts.dig(name, "replace") && partial_download?(path, identity, entry)
         case inspect_installer(path, entry)
         when :verified then return [path, :verified]
         when :unreadable
@@ -701,7 +748,7 @@ module Faqieh
       output.fsync
     end
 
-    def stage_installer(entry, manual)
+    def stage_installer(envelope, entry, manual)
       path, resume = staging_path(entry, manual)
       return path if resume == :verified
       raise Metered if !manual && @metered.call
@@ -711,27 +758,33 @@ module Faqieh
       with_headroom(entry["bytes"] - offset) do
         File.open(path, resume ? "r+b" : "wbx", 0o600) do |output|
           stat = output.stat
+          handle_id = staging_handle_id(stat)
           if resume
-            raise Release::Invalid unless stat.nlink == 1 && identity_of(stat) == resume && installer_identity(path) == resume
+            raise Release::Invalid unless stat.nlink == 1 && handle_id == resume.first(2) &&
+              stat.size == offset && stat.mtime == resume.last && installer_identity(path) == resume
             output.seek(offset)
           end
-          opened = [stat.dev, stat.ino]
+          opened = handle_id
+          record_transfer(envelope, entry, path, opened)
           transfer_installer(output, entry, manual)
         end
-      rescue Interrupted, *NETWORK_ERRORS
+      rescue Interrupted, HTTPFailure, *NETWORK_ERRORS
         # Windows can finalize mtime on close. Match this file and the
         # signed release again before asking for the remaining bytes.
         identity = installer_identity(path)
         if identity && identity.first(2) == opened && identity[2].positive?
           keep = true
-          yield [entry["sha256"], staging_token(path, identity)]
+          partial = [entry["sha256"], staging_token(path, identity)]
+          remember_installer(envelope, staged: entry["name"], path:, partial:)
         end
         raise
       rescue SystemCallError, IOError, Release::Invalid
-        # A partial file which can no longer be opened for writing may
-        # still be removable or have a usable alternative staging name.
-        if resume && !opened
-          @partial = nil
+        # Keep the prefix through temporary locks, including across restarts.
+        # Use the same repair policy as for unreadable complete downloads.
+        if resume && !opened && !wait_for_scanner?(path, resume, manual)
+          # Still recognize the prefix for cleanup if removal is blocked
+          # and the next download uses the other staging name.
+          @parts.fetch(File.basename(path))["replace"] = true
           save_cleanup_receipts
         end
         raise
@@ -742,7 +795,7 @@ module Faqieh
         verify_package(path, entry)
       rescue SystemCallError, IOError
         keep = true
-        yield # Keep the signed cleanup record even if the first read failed.
+        remember_installer(envelope, staged: entry["name"], path:)
         raise
       end
       keep = true
@@ -751,6 +804,7 @@ module Faqieh
       if opened && !keep
         begin
           File.unlink(path) if installer_identity(path)&.first(2) == opened
+          save_cleanup_receipts
         rescue SystemCallError, IOError, Release::Invalid
           # It may have been replaced or temporarily locked.
         end
@@ -763,14 +817,12 @@ module Faqieh
       existing = installer_identity(package)
       status = inspect_installer(package, entry) if existing
       reuse = status == :verified
-      # A Windows scanner can block the final rename. Retain at most one
-      # staged installer and verify it against this check's signed manifest.
-      unless reuse
-        staged = stage_installer(entry, manual) { |partial| remember_installer(envelope, staged: entry["name"], partial:) }
-      end
+      # A Windows scanner can block the final rename. Verify any staged
+      # download against this check's signed manifest before using it.
+      staged = stage_installer(envelope, entry, manual) unless reuse
       # Record the new package before publishing it. A crash on either
       # side of the receipt rename is recoverable on the next launch.
-      remember_installer(envelope, staged: entry["name"])
+      remember_installer(envelope, staged: entry["name"], path: staged)
       stage(receipt + ".part") { |output| output.write(envelope) }
       raise Release::Invalid unless installer_identity(package) == existing
       unless reuse
@@ -784,7 +836,7 @@ module Faqieh
       # If the receipt is locked the old one remains authoritative. Leave
       # the new package for the next check to verify and reuse.
       publish_receipt
-      finish_staging
+      finish_staging(staged)
       cleanup_installers { |name| name != entry["name"] }
       @pending = entry
       @status = pending_status
@@ -794,7 +846,21 @@ module Faqieh
       check_preserved_files
     end
 
-    def fetch(uri, limit, redirects = 4, offset: 0, &write)
+    def fetch(uri, limit, offset: 0)
+      # A socket can fail with the same errno as a local file (e.g. a
+      # firewall denying access). Keep write failures on the disk path.
+      writing = false
+      request_download(uri, limit, 4, offset) do |chunk, restart|
+        writing = true
+        yield chunk, restart
+        writing = false
+      end
+    rescue SystemCallError, IOError => error
+      raise if writing
+      raise SocketError, error.message
+    end
+
+    def request_download(uri, limit, redirects, offset, &write)
       raise Interrupted if @stopping || !@online.call
       raise Release::Invalid unless uri.is_a?(URI::HTTPS) && !uri.userinfo && HOSTS.include?(uri.host) && uri.port == 443
       target = nil
@@ -811,16 +877,18 @@ module Faqieh
           end
         end
       end
-      fetch(target, limit, redirects-1, offset:, &write) if target
+      request_download(target, limit, redirects - 1, offset, &write) if target
     end
 
     def read_download(response, limit, offset)
       if response.code == "200"
         restart = offset.positive?
-      elsif response.code == "206" && offset.positive? && response["Content-Range"] == "bytes #{offset}-#{limit - 1}/#{limit}"
+      elsif response.code == "206"
+        raise Release::Invalid unless offset.positive? && response["Content-Range"] == "bytes #{offset}-#{limit - 1}/#{limit}"
         limit -= offset
       else
-        raise Release::Invalid
+        # No replacement bytes were received. Keep any usable prefix.
+        raise HTTPFailure
       end
       response.read_body do |chunk|
         raise Interrupted if @stopping || !@online.call

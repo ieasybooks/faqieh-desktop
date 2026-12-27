@@ -8,7 +8,7 @@ class UpdatesTest < DesktopTest
     def check_installation = inspection || 0
     def reveal(path) = self.revealed = path
 
-    def fetch(uri, _limit, offset: 0)
+    def request_download(uri, _limit, _redirects, offset)
       requests << uri
       yield(uri.path.end_with?(".json") ? manifest : package.byteslice(offset..))
     end
@@ -497,9 +497,50 @@ class UpdatesTest < DesktopTest
     assert_equal :ready, retrying.state[:status]
     assert_equal "unreadable", File.read(blocked)
     refute File.exist?(File.join(dir, "installer-retry.part"))
-    assert_empty JSON.parse(@profile.get("update_cleanup")).fetch("unreadable")
+    assert_equal 7, JSON.parse(@profile.get("update_cleanup")).dig("unreadable", "installer.part", 1)
     retrying.install
     assert_equal retrying.package, retrying.launched
+    next_release = offer(open_app.call, "0.0.3")
+    @profile.set("updates_at", 0)
+    next_release.poll.join
+    assert_equal "0.0.3", next_release.state[:available]
+    assert_equal "unreadable", File.read(blocked)
+  end
+
+  def test_a_locked_older_download_keeps_its_cleanup_record_when_the_other_name_is_published
+    blocked = File.join(@dir, "updates", "installer.part")
+    updates = trial
+    updates.define_singleton_method(:verify_package) do |path, entry|
+      raise Errno::EACCES if path == blocked
+      super(path, entry)
+    end
+    updates.define_singleton_method(:remove_staging) do |path, identity|
+      raise Errno::EACCES if path == blocked
+      super(path, identity)
+    end
+    updates.poll.join
+    previous = updates.package
+    assert_equal previous, File.binread(blocked)
+    offer(updates, "0.0.3")
+    2.times { updates.poll(manual: true).join }
+    assert_equal :ready, updates.state[:status]
+    assert_equal "0.0.3", updates.state[:available]
+    assert_equal previous, File.binread(blocked)
+    assert_includes JSON.parse(@profile.get("update_cleanup")).fetch("installers"), @manifest
+    locked = Class.new(Trial) do
+      define_method(:verify_package) do |path, entry|
+        raise Errno::EACCES if path == blocked
+        super(path, entry)
+      end
+    end
+    scanner = locked.new(@profile, online: -> { true }, platform: "windows-x86_64", current: "0.0.3", key: @key)
+    scanner.instance_variable_get(:@staging_cleanup).join
+    assert_equal [@manifest], JSON.parse(@profile.get("update_cleanup")).fetch("installers")
+    installed = trial(current: "0.0.3")
+    installed.instance_variable_get(:@staging_cleanup).join
+    refute File.exist?(blocked)
+    trial(current: "0.0.3")
+    assert_nil @profile.get("update_cleanup")
   end
 
   def test_a_new_staging_file_does_not_inherit_the_previous_read_failure
@@ -725,6 +766,50 @@ class UpdatesTest < DesktopTest
     assert_equal restored.package, restored.launched
   end
 
+  def test_an_abrupt_exit_leaves_a_resumable_download_before_the_interrupt_handler_runs
+    updates = trial
+    profile = @profile
+    in_progress = nil
+    updates.define_singleton_method(:request_download) do |uri, limit, redirects, offset, &write|
+      if uri.path.end_with?(".exe")
+        write.call(package.byteslice(0, 5))
+        in_progress = profile.get("update_cleanup")
+        raise Net::ReadTimeout
+      end
+      super(uri, limit, redirects, offset, &write)
+    end
+    updates.poll.join
+    # Restore exactly what survived on disk before the rescue ran.
+    refute_nil in_progress
+    @profile.set("update_cleanup", in_progress)
+    restored = trial
+    assert_raises(Faqieh::Release::Invalid) { restored.install }
+    restored.define_singleton_method(:available_space) { package.bytesize - 5 + Faqieh::DownloadSpace::HEADROOM }
+    restored.poll.join
+    restored.install
+    assert_equal restored.package, restored.launched
+  end
+
+  def test_a_changed_in_progress_prefix_cannot_be_published_after_an_abrupt_exit
+    updates = trial
+    profile = @profile
+    in_progress = nil
+    updates.define_singleton_method(:transfer_installer) do |output, entry, manual|
+      output.write("wrong")
+      in_progress = profile.get("update_cleanup")
+      raise Net::ReadTimeout
+    end
+    updates.poll.join
+    @profile.set("update_cleanup", in_progress)
+    restored = trial
+    restored.poll.join
+    assert_equal :error, restored.state[:status]
+    refute File.exist?(File.join(@dir, "updates", "verified.json"))
+    assert_raises(Faqieh::Release::Invalid) { restored.install }
+    restored.poll(manual: true).join
+    assert_equal :ready, restored.state[:status]
+  end
+
   def test_an_ignored_range_restarts_only_once_and_still_verifies_the_result
     interrupt_download
     restored = trial
@@ -741,6 +826,93 @@ class UpdatesTest < DesktopTest
     assert_equal [5], offsets
     restored.install
     assert_equal restored.package, restored.launched
+  end
+
+  def test_tls_truncation_and_transient_http_failures_keep_the_prefix_through_restart
+    staged = interrupt_download(OpenSSL::SSL::SSLError)
+    offsets = []
+    %w[404 429 503].each do |code|
+      restored = trial
+      restored.define_singleton_method(:fetch) do |uri, limit, offset: 0, &write|
+        if uri.path.end_with?(".exe")
+          offsets << offset
+          read_download(Response.new(code, nil, ["temporary error"]), limit, offset, &write)
+        else
+          super(uri, limit, offset:, &write)
+        end
+      end
+      restored.poll.join
+      assert_equal :error, restored.state[:status]
+      assert_equal restored.package.byteslice(0, 5), File.binread(staged)
+      assert_nil restored.poll
+    end
+    assert_equal [5, 5, 5], offsets
+    retried = trial
+    retried.define_singleton_method(:available_space) { package.bytesize - 5 + Faqieh::DownloadSpace::HEADROOM }
+    retried.poll.join
+    retried.install
+    assert_equal retried.package, retried.launched
+  end
+
+  def test_a_temporary_scanner_lock_on_reopen_keeps_the_partial_for_a_later_check
+    staged = interrupt_download
+    locked = trial
+    locked.define_singleton_method(:staging_handle_id) { |*| raise Errno::EACCES }
+    locked.poll.join
+    assert_equal :error, locked.state[:status]
+    assert_equal locked.package.byteslice(0, 5), File.binread(staged)
+    assert_equal 1, locked.requests.size
+    retried = trial
+    retried.define_singleton_method(:available_space) { package.bytesize - 5 + Faqieh::DownloadSpace::HEADROOM }
+    retried.poll.join
+    retried.install
+    assert_equal retried.package, retried.launched
+  end
+
+  def test_a_partial_that_stays_locked_through_a_fallback_is_retired_after_install
+    staged = interrupt_download
+    locked = trial
+    locked.define_singleton_method(:staging_handle_id) { |*| raise Errno::EACCES }
+    2.times { locked.poll(manual: true).join }
+    locked.singleton_class.remove_method(:staging_handle_id)
+    locked.define_singleton_method(:remove_staging) { |*| raise Errno::EACCES }
+    locked.poll(manual: true).join
+    assert_equal :ready, locked.state[:status]
+    assert_equal 5, File.size(staged)
+    installed = trial(current: "0.0.2")
+    installed.instance_variable_get(:@staging_cleanup).join
+    refute File.exist?(staged)
+  end
+
+  def test_a_receipt_for_an_unreadable_package_does_not_discard_an_interrupted_repair
+    trial.poll.join
+    locked = Class.new(Trial) do
+      def verify_package(path, entry)
+        raise Errno::EACCES if path.end_with?(".exe")
+        super
+      end
+    end
+    reopen = lambda do
+      updates = locked.new(@profile, online: -> { true }, platform: "windows-x86_64", current: "0.0.1", key: @key)
+      offer(updates, "0.0.2")
+    end
+    first = reopen.call
+    assert_equal :verification_failed, first.state[:status]
+    first.define_singleton_method(:fetch) do |uri, limit, offset: 0, &write|
+      if uri.path.end_with?(".exe")
+        write.call(package.byteslice(0, 5))
+        raise Net::ReadTimeout
+      end
+      super(uri, limit, offset:, &write)
+    end
+    first.poll(manual: true).join
+    restored = reopen.call
+    restored.define_singleton_method(:available_space) { package.bytesize - 5 + Faqieh::DownloadSpace::HEADROOM }
+    restored.poll(manual: true).join
+    assert_equal :ready, restored.state[:status]
+    verified = trial
+    verified.install
+    assert_equal restored.package, verified.launched
   end
 
   def test_a_malformed_range_or_oversized_remainder_is_rejected
@@ -819,14 +991,44 @@ class UpdatesTest < DesktopTest
     assert_equal :ready, updates.state[:status]
   end
 
+  def test_socket_failures_between_probes_back_off_without_losing_the_partial
+    staged = interrupt_download
+    updates = trial
+    offsets = []
+    updates.define_singleton_method(:request_download) do |uri, limit, redirects, offset, &write|
+      if uri.path.end_with?(".exe")
+        offsets << offset
+        raise(offsets.length == 1 ? Errno::EADDRNOTAVAIL : Errno::EACCES)
+      end
+      super(uri, limit, redirects, offset, &write)
+    end
+    [60, 120].each do |delay|
+      updates.poll(manual: true).join
+      assert_in_delta Time.now.to_i + delay, updates.instance_variable_get(:@retry_at), 2
+      assert_nil updates.poll
+      assert_equal 5, File.size(staged)
+    end
+    assert_equal [5, 5], offsets
+    updates.singleton_class.remove_method(:request_download)
+    updates.poll(reconnected: true).join
+    assert_equal :ready, updates.state[:status]
+  end
+
+  def test_a_disk_error_in_the_response_consumer_is_not_a_socket_failure
+    updates = trial
+    assert_raises(Errno::ENOSPC) do
+      updates.send(:fetch, URI("https://github.com/installer.exe"), 1024) { raise Errno::ENOSPC }
+    end
+  end
+
   def test_a_reset_waits_for_reconnect_even_if_it_arrives_during_the_failed_check
     updates = trial
-    updates.define_singleton_method(:fetch) { |*| raise Errno::ECONNRESET }
+    updates.define_singleton_method(:request_download) { |*| raise Errno::ECONNRESET }
     updates.poll.join
     assert_equal :error, updates.state[:status]
     assert_nil updates.poll
     started, release = Queue.new, Queue.new
-    updates.define_singleton_method(:fetch) do |*|
+    updates.define_singleton_method(:request_download) do |*|
       started << true
       release.pop(timeout: 5)
       raise Net::ReadTimeout
@@ -836,7 +1038,7 @@ class UpdatesTest < DesktopTest
     assert_nil updates.poll(reconnected: true)
     release << true
     worker.join
-    updates.singleton_class.remove_method(:fetch)
+    updates.singleton_class.remove_method(:request_download)
     updates.poll.join
     assert_equal :ready, updates.state[:status]
     assert_nil updates.poll
@@ -1031,6 +1233,23 @@ class UpdatesTest < DesktopTest
     @online = false
     restored.install
     assert_equal previous.package, restored.launched
+  end
+
+  def test_a_withdrawn_package_is_reclaimed_before_budgeting_its_replacement
+    updates = offer(trial, "0.0.3")
+    updates.define_singleton_method(:publish_receipt) { raise Errno::EACCES }
+    updates.poll.join
+    withdrawn = File.join(@dir, "updates", updates.package)
+    assert File.exist?(withdrawn)
+    restored = trial
+    restored.define_singleton_method(:available_space) do
+      Faqieh::DownloadSpace::HEADROOM + (File.exist?(withdrawn) ? 0 : package.bytesize)
+    end
+    restored.poll.join
+    refute File.exist?(withdrawn)
+    assert_equal :ready, restored.state[:status]
+    restored.install
+    assert_equal restored.package, restored.launched
   end
 
   def test_a_locked_first_receipt_can_be_published_without_a_second_download
