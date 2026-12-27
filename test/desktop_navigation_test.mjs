@@ -31,7 +31,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     querySelectorAll:selector => selector.startsWith('turbo-frame') && !frame.disabled ? [frame] : []
   });
   const reloads = [], requests = [], timers = new Map(), account = {};
-  let next = 0;
+  let next = 0, poll;
   const location = new URL(selected);
   location.reload = () => reloads.push(location.href);
   const history = {state:entry, replaceState(value, _title, url) { this.state = value; if (url) location.href = url.href; }};
@@ -39,7 +39,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
   if (interrupted) storage.set('faqieh-signout', interrupted);
   const noop = () => {};
   runInNewContext(source, {
-    window, document, location, URL, AbortController, setInterval:noop, requestAnimationFrame:noop,
+    window, document, location, URL, AbortController, setInterval(callback) { poll = callback; }, requestAnimationFrame:noop,
     setTimeout(callback, ms) { timers.set(++next, {callback, ms}); return next; },
     clearTimeout(id) { timers.delete(id); },
     history, crypto:uuid ? crypto : {},
@@ -62,7 +62,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     location.href = url;
     window.dispatchEvent(new Event('popstate'));
   }
-  return {window, document, frame, dataset, reloads, requests, traverse, timers, account, history, storage};
+  return {window, document, frame, dataset, reloads, requests, traverse, timers, account, history, storage, poll};
 }
 
 test('a failed Turbo script leaves Back protected even after DOMContentLoaded', () => {
@@ -597,6 +597,56 @@ test('pagehide without beforeunload also retires the sign-out redirect', async (
   assert.equal(page.timers.size, 0);
 });
 
+function submit(page, {method = 'post', target = '', prevented = false, overrides = {}} = {}) {
+  const event = new Event('submit', {cancelable:true});
+  Object.defineProperty(event, 'target', {value:{method, target}});
+  event.submitter = {getAttribute:key => overrides[key] ?? null};
+  if (prevented) event.preventDefault();
+  page.window.dispatchEvent(event);
+}
+
+test('a native sign-in left on screen without beforeunload recovers controls on the next poll', async () => {
+  const first = Promise.withResolvers();
+  const calls = [], draws = [];
+  const page = start({type:'navigate', selected:'http://localhost/en/users/sign_in', state:{online:true},
+    loadControls(path) {
+      calls.push(path);
+      return calls.length === 1 ? first.promise : {appUpdate() {}, navigation() { draws.push('current'); }};
+    }
+  });
+  await new Promise(setImmediate);
+  submit(page);
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['/_desktop/chrome.js', '/_desktop/chrome.js?retry=1']);
+  assert.deepEqual(draws, ['current']);
+  first.resolve({appUpdate() {}, navigation() { draws.push('stale'); }});
+  submit(page);
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(draws, ['current', 'current']);
+});
+
+test('prevented submissions, dialogs and other targets leave an unfinished import alone', async () => {
+  const first = Promise.withResolvers();
+  const calls = [];
+  const page = start({type:'navigate', state:{online:true}, loadControls(path) {
+    calls.push(path);
+    return first.promise;
+  }});
+  await new Promise(setImmediate);
+  submit(page, {prevented:true});
+  submit(page, {method:'dialog'});
+  submit(page, {target:'export'});
+  submit(page, {overrides:{formtarget:'_blank'}});
+  submit(page, {overrides:{formmethod:'dialog'}});
+  await page.poll();
+  assert.deepEqual(calls, ['/_desktop/chrome.js']);
+  first.resolve({appUpdate() {}, navigation() {}});
+  await new Promise(setImmediate);
+});
+
 test('a cold controls import interrupted by submission uses a fresh URL only until it loads', async () => {
   const pending = Promise.withResolvers();
   const calls = [], draws = [];
@@ -608,6 +658,7 @@ test('a cold controls import interrupted by submission uses a fresh URL only unt
     }
   });
   await new Promise(setImmediate);
+  submit(page);
   page.window.dispatchEvent(new Event('beforeunload'));
   page.document.dispatchEvent(new Event('turbo:load'));
   await new Promise(setImmediate);

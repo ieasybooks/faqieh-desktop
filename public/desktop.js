@@ -130,6 +130,14 @@
   // Retry unfinished modules on the next state response. Installed modules
   // keep their listeners and share a single playback instance across retries.
   const interrupted = new Set();
+  // WKWebView can cancel imports on a form POST without firing beforeunload.
+  // Observe at window after Turbo and the in-page submit handlers have run.
+  function submitsHere(event) {
+    if (event.defaultPrevented) return false;
+    const method = event.submitter?.getAttribute('formmethod') ?? event.target.method;
+    const target = event.submitter?.getAttribute('formtarget') ?? event.target.target;
+    return !/^dialog$/i.test(method) && (!target || /^_(self|parent|top)$/i.test(target));
+  }
   // On the saved player WebKit can cancel its initial audio load and then
   // reject every module request if navigation started before pageshow.
   // The exported tabs start independently of the playback controller.
@@ -141,8 +149,8 @@
     });
   function desktopModule(file, install, dependency) {
     let pending, attempt = 0;
-    function interrupt() {
-      if (!pending) return;
+    function interrupt(event) {
+      if (!pending || (event.type === 'submit' && !submitsHere(event))) return;
       pending = null;
       attempt++;
       if (install) interrupted.add(load);
@@ -150,12 +158,14 @@
     }
     function load() {
       if (pending) return pending;
+      window.addEventListener('submit', interrupt);
       window.addEventListener('beforeunload', interrupt);
       const current = attempt;
       const url = '/_desktop/' + file + (attempt ? '?retry=' + attempt : '');
       const source = readerReady ? readerReady.then(() => current === attempt && import(url)) : import(url);
       pending = Promise.all([source, dependency?.()]).then(([module, shared]) => {
         if (current === attempt) {
+          window.removeEventListener('submit', interrupt);
           window.removeEventListener('beforeunload', interrupt);
           install?.(module, shared);
         }
