@@ -842,16 +842,16 @@ module Faqieh
 
     ARCHIVE_PART = /\A\.faqieh-archive-[a-f0-9]{24}\.part\z/
 
-    # A remount can change both file IDs. Never delete a part we can no
-    # longer identify. Allow exactly the recorded prefix alongside a
-    # verified copy and remember it across another interrupted retry.
+    # A remount can change either file ID. If recovery could not prove
+    # ownership, only tolerate the recorded prefix alongside a verified
+    # copy. Never unlink it, even if the parent folder kept its ID.
     def retained_archives(pending, from, target)
       return [] unless pending["from"] == from && pending["target"] == target &&
         pending["id"] == @profile.get("library_id") && copy_token(target, "library.id") == pending["token"]
       retained = pending.fetch("retained", {})
       if (saved = @profile.get("move_archive"))
-        part, expected, source, parent = JSON.parse(saved)
-        if File.dirname(part) == target && File.dirname(source) == from && identity(target) != parent
+        part, expected, source = JSON.parse(saved)
+        if File.dirname(part) == target && File.dirname(source) == from
           retained[File.basename(part)] = [File.basename(source), !expected]
         end
       end
@@ -918,7 +918,10 @@ module Faqieh
         opened = true
         # Record the open handle before inspecting the path. A replacement
         # at that path is neither ours to write nor ours to remove.
-        partial = [parent.first, out.stat.ino]
+        # Unix overlay mounts may report different devices for an open
+        # file and its parent. Windows resolves the drive from the path.
+        stat = out.stat
+        partial = [Gem.win_platform? ? parent.first : stat.dev, stat.ino]
         @profile.set("move_archive", JSON.generate([part, partial, source, parent]))
         raise Blocked, "move_changed" if File.symlink?(part) || identity(part) != partial
         write_archive(source, out)

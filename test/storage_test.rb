@@ -959,6 +959,35 @@ class StorageTest < DesktopTest
     crash_during_archive("aft", remount: true)
   end
 
+  def test_retry_after_only_the_part_id_changed_keeps_the_unproven_file
+    crash_during_archive("aft", remount: :file)
+  end
+
+  def test_open_after_a_remount_keeps_the_empty_part_from_interrupted_creation
+    crash_during_archive("", remount: :open)
+  end
+
+  def test_two_remounted_partial_archives_survive_a_second_interrupted_retry
+    crash_during_archive("aft", remount: :twice)
+  end
+
+  def test_archive_identity_uses_the_open_file_on_mixed_device_overlay_mounts
+    skip "Windows derives the drive from the path" if Gem.win_platform?
+    mount
+    source = File.join(@dir, "source")
+    target = File.join(@dir, "archive")
+    File.write(source, "marker")
+    directory = @dir
+    @storage.define_singleton_method(:identity) do |path|
+      device, inode = super(path)
+      [path == directory ? device + 1 : device, inode]
+    end
+    @storage.send(:copy_archive, source, target)
+    assert_equal "marker", File.read(target)
+    assert_nil @profile.get("move_archive")
+    assert_empty Dir[File.join(@dir, ".faqieh-archive-*.part")]
+  end
+
   def crash_during_archive(prefix, remount: false)
     target = interrupt_verified_move
     from = @profile.library_path
@@ -999,9 +1028,21 @@ class StorageTest < DesktopTest
     assert_equal JSON.parse(@profile.get("move_copy")).fetch("from"), File.dirname(original)
     assert_equal prefix.empty?, identity.nil?
     assert_equal prefix, File.read(part)
-    if remount
+    if remount == :file
+      previous = File.join(@dir, "previous-part")
+      File.rename(part, previous)
+      FileUtils.cp(previous, part)
+      refute_equal identity, @storage.send(:identity, part)
+    elsif remount
       File.rename(target, "#{target}.before-remount")
       FileUtils.cp_r("#{target}.before-remount", target)
+    end
+    if remount == :twice
+      @profile.close
+      system(RbConfig.ruby, "-e", script, @dir, prefix, chdir: File.expand_path("..", __dir__), exception: true)
+      @profile = Faqieh::Profile.new(@dir)
+      File.rename(target, "#{target}.second-remount")
+      FileUtils.cp_r("#{target}.second-remount", target)
     end
     mount
     if remount
@@ -1015,9 +1056,18 @@ class StorageTest < DesktopTest
       refute File.exist?(part)
       assert_nil @profile.get("move_archive")
     end
-    @storage.move(@dir)
+    if remount == :open
+      @storage.open(target)
+    else
+      @storage.move(@dir)
+    end
     assert_nil @profile.get("move_archive")
-    assert_equal prefix, File.read(part) if remount
+    assert_nil @profile.get("move_copy")
+    if remount
+      parts = Dir[File.join(target, ".faqieh-archive-*.part")]
+      assert_equal(remount == :twice ? 2 : 1, parts.length)
+      parts.each { |path| assert_equal prefix, File.read(path) }
+    end
     assert_equal target, @profile.library_path
     assert_equal "after rename", File.read(final)
   end
