@@ -50,7 +50,12 @@
     // The controller may connect between an opening seek clamped to the
     // end and the automatic pause or rewind that follows it.
     if (audio.faqiehOpeningAtEnd && !audio.ended && (audio.paused || audio.seeking || action === 'play')) {
-      delete audio.faqiehOpeningAtEnd
+      const rewind = action === 'pause' || audio.faqiehOpeningAtEnd === 'rewinding'
+      if (rewind && !audio.paused && audio.seeking && audio.currentTime === 0) {
+        audio.faqiehOpeningAtEnd = 'rewinding'
+      } else {
+        delete audio.faqiehOpeningAtEnd
+      }
     }
     if (action === 'seeking') {
       if (audio.faqiehOpeningSeek >= audio.duration && Math.abs(audio.currentTime - audio.duration) < 0.001) {
