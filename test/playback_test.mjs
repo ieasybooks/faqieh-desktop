@@ -382,7 +382,7 @@ function endedPlayer() {
   let time = audio.currentTime;
   Object.defineProperties(audio, {
     ended: {get: () => time === audio.duration},
-    currentTime: {get: () => time, set: value => { time = value; audio.seeking = true; }}
+    currentTime: {configurable:true, get: () => time, set: value => { time = value; audio.seeking = true; }}
   });
   return audio;
 }
@@ -442,6 +442,40 @@ test('a passage can replace an automatic rewind that is already playing at zero'
     assert.equal(audio.paused, false);
   }
 });
+
+for (const attach of ['before the passage', 'during the seek', 'after the error']) {
+  test('reconnection honors a canceled preview when the library attaches ' + attach, async () => {
+    for (const cancel of [true, false]) {
+      const audio = endedPlayer();
+      audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+      let listening;
+      const attachLibrary = () => {
+        listening = new Listening(audio, 5, {});
+        listening.update({online:false, cards:{}});
+      };
+      try {
+        if (attach === 'before the passage') attachLibrary();
+        const pending = playAt(audio, 9);
+        audio.dispatchEvent(new Event('seeking'));
+        if (attach === 'during the seek') attachLibrary();
+        // A stopped preview cannot emit pause when the player is already paused.
+        if (cancel) cancelSeek(audio);
+        Object.assign(audio, {error:{code:2}, delay:true, seeking:false});
+        audio.dispatchEvent(new Event('error'));
+        await pending;
+        if (attach === 'after the error') attachLibrary();
+        listening.update({online:true, cards:{}});
+        audio.metadata();
+        await Promise.resolve();
+        assert.equal(audio.paused, cancel);
+        assert.equal(audio.plays, cancel ? 0 : 1);
+        assert.equal(audio.currentTime, 9);
+      } finally {
+        listening?.disconnect();
+      }
+    }
+  });
+}
 
 test('a late seek from the end cannot override another action or restart a closed player', async () => {
   for (const action of ['pause','play','error','emptied','faqieh:audio-deactivate','scrub','end','cancel','disconnect','passage']) {

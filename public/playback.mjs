@@ -19,6 +19,11 @@ export function clearPendingPlay(audio) {
   delete audio.faqiehPendingSeek;
 }
 
+function rememberInterruption(audio) {
+  audio.faqiehInterruptedAt ??= performance.now();
+  audio.faqiehPendingPause = networkPause(audio);
+}
+
 // A seeked event can precede a failed range. Remember the last good clock
 // and the user's intent until the library poll installs Listening.
 export function watchPendingPlay(audio, play = !audio.paused) {
@@ -43,9 +48,7 @@ export function watchPendingPlay(audio, play = !audio.paused) {
     delete audio.faqiehInterruptedAt;
   });
   on('error', () => {
-    if (!play || audio.error?.code !== 2) return;
-    audio.faqiehInterruptedAt ??= performance.now();
-    audio.faqiehPendingPause = networkPause(audio);
+    if (play && audio.error?.code === 2) rememberInterruption(audio);
   });
 }
 
@@ -144,7 +147,16 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
       controller.abort();
     };
     const cancel = () => controller.abort();
-    audio.addEventListener('error', cancel, {signal, capture:true});
+    audio.addEventListener('error', () => {
+      // While paused at the end the seek itself owns the request to play.
+      // Only a network failure before cancellation hands it to recovery.
+      if (target != null && audio.error?.code === 2 && audio.isConnected !== false) {
+        const listener = listeners.get(audio);
+        if (listener) listener.wantsPlay = true;
+        else rememberInterruption(audio);
+      }
+      cancel();
+    }, {signal, capture:true});
     if (cancelOnPause) audio.addEventListener('pause', cancel, {signal, capture:true});
     if (target == null) {
       audio.addEventListener('loadedmetadata', complete, {signal});
@@ -191,11 +203,11 @@ export async function playAt(audio, position) {
   }
   if (audio.readyState < 1 && !await waitForMedia(audio)) return;
   if (audio.isConnected === false) return;
-  watchPendingPlay(audio, true);
   // Playing while WebKit is still seeking away from the end can replay
   // the old end event and rewind to zero instead of the selected passage.
   const rewound = !audio.paused && audio.currentTime === 0 && position > 0;
   const fromEnd = (audio.ended || rewound || replacingSeek) && position < audio.duration;
+  watchPendingPlay(audio, !fromEnd || !audio.paused);
   audio.currentTime = position;
   if (fromEnd && audio.seeking) {
     if (!await waitForMedia(audio, {target:position})) return;
