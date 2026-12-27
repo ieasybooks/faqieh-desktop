@@ -63,6 +63,61 @@ class AccountTest < DesktopTest
     assert_nil @library.get("cookies")
   end
 
+  def test_back_overtaken_by_sign_out_only_displays_the_fresh_guest_document
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    @profile.set("account", "12")
+    @profile.set("cookies", JSON.generate(["remember=demo; Max-Age=3600; Path=/; Secure"]))
+    site = Faqieh::Site.new(catalog, @profile)
+    requests = []
+    catalog.define_singleton_method(:request) do |uri, outgoing|
+      requests << [uri.request_uri, outgoing["Cookie"]]
+      upstream = Net::HTTPOK.new("1.1", "200", "OK")
+      if requests.one?
+        site.clear
+        upstream["X-Faqieh-Account"] = "12"
+        upstream["Set-Cookie"] = "remember=late; Max-Age=3600; Path=/; Secure"
+        def upstream.body = "Signed-in page"
+      else
+        upstream["X-Faqieh-Account"] = "guest"
+        def upstream.body = "Guest page"
+      end
+      upstream
+    end
+    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+    request = Net::HTTP::Get.new("/en/terms?language=en", "Sec-Fetch-Dest" => "document")
+    site.visit(request, response, path: request.path, method: "GET")
+    assert_equal [[request.path, "remember=demo"], [request.path, ""]], requests
+    assert_equal "Guest page", response.body
+    assert_equal site.account_version.to_s, response["X-Faqieh-Account-Version"]
+    assert_equal "[]", @profile.get("cookies")
+    refute site.signed_in?
+  end
+
+  def test_sign_out_never_replays_a_write_frame_prefetch_or_second_superseded_response
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    site = Faqieh::Site.new(catalog, @profile)
+    count = 0
+    catalog.define_singleton_method(:request) do |*|
+      count += 1
+      site.clear
+      Net::HTTPOK.new("1.1", "200", "OK")
+    end
+    document = {"Sec-Fetch-Dest" => "document"}
+    [
+      [Net::HTTP::Post, document, 1],
+      [Net::HTTP::Get, {"Sec-Fetch-Dest" => "iframe"}, 1],
+      [Net::HTTP::Get, document.merge("Turbo-Frame" => "notes-list"), 1],
+      [Net::HTTP::Get, document.merge("Sec-Purpose" => "prefetch"), 1],
+      [Net::HTTP::Get, document, 2]
+    ].each do |klass, headers, expected|
+      count = 0
+      request = klass.new("/en/terms", headers)
+      response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
+      assert_raises(Faqieh::Site::Superseded) { site.visit(request, response, path: request.path, method: request.method) }
+      assert_equal expected, count
+    end
+  end
+
   def test_loading_a_sign_in_form_is_not_an_account_change
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
     site = Faqieh::Site.new(catalog, @profile)

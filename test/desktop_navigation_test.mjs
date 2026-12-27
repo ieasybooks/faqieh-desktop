@@ -5,11 +5,11 @@ import {runInNewContext} from 'node:vm';
 import {navigation, showDialog} from '../public/chrome.js';
 
 // Run the deferred script with the separate controls modules stubbed out.
-const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'utf8').replaceAll('import(', 'load(');
+const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'utf8').replaceAll('import(', 'importModule(');
 const media = 'http://localhost/en/media/1';
 const home = 'http://localhost/en';
 
-function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls} = {}) {
+function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule} = {}) {
   const window = Object.assign(new EventTarget(), {navigation:new EventTarget()});
   if (key) window.navigation.currentEntry = {key};
   else delete window.navigation;
@@ -44,11 +44,15 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     history, crypto:uuid ? crypto : {},
     performance:{getEntriesByType:() => [{type, name:media}]},
     sessionStorage:{getItem:() => retried, removeItem:noop, setItem:(key, value) => storage.set(key,value)},
-    load:async path => {
+    importModule:async path => {
       if (loadControls && path.startsWith('/_desktop/chrome.js')) return loadControls(path);
-      return {install:noop, installAccount:options => { Object.assign(account, options); return noop; }, installPlayback:noop, installPrivacy:noop};
+      if (loadModule) return loadModule(path);
+      return {install:noop, installAccount:options => { Object.assign(account, options); return noop; }, installPlayback:() => noop, installPrivacy:() => noop};
     },
-    fetch:async (url, {signal}) => { requests.push({url, signal}); return {ok:!!state, json:async () => state}; }
+    fetch:async (url, {signal, keepalive}) => {
+      requests.push({url, signal, keepalive});
+      return {ok:!!state || url.endsWith('/signout'), json:async () => state};
+    }
   });
   function traverse(url) {
     location.href = url;
@@ -291,6 +295,26 @@ test('a replacement link after abort never reissues a stale Back request', () =>
   assert.deepEqual(page.reloads, [home]);
 });
 
+test('Turbo replacing history state cannot disable a retry after cancellation', () => {
+  const page = start({selected:home});
+  page.window.navigation.dispatchEvent(new Event('navigateerror'));
+  page.window.navigation.dispatchEvent(Object.assign(new Event('navigate'), {destination:{sameDocument:true}}));
+  assert.equal(page.document.body.last.button.disabled, false);
+  assert.deepEqual(page.reloads, [home]);
+});
+
+test('Back supersedes sign-out before a corrective traversal consumes popstate', async () => {
+  const page = start();
+  await new Promise(setImmediate);
+  const owns = page.account.depart();
+  page.traverse(home);
+  assert.deepEqual(page.reloads, [home]);
+  assert.equal(owns(), false);
+  const sending = page.account.send('signout');
+  assert.equal(page.requests.at(-1).keepalive, true);
+  await sending;
+});
+
 test('a live sign-out loses redirect ownership when Back replaces the pending request', async () => {
   const page = start({type:'navigate', selected:'http://localhost/en/search'});
   await new Promise(setImmediate);
@@ -300,6 +324,17 @@ test('a live sign-out loses redirect ownership when Back replaces the pending re
   assert.equal(owns(), false);
   page.window.navigation.dispatchEvent(new Event('navigateerror'));
   assert.equal(page.requests.length, 2);
+});
+
+test('pagehide without beforeunload also retires the sign-out redirect', async () => {
+  const page = start({type:'navigate'});
+  await new Promise(setImmediate);
+  const owns = page.account.depart();
+  page.window.dispatchEvent(new Event('pagehide'));
+  assert.equal(owns(), false);
+  page.account.pollDuringDeparture();
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.timers.size, 0);
 });
 
 test('a cold controls import interrupted by submission uses a fresh URL only until it loads', async () => {
@@ -321,6 +356,41 @@ test('a cold controls import interrupted by submission uses a fresh URL only unt
   page.window.dispatchEvent(new Event('beforeunload'));
   page.document.dispatchEvent(new Event('turbo:load'));
   await new Promise(setImmediate);
-  assert.deepEqual(calls, ['/_desktop/chrome.js', '/_desktop/chrome.js?retry=1', '/_desktop/chrome.js?retry=1']);
+  assert.deepEqual(calls, ['/_desktop/chrome.js', '/_desktop/chrome.js?retry=1']);
   assert.deepEqual(draws, ['current', 'current']);
 });
+
+for (const cold of ['account.js','privacy.js','study.js','playback.mjs']) {
+  test('an interrupted ' + cold + ' recovers with one installation and shared playback', async () => {
+    const pending = Promise.withResolvers();
+    const installs = [], loads = [], shared = [];
+    const playback = {installPlayback() { installs.push('playback'); return () => {}; }};
+    const modules = {
+      'account.js':{installAccount() { installs.push('account'); return () => {}; }},
+      'privacy.js':{installPrivacy(options) { installs.push('privacy'); shared.push(options.playback); return () => {}; }},
+      'study.js':{install(options) { installs.push('study'); shared.push(options.playback); }},
+      'playback.mjs':playback
+    };
+    const page = start({type:'navigate', state:{online:true},
+      loadControls:() => ({appUpdate() {}, navigation() {}}),
+      loadModule(path) {
+        const file = path.split('/').pop();
+        loads.push(file);
+        return file === cold ? pending.promise : modules[file.split('?')[0]];
+      }
+    });
+    await new Promise(setImmediate);
+    page.window.dispatchEvent(new Event('beforeunload'));
+    page.document.dispatchEvent(new Event('turbo:load'));
+    await new Promise(setImmediate);
+    if (cold === 'playback.mjs') pending.reject(new Error('cancelled'));
+    else pending.resolve(modules[cold]);
+    page.window.dispatchEvent(new Event('beforeunload'));
+    page.document.dispatchEvent(new Event('turbo:load'));
+    await new Promise(setImmediate);
+    assert.deepEqual(installs.sort(), ['account','playback','privacy','study']);
+    assert.deepEqual(shared, [playback, playback]);
+    assert.ok(loads.includes(cold + '?retry=1'));
+    assert.ok(!loads.some(path => path.includes('retry=2')));
+  });
+}

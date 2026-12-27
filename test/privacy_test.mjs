@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Listening} from '../public/playback.mjs';
+import * as playback from '../public/playback.mjs';
 import {installPrivacy} from '../public/privacy.js';
 import {install as installStudy} from '../public/study.js';
 
@@ -24,7 +24,7 @@ function setup(t) {
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  const update = installPrivacy({text:(_,en) => en, toast:message => toasts.push(message)});
+  const update = installPrivacy({playback, text:(_,en) => en, toast:message => toasts.push(message)});
   update({online:true});
   return {events, actions, toasts, location, audio, update};
 }
@@ -164,7 +164,7 @@ for (const embedded of [false, true]) {
       delete globalThis.window;
     });
     const warnings = [];
-    const update = installPrivacy({text:(_,en)=>en,toast:message=>warnings.push(message)});
+    const update = installPrivacy({playback, text:(_,en)=>en,toast:message=>warnings.push(message)});
     update({online:false});
     update({online:false});
     assert.deepEqual(warnings, ['Connection lost. Your text was not saved.']);
@@ -357,7 +357,7 @@ test('clip export uses the active Video recording and never borrows newly publis
   document.Stimulus = {getControllerForElementAndIdentifier:() => ({playback:player})};
   audio.currentSrc = audio.querySelector('source').src = 'http://localhost/_desktop/audio/1?v=B';
   const versions = [];
-  installStudy({send:async (_, data) => versions.push(data.audio_version)});
+  installStudy({playback, send:async (_, data) => versions.push(data.audio_version)});
   const save = audioVersion => {
     const detail = {start:32, end:36, duration:90, audioVersion};
     events['audio-clip:desktop-save']({detail});
@@ -380,7 +380,7 @@ test('clip export follows the selected audio through a morph, a direct load and 
   audio.currentSrc = source.src;
   source.src = 'http://localhost/_desktop/audio/1?v=B';
   const requests = [];
-  installStudy({send:async (action, data) => requests.push([action,data])});
+  installStudy({playback, send:async (action, data) => requests.push([action,data])});
   const save = () => {
     const detail = {start:40,end:45,duration:90};
     events['audio-clip:desktop-save']({detail});
@@ -405,7 +405,7 @@ test('clip export follows the selected audio through a morph, a direct load and 
 test('an outgoing player cannot export a clip under the incoming media ID', t => {
   const {events, location} = setup(t);
   location.pathname = '/en/media/2';
-  installStudy({send:() => assert.fail('mixed the old player with the destination')});
+  installStudy({playback, send:() => assert.fail('mixed the old player with the destination')});
   const target = {closest:() => ({dataset:{mediaShow:'1'}})};
   const detail = {start:6,end:12,duration:90,audioVersion:'A'};
   events['audio-clip:desktop-save']({target, detail});
@@ -439,7 +439,7 @@ test('a saved reader checks the version on the actual bookmark in its study fram
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
     globalThis.fetch = original;
   });
-  installPrivacy({text:(_,en) => en, toast:message => toasts.push(message)})({online:true,accountVersion:1,lang:'en'});
+  installPrivacy({playback, text:(_,en) => en, toast:message => toasts.push(message)})({online:true,accountVersion:1,lang:'en'});
   await new Promise(resolve => setImmediate(resolve));
   area.frame.onload();
   events['transcript:seek']({detail:{audioVersion:'B', time:92}});
@@ -449,10 +449,34 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   assert.equal(audio.currentTime, 15);
   audio.dispatchEvent(new Event('seeked'));
   assert.equal(audio.faqiehPendingSeek, 15);
-  const listening = new Listening(audio, 1, {});
+  const listening = new playback.Listening(audio, 1, {});
   t.after(() => listening.disconnect());
   assert.equal(listening.position, 15);
   assert.equal(audio.faqiehPendingSeek, undefined);
+});
+
+test('a departing saved reader never reopens study tools for a different session', async t => {
+  const {update} = setup(t);
+  const flags = new Set();
+  document.body = {dataset:{accountVersion:'1'}, hasAttribute:key => key === 'data-local'};
+  document.documentElement = {
+    hasAttribute:key => flags.has(key), setAttribute:key => flags.add(key), removeAttribute:key => flags.delete(key)
+  };
+  document.querySelector = key => ['[data-private]', '[data-study]'].includes(key) ? {} : null;
+  document.querySelectorAll = () => [];
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    return new Response('{"signed_in":true}', {headers:{'X-Faqieh-Account-Version':'1'}});
+  });
+  update({online:true, accountVersion:1, signedIn:true}, {departing:true});
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, ['/desktop/v1/session']);
+  assert.equal(flags.size, 0);
+  update({online:true, accountVersion:2, signedIn:false}, {departing:true});
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 1);
+  assert.ok(flags.has('data-privacy-lock'));
 });
 
 test('guest study sign-in keeps only media context and the current language and position', async t => {
@@ -477,7 +501,7 @@ test('guest study sign-in keeps only media context and the current language and 
     for(const key of ['document','window','location']) delete globalThis[key];
     globalThis.fetch=original;
   });
-  installPrivacy({text:(_,en)=>en})({online:true,accountVersion:1,lang:'ar'});
+  installPrivacy({playback, text:(_,en)=>en})({online:true,accountVersion:1,lang:'ar'});
   await new Promise(resolve=>setImmediate(resolve));
   audio.currentTime=47;
   handlers.click?.();

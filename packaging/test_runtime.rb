@@ -114,7 +114,7 @@ if ARGV.first == "--inside"
         res.body = "pending"
       end
       server.mount_proc("/_desktop/chrome.js") do |req, res|
-        warn "Window controls request #{req.request_uri.path} #{req.query_string}"
+        warn "Window controls request #{req.request_uri.path} #{req.query_string}" if cold_controls || req.query_string
         if cold_controls
           cold_controls = false
           requested << true

@@ -34,16 +34,18 @@ module Faqieh
 
     def clear
       @lock.synchronize do
+        previous = @generation
         @generation += 1
         @jar.clear
         @profile.transaction do
           @profile.set("cookies", "[]")
           account("guest")
         end
+        @sign_out = [previous, @generation]
       end
     end
 
-    def visit(request, response, path: request.unparsed_uri, body: nil, method: request.request_method)
+    def visit(request, response, path: request.unparsed_uri, body: nil, method: request.request_method, guest_generation: nil)
       raise ArgumentError unless path.start_with?("/") && !path.start_with?("//")
       uri = URI(@catalog.site.origin + public_path(path))
       raise ArgumentError unless uri.origin == @catalog.site.origin
@@ -55,6 +57,7 @@ module Faqieh
         %w[If-None-Match If-Modified-Since].each { |name| headers[name] = request[name] if request[name] }
       end
       generation = @lock.synchronize do
+        raise Superseded if guest_generation && guest_generation != @generation
         headers["Cookie"] = HTTP::Cookie.cookie_value(@jar.cookies(uri)) unless asset
         @generation
       end
@@ -84,6 +87,15 @@ module Faqieh
         response["Location"] = location.request_uri + (location.fragment ? "##{location.fragment}" : "")
       end
       response.body = upstream.body || ""
+    rescue Superseded
+      # Back can reach the proxy just before the sign-out sent on unload.
+      # Discard that response and its cookies. Only a top-level read can
+      # try again, once, in the guest session created by this sign-out.
+      raise if guest_generation || method != "GET" || prefetch || request["Turbo-Frame"]
+      raise unless request["Sec-Fetch-Dest"] == "document"
+      guest_generation = @lock.synchronize { @generation if @sign_out == [generation, @generation] }
+      raise unless guest_generation
+      visit(request, response, path:, method:, guest_generation:)
     end
 
     private

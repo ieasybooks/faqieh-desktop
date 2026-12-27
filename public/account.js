@@ -1,4 +1,4 @@
-export function installAccount({send, text, toast, warn, showDialog, depart, resumePolling}) {
+export function installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture}) {
   const signout = /\/users\/sign_out$/;
   const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
 
@@ -64,19 +64,37 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
   document.addEventListener('turbo:load', restoreSearch);
   restoreSearch();
 
+  // A full-document Back can unload the player before the progress save
+  // settles. Start the keepalive request synchronously on the way out.
+  function signOutAfter(save) {
+    if (!save) return send('signout');
+    return new Promise(resolve => {
+      let sent = false;
+      function submit() {
+        if (sent) return;
+        sent = true;
+        window.removeEventListener('beforeunload', submit);
+        window.removeEventListener('pagehide', submit);
+        resolve(send('signout'));
+      }
+      window.addEventListener('beforeunload', submit);
+      window.addEventListener('pagehide', submit);
+      save.then(submit, submit);
+    });
+  }
+
   async function leave() {
     storedSearch();
     // Live pages pause and finish pending progress saves before we clear
     // the account. Downloads has no account progress to flush.
     const detail = {};
     document.dispatchEvent(new CustomEvent('faqieh:before-signout', {detail}));
-    // A Back or link visit can supersede us during either await. Finish
+    // A Back or link visit can supersede us during the save or POST. Finish
     // signing out, but never redirect or resume the outgoing page over it.
     const body = document.body;
     const ownsDeparture = depart();
-    await detail.pending?.catch(() => {});
     try {
-      await send('signout');
+      await signOutAfter(detail.pending);
       window.Turbo?.cache.clear();
       if (document.body === body) {
         // The privacy module may still be loading when sign-out finishes.
@@ -84,8 +102,11 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
         document.dispatchEvent(new Event('faqieh:signed-out'));
       }
       if (ownsDeparture()) location.replace('/_desktop/home');
+      else if (document.body === body) pollDuringDeparture();
     } catch (error) {
       if (ownsDeparture()) resumePolling();
+      // WebKit can cancel the response after the proxy received sign-out.
+      else if (document.body === body) pollDuringDeparture();
       throw error;
     }
   }

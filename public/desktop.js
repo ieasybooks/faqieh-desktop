@@ -8,6 +8,10 @@
   const navigationTimeout = 30000;
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let restoring, checking;
+  let departing, departureTimer, stay;
+  // A corrective traversal can consume popstate before other listeners.
+  function supersedeSignOut() { if (departing) depart(); }
+  window.addEventListener('popstate', supersedeSignOut);
   let controls = new AbortController();
   // Consume the marker on every arrival. A second traversal before this
   // script runs can already have selected a different entry.
@@ -106,8 +110,8 @@
     window.navigation?.addEventListener('navigateerror', () => {
       if (restoring) offerRetry();
     });
-    window.navigation?.addEventListener('navigate', () => {
-      if (restoring) loading();
+    window.navigation?.addEventListener('navigate', event => {
+      if (restoring && !event.destination?.sameDocument) loading();
     });
     document.addEventListener('turbo:load', () => {
       if (!restoring) window.removeEventListener('popstate', restore);
@@ -118,22 +122,42 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   let state, monitorPlayer, account, privacy, switching = false, revision = 0;
   let changingLibrary = false, replacingPage = false;
-  // WebKit cancels an in-flight module fetch on form submission, even
-  // when a 204 keeps the form. Its module map remembers the failed URL.
-  // Use a fresh URL on the next poll, keeping a loaded module intact.
-  let controlsReady = false, controlsAttempt = 0;
-  async function chrome() {
-    const attempt = controlsAttempt;
-    const ui = await import('/_desktop/chrome.js' + (attempt ? '?retry=' + attempt : ''));
-    if (attempt === controlsAttempt) controlsReady = true;
-    return ui;
+  // WebKit remembers a cancelled import even when a 204 keeps the page.
+  // Retry unfinished modules on the next state response. Installed modules
+  // keep their listeners and share a single playback instance across retries.
+  const interrupted = new Set();
+  function desktopModule(file, install, dependency) {
+    let pending, attempt = 0;
+    function interrupt() {
+      if (!pending) return;
+      pending = null;
+      attempt++;
+      if (install) interrupted.add(load);
+      else controls.abort();
+    }
+    function load() {
+      if (pending) return pending;
+      const current = attempt;
+      const url = '/_desktop/' + file + (attempt ? '?retry=' + attempt : '');
+      pending = Promise.all([import(url), dependency?.()]).then(([module, shared]) => {
+        if (current === attempt) {
+          window.removeEventListener('beforeunload', interrupt);
+          install?.(module, shared);
+        }
+        return module;
+      });
+      if (install) pending.catch(error => { if (current === attempt) warn(error); });
+      return pending;
+    }
+    window.addEventListener('beforeunload', interrupt);
+    if (install) load();
+    return load;
   }
+  const chrome = desktopModule('chrome.js');
   const showDialog = async options => (await chrome()).showDialog(options);
-  const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
   // A state change can reload Settings or Downloads. Let an in-flight
   // document navigation finish first, including a slow redirect to Home.
-  let departing, departureTimer, stay;
   function depart() {
     stay?.remove();
     const departure = {body: document.body};
@@ -188,14 +212,8 @@
   // A sign-out also pauses live searches pinned to Downloads. Ordinary
   // live form submissions can return 204 and must keep polling.
   window.addEventListener('beforeunload', () => {
-    if (!controlsReady) {
-      controlsAttempt++;
-      controls.abort();
-    }
     if (local() || departing) depart();
   });
-  function supersedeSignOut() { if (departing) depart(); }
-  window.addEventListener('popstate', supersedeSignOut);
   document.addEventListener('turbo:before-visit', supersedeSignOut);
   window.navigation?.addEventListener('navigateerror', pollDuringDeparture);
   const root = '/_desktop/';
@@ -302,7 +320,8 @@
 
   async function send(action, data = {}, headers = {}, signal) {
     const response = await fetch(root + action, {
-      method: 'POST', signal, keepalive: action === 'recent', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
+      method: 'POST', signal, keepalive: action === 'recent' || action === 'signout',
+      headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
     const body = await response.json();
     if (!response.ok) throw Object.assign(new Error(body.error), body);
@@ -357,6 +376,8 @@
 
   function draw(next) {
     if (restoring || departureTimer) return;
+    for (const load of interrupted) load();
+    interrupted.clear();
     const switchedAccount = state && state.accountVersion !== next.accountVersion;
     if (switchedAccount && deferReload(next)) return;
     if (switchedAccount && !local() && savedSearch()) {
@@ -746,7 +767,7 @@
       await changeQueue(button);
     } else if (local() && button.matches('[data-source-tab=video]')) {
       if (!state?.online) return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
-      const {playbackURL} = await playbackModule;
+      const {playbackURL} = await playback();
       const url = playbackURL($('audio'), location.href);
       url.pathname = '/' + state.lang + '/media/' + $('[data-study]').dataset.study;
       url.searchParams.set('source', 'video');
@@ -959,7 +980,7 @@
     if (selected !== undefined) {
       report.version = selected || 'none';
     } else if (!replacement) {
-      const {activeRecording, livePlayback} = await playbackModule;
+      const {activeRecording, livePlayback} = await playback();
       const version = activeRecording(livePlayback(player), $('audio', player)) ?? audioVersion;
       report.version = version || 'none';
     }
@@ -1040,8 +1061,7 @@
   }
   window.addEventListener('pagehide', () => {
     leave();
-    clearTimeout(departureTimer);
-    stay?.remove();
+    endDeparture();
     cancelPoll();
     controls.abort();
     // Back/Forward can reactivate an older JavaScript heap. Carry the
@@ -1082,17 +1102,17 @@
     } catch { warn(); }
     for (const frame of all('[data-private] iframe')) frame.contentDocument?.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
   });
-  playbackModule.then(({installPlayback}) => {
+  const playback = desktopModule('playback.mjs', ({installPlayback}) => {
     monitorPlayer = installPlayback({send,ask,text});
     if (state) monitorPlayer(state);
-  }).catch(warn);
-  import('/_desktop/privacy.js').then(({installPrivacy}) => {
-    privacy = installPrivacy({text, toast, refresh});
+  });
+  desktopModule('privacy.js', ({installPrivacy}, playback) => {
+    privacy = installPrivacy({text, toast, refresh, playback});
     if (state) privacy(state, {departing:!!departing});
-  }).catch(warn);
-  import('/_desktop/account.js').then(({installAccount}) => {
-    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling});
+  }, playback);
+  desktopModule('account.js', ({installAccount}) => {
+    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture});
     if (state) account(state);
-  }).catch(warn);
-  import('/_desktop/study.js').then(({install}) => install({send, text, toast, warn, state:()=>state})).catch(warn);
+  });
+  desktopModule('study.js', ({install}, playback) => install({send, text, toast, warn, state:()=>state, playback}), playback);
 })();

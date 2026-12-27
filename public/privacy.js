@@ -1,5 +1,3 @@
-import {activeRecording, livePlayback, playAt, playbackURL, recordingVersion} from './playback.mjs';
-
 const panels = ['#panel-notes','#panel-bookmarks','#panel-notebook'];
 const accountAreas = ['.side-menu-user','.side-menu-study','.side-menu-admin','[data-home-resume]'];
 const personalPage = () => document.body.hasAttribute('data-private-page');
@@ -25,7 +23,7 @@ function videoTime(player) {
   catch { return player.lastPlaybackTime; }
 }
 
-function restrictNetwork() {
+function restrictNetwork(livePlayback) {
   if (select('meta[data-offline-policy]') || document.body.hasAttribute('data-local')) return;
   const policy = document.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
@@ -61,7 +59,8 @@ function restrictNetwork() {
   }
 }
 
-export function installPrivacy({text, toast, refresh}) {
+export function installPrivacy({text, toast, refresh, playback}) {
+  const {activeRecording, livePlayback, playAt, playbackURL, recordingVersion} = playback;
   let connection, previousBody, restore, version, confirmed = false;
   const requires = () => text('هذه الميزة تتطلب اتصالًا بالإنترنت','An internet connection is required');
   const lost = () => text('انقطع الاتصال. لم يُحفظ النص.','Connection lost. Your text was not saved.');
@@ -394,12 +393,13 @@ export function installPrivacy({text, toast, refresh}) {
     if (state.online === null) return;
     if (!state.online) {
       if (connection !== false || changed) lock();
-      if (state.manual) restrictNetwork();
+      if (state.manual) restrictNetwork(livePlayback);
       return;
     }
-    // Clear the previous account above, but never start a session refresh
-    // in a document that is still waiting for its replacement.
-    if (departing) return;
+    // An abandoned navigation can leave a saved reader open. Its private
+    // tabs can confirm the same account without re-fetching a live page.
+    // A different account still needs a new document or an explicit Stay.
+    if (departing && !(select('[data-study]') && document.body.dataset.accountVersion === String(version))) return;
     const returning = connection === false || document.documentElement.hasAttribute('data-privacy-lock');
     if (connection !== true || changed) {
       connection = true;

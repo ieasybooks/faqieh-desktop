@@ -55,7 +55,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
     calls.push('privacyLock' in document.documentElement.dataset ? 'locked' : 'exposed');
   });
   location.replace = path => calls.push(path);
-  Object.assign(globalThis, {document, location, window:{}});
+  Object.assign(globalThis, {document, location, window:new EventTarget()});
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
@@ -76,6 +76,34 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
     assert.deepEqual(calls.splice(0), ['save', 'depart', 'signout', 'locked', '/_desktop/home']);
   }
 });
+
+for (const event of ['beforeunload', 'pagehide']) {
+  test(event + ' sends sign-out once even if a progress save is still pending', async t => {
+    const document = new EventTarget();
+    document.documentElement = {dataset:{}};
+    const location = new URL('http://localhost/en/media/1');
+    document.action = new URL('/en/users/sign_out', location).href;
+    location.replace = assert.fail;
+    Object.assign(globalThis, {document, location, window:new EventTarget()});
+    t.after(() => {
+      for (const key of ['document','location','window']) delete globalThis[key];
+    });
+    const calls = [], save = Promise.withResolvers();
+    document.addEventListener('faqieh:before-signout', event => { event.detail.pending = save.promise; });
+    let current = true;
+    installAccount({send:async action => calls.push(action), depart:() => () => current,
+      pollDuringDeparture:() => calls.push('poll'), warn:assert.fail});
+    document.dispatchEvent(new Event('submit', {cancelable:true}));
+    assert.deepEqual(calls, []);
+    current = false;
+    window.dispatchEvent(new Event(event));
+    assert.deepEqual(calls, ['signout']);
+    window.dispatchEvent(new Event('pagehide'));
+    save.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, ['signout','poll']);
+  });
+}
 
 function signIn(t, path, {restricted = false, input, controls, collection, live = false, local = false, edit, menu = false} = {}) {
   const listeners = {};
@@ -193,8 +221,9 @@ test('Back during a sign-out POST keeps the newer navigation on success and fail
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  let post, current, warnings = 0;
-  installAccount({send:() => post.promise, depart:() => () => current, resumePolling:assert.fail, warn:() => warnings++});
+  let post, current, warnings = 0, polls = 0;
+  installAccount({send:() => post.promise, depart:() => () => current, resumePolling:assert.fail,
+    pollDuringDeparture:() => polls++, warn:() => warnings++});
   for (const failed of [false, true]) {
     delete document.documentElement.dataset.privacyLock;
     current = true;
@@ -208,4 +237,5 @@ test('Back during a sign-out POST keeps the newer navigation on success and fail
     assert.equal('privacyLock' in document.documentElement.dataset, !failed);
   }
   assert.equal(warnings, 1);
+  assert.equal(polls, 2);
 });

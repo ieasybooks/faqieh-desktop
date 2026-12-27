@@ -1,6 +1,5 @@
-import {activeRecording, livePlayback} from './playback.mjs';
-
-export function install({send, text, toast, warn, state}) {
+export function install({send, text, toast, warn, state, playback}) {
+  const {activeRecording, livePlayback} = playback;
   function recording(player) {
     const audio = document.querySelector('[data-study] audio, [data-media-player-target="audioElement"]');
     // Explicitly pin legacy exports too. An omitted version lets the server
