@@ -304,6 +304,15 @@ module Shell
     elsif platform.start_with?("macos")
       file = File.join(source, "desktop_macos.rb")
       code = File.read(file)
+      delegate = '    shell_class = ObjC.objc_allocateClassPair(objc_class("NSObject"), "RubyShell", 0)'
+      raise "Check the Werb Mac navigation delegate" unless code.sub!(delegate, <<~'SPINEL'.rstrip)
+        base = objc_class("FaqiehNavigationDelegate")
+        if base == nil
+          STDERR.puts "Missing Mac navigation delegate"
+          exit 1
+        end
+        shell_class = ObjC.objc_allocateClassPair(base, "RubyShell", 0)
+      SPINEL
       original = '    $webview = make_webview(frame, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))'
       raise "Check the Werb Mac web view" unless code.sub!(original, <<~'SPINEL'.rstrip)
         configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
@@ -336,7 +345,12 @@ module Shell
       windows_setup(source)
       windows_updates(source)
     end
+    link = []
     if platform.start_with?("macos")
+      navigation = File.join(source, "macos-navigation.o")
+      system("xcrun", "clang", "-fobjc-arc", "-fmodules", "-fblocks", "-Os", "-c", "packaging/macos-navigation.m",
+             "-o", navigation, exception: true)
+      link = ["--link", navigation]
       FileUtils.mkdir_p("runtime")
       system("xcrun", "clang", "-Os", "-fblocks", "-framework", "Network", "packaging/macos-network.c",
              "-o", "runtime/FaqiehNetwork", exception: true)
@@ -364,7 +378,7 @@ module Shell
     shell = Gem.win_platform? ? "werb.exe" : "werb"
     Dir.chdir(source) do
       compiler = ENV.fetch("SPINEL", "spinel")
-      system(compiler, "shell.rb", "-O", "z", "--gc=none", "-o", File.join(folder, shell), exception: true)
+      system(compiler, "shell.rb", "-O", "z", "--gc=none", *link, "-o", File.join(folder, shell), exception: true)
       if platform.start_with?("macos")
         # The precompiled keeper may have been linked for a newer macOS.
         system(compiler, "serve.rb", "-O", "z", "--gc=none", "-o", File.join(folder, "werb-serve"), exception: true)
