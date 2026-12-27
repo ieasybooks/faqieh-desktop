@@ -969,29 +969,35 @@ class StorageTest < DesktopTest
     final = File.join(target, File.basename(source))
     @storage.stop
     @profile.close
+    # Exercise the real move so both journals use the same resolved paths
+    # even when the temporary directory has a symlinked parent on macOS.
     script = <<~RUBY
       require_relative "lib/faqieh/app"
-      storage = Faqieh::Storage.allocate
-      profile = Faqieh::Profile.new(ARGV[2])
-      storage.instance_variable_set(:@profile, profile)
+      directory, prefix = ARGV
+      profile = Faqieh::Profile.new(directory)
+      storage = Faqieh::Storage.new(profile, nil, active: -> { false })
       profile.define_singleton_method(:set) do |key, value|
-        if ARGV[3].empty? && key == "move_archive" && value && JSON.parse(value)[1]
+        if prefix.empty? && key == "move_archive" && value && JSON.parse(value)[1]
           exit! 0
         end
         super(key, value)
       end
       storage.define_singleton_method(:write_archive) do |_, io|
-        io.write("aft")
+        io.write(prefix)
         io.fsync
         exit! 0
       end
-      storage.send(:copy_archive, ARGV[0], ARGV[1])
+      storage.move(directory)
       exit! 1
     RUBY
-    system(RbConfig.ruby, "-e", script, source, final, @dir, prefix, chdir: File.expand_path("..", __dir__), exception: true)
+    system(RbConfig.ruby, "-e", script, @dir, prefix, chdir: File.expand_path("..", __dir__), exception: true)
     @profile = Faqieh::Profile.new(@dir)
     refute File.exist?(final)
     part = Dir[File.join(target, ".faqieh-archive-*.part")].fetch(0)
+    recorded, identity, original = JSON.parse(@profile.get("move_archive"))
+    assert_equal part, recorded
+    assert_equal JSON.parse(@profile.get("move_copy")).fetch("from"), File.dirname(original)
+    assert_equal prefix.empty?, identity.nil?
     assert_equal prefix, File.read(part)
     if remount
       File.rename(target, "#{target}.before-remount")
