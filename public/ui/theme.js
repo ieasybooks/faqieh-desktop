@@ -34,21 +34,29 @@
     },
     { once: true, signal: early.signal }
   )
-  // WebKit can report the requested time on seeking, then finish a
-  // paused scrub at the old clock. Follow that first scrub across the
-  // controller handoff, without retrying a retry or a superseded seek.
-  const trackScrub = (audio, seeking) => {
+  // WebKit can finish a paused scrub at the old clock. The requested
+  // time may only be visible on pause, before seeking is even delivered.
+  // Follow the first scrub across the handoff and retry at most once.
+  const trackScrub = (audio, first) => {
     const time = audio.currentTime
     const source = audio.currentSrc
+    const src = audio.src
+    let awaitingSeek = first.type === 'pause'
     const scrub = (audio.faqiehPausedScrub = new AbortController())
     scrub.signal.addEventListener('abort', () => delete audio.faqiehPausedScrub, { once: true })
     const finish = (event) => {
-      if (event === seeking || (event.type === 'seeked' && audio.seeking)) return
+      if (event === first || (event.type === 'seeked' && audio.seeking)) return
+      if (awaitingSeek && event.type === 'seeking') {
+        awaitingSeek = false
+        if (!audio.seeking || Math.abs(audio.currentTime - time) < 0.05) return
+      }
       scrub.abort()
-      if (event.type !== 'seeked' || !audio.isConnected || !audio.paused || audio.error) return
-      if (audio.currentSrc === source && Math.abs(audio.currentTime - time) > 0.05) audio.currentTime = time
+      if (event.type !== 'seeked' || !audio.isConnected || !audio.paused || audio.error || !audio.readyState) return
+      if (audio.currentSrc === source && audio.src === src && Math.abs(audio.currentTime - time) > 0.05) {
+        audio.currentTime = time
+      }
     }
-    for (const type of ['seeking', 'seeked', 'play', 'emptied', 'error']) {
+    for (const type of ['seeking', 'seeked', 'play', 'emptied', 'error', 'faqieh:audio-deactivate']) {
       audio.addEventListener(type, finish, { signal: scrub.signal })
     }
   }
@@ -83,15 +91,17 @@
         delete audio.faqiehOpeningAtEnd
       }
     }
+    if ((action === 'pause' || action === 'seeking') && audio.faqiehNativeStart === 'play') {
+      if (audio.paused && audio.seeking && !audio.ended && !audio.error) {
+        audio.faqiehNativeStart = 'seeking'
+        trackScrub(audio, event)
+      }
+    }
     if (action === 'seeking') {
       if (audio.faqiehOpeningSeek >= audio.duration && Math.abs(audio.currentTime - audio.duration) < 0.001) {
         audio.faqiehOpeningAtEnd = true
       }
       delete audio.faqiehOpeningSeek
-      if (audio.faqiehNativeStart === 'play' && audio.paused && audio.seeking && !audio.ended) {
-        audio.faqiehNativeStart = 'seeking'
-        trackScrub(audio, event)
-      }
       // The first library poll consumes this position for Video and sign-in.
       if (!audio.faqiehListening) audio.faqiehPendingSeek = audio.currentTime
     }
