@@ -496,6 +496,9 @@ export class Listening {
     // A newly available download can wait until the next real pause.
     // A passage leaving the end is paused only while it seeks.
     if (!play && pending.get(a)?.target != null) return;
+    // During a paused scrub WebKit can briefly expose the previous clock.
+    // Let the next poll switch to disk once the reader has corrected it.
+    if (!play && a.faqiehPausedScrub && !this.needsReload()) return;
     const command = {seeking:false, play:false};
     if (!this.stop && !this.expired && usableClock(a)) this.position = a.currentTime;
     const rate = a.playbackRate;

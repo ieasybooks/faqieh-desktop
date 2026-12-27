@@ -603,6 +603,33 @@ test('a download completing during a passage seek cannot replace its source whil
   }
 });
 
+test('a finished download waits for a paused native scrub to settle before saving its clock', async () => {
+  for (const beforePause of [true, false]) {
+    const {audio,listening,update} = setup();
+    try {
+      if (beforePause) update(true, true);
+      audio.faqiehPausedScrub = {retry:true};
+      audio.currentTime = 4;
+      audio.pause();
+      // WebKit can briefly restore the old clock before it sends seeked.
+      audio.currentTime = 26.053;
+      if (!beforePause) update(true, true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal(audio.src, undefined);
+      audio.currentTime = 4;
+      delete audio.faqiehPausedScrub;
+      audio.dispatchEvent(new Event('seeked'));
+      update(true, true);
+      assert.match(audio.src, /source=disk/);
+      assert.equal(audio.currentTime, 4);
+      assert.equal(audio.paused, true);
+      assert.equal(audio.plays, 0);
+    } finally {
+      listening.disconnect();
+    }
+  }
+});
+
 test('a stale end during an active seek does not suppress later network recovery', async () => {
   for (const attached of [true,false]) {
     const audio = endedPlayer();

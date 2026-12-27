@@ -34,30 +34,89 @@
     },
     { once: true, signal: early.signal }
   )
+  // Play can resolve before there is any played range. After replaying
+  // an earlier passage the active range need not be the last one.
+  const previousClock = (audio, clock) => {
+    const played = audio.played
+    for (let i = 0; i < played.length; i++) {
+      if (played.start(i) <= clock && clock <= played.end(i)) return played.end(i)
+    }
+    return clock
+  }
   // WebKit can finish a paused scrub at the old clock. The requested
   // time may only be visible on pause, before seeking is even delivered.
-  // Follow the first scrub across the handoff and retry at most once.
-  const trackScrub = (audio, first) => {
+  // Follow this scrub across the handoff and retry at most once.
+  const trackScrub = (audio, first, playback) => {
     const time = audio.currentTime
+    // A completed second scrub can also report seeking=false. Only
+    // retry a return to the clock we were actually playing from.
+    const previous = previousClock(audio, playback.clock)
+    const at = (position) =>
+      audio.currentTime === position ||
+      (position > 0 && audio.currentTime > 0 && Math.abs(audio.currentTime - position) < 0.05)
     const source = audio.currentSrc
     const src = audio.src
-    let awaitingSeek = first.type === 'pause'
-    const scrub = (audio.faqiehPausedScrub = new AbortController())
-    scrub.signal.addEventListener('abort', () => delete audio.faqiehPausedScrub, { once: true })
+    let awaitingSeek = !playback.seeking
+    let awaitingPause = first.type !== 'pause'
+    const controller = new AbortController()
+    const scrub = (audio.faqiehPausedScrub = { retry: true, abort: () => controller.abort() })
+    // A stalled range must not hold up switching to a downloaded copy.
+    const deadline = setTimeout(scrub.abort, 30_000)
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(deadline)
+        delete audio.faqiehPausedScrub
+      },
+      { once: true }
+    )
     const finish = (event) => {
       if (event === first || (event.type === 'seeked' && audio.seeking)) return
+      // Chromium queues seeking first, WebKit can queue pause first.
+      // Neither event should cancel a passage selected in between.
+      if (awaitingPause && event.type === 'pause' && audio.paused) {
+        awaitingPause = false
+        scrub.event = event
+        return
+      }
       if (awaitingSeek && event.type === 'seeking') {
         awaitingSeek = false
-        if (!audio.seeking || Math.abs(audio.currentTime - time) < 0.05) return
+        if (at(time) || (!audio.seeking && at(previous))) {
+          scrub.event = event
+          return
+        }
+      }
+      const stale = event.type === 'seeked' && scrub.retry && !at(time) && at(previous)
+      const sameSource = audio.readyState && !audio.error && audio.currentSrc === source && audio.src === src
+      if (stale && sameSource && audio.isConnected && audio.paused) {
+        scrub.retry = false
+        awaitingPause = false
+        awaitingSeek = true
+        audio.currentTime = time
+        return
       }
       scrub.abort()
-      if (event.type !== 'seeked' || !audio.isConnected || !audio.paused || audio.error || !audio.readyState) return
-      if (audio.currentSrc === source && audio.src === src && Math.abs(audio.currentTime - time) > 0.05) {
-        audio.currentTime = time
-      }
     }
-    for (const type of ['seeking', 'seeked', 'play', 'emptied', 'error', 'faqieh:audio-deactivate']) {
-      audio.addEventListener(type, finish, { signal: scrub.signal })
+    for (const type of ['pause', 'seeking', 'seeked', 'play', 'emptied', 'error', 'faqieh:audio-deactivate']) {
+      audio.addEventListener(type, finish, { capture: true, signal: controller.signal })
+    }
+  }
+  const starting = new WeakMap()
+  const nativeEvents = ['play', 'playing', 'pause', 'seeking', 'seeked']
+  const observe = (event) => {
+    const audio = event.target
+    if (event.type === 'play' && !audio.paused) starting.set(audio, { clock: audio.currentTime })
+    const playback = starting.get(audio)
+    if (!playback) return
+    if (event.type === 'seeking') playback.seeking = true
+    if (event.type === 'seeked' && !audio.seeking) playback.seeking = false
+    if (!audio.paused && (event.type === 'playing' || (event.type === 'seeked' && !audio.seeking))) {
+      playback.clock = audio.currentTime
+    }
+    if (!['pause', 'seeking', 'faqieh:audio-ready'].includes(event.type)) return
+    if (audio.paused && audio.seeking && !audio.ended && !audio.error) {
+      starting.delete(audio)
+      trackScrub(audio, event, playback)
     }
   }
   const capture = (event) => {
@@ -66,8 +125,15 @@
     const reader = audio.closest('[data-study]')
     if (!reader) return
     let action = event.type
+    observe(event)
+    if (action === 'playing') return
     if (action === 'faqieh:audio-ready') {
       early.abort()
+      // A native scrub may already be in flight, or Play may still be
+      // waiting for Desktop's playback module. Observe both until it loads.
+      for (const type of nativeEvents) {
+        audio.addEventListener(type, observe, { capture: true, signal: event.detail.signal })
+      }
       // play() changes paused synchronously. Its event can still be queued
       // when the deferred controller takes over the element.
       if (audio.faqiehNativeStart || audio.paused || audio.seeking) return
@@ -91,12 +157,6 @@
         delete audio.faqiehOpeningAtEnd
       }
     }
-    if ((action === 'pause' || action === 'seeking') && audio.faqiehNativeStart === 'play') {
-      if (audio.paused && audio.seeking && !audio.ended && !audio.error) {
-        audio.faqiehNativeStart = 'seeking'
-        trackScrub(audio, event)
-      }
-    }
     if (action === 'seeking') {
       if (audio.faqiehOpeningSeek >= audio.duration && Math.abs(audio.currentTime - audio.duration) < 0.001) {
         audio.faqiehOpeningAtEnd = true
@@ -115,7 +175,7 @@
       audio.currentTime = start
     }
   }
-  for (const type of ['play', 'pause', 'seeking', 'seeked', 'ended', 'faqieh:audio-ready']) {
+  for (const type of [...nativeEvents, 'ended', 'faqieh:audio-ready']) {
     document.addEventListener(type, capture, { capture: true, signal: early.signal })
   }
 })()
