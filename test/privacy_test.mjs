@@ -8,7 +8,7 @@ function setup(t) {
   const events = {}, actions = [{}], toasts = [];
   const source = {src:'http://localhost/_desktop/audio/1?v=A'};
   const audio = {currentTime:42, querySelector:() => source};
-  const body = {hasAttribute:() => false};
+  const body = {dataset:{}, hasAttribute:() => false};
   const document = {
     body, documentElement:{hasAttribute:() => false},
     querySelector: selector => {
@@ -98,7 +98,23 @@ test('sign-out locks the old account immediately and waits for Stay to verify th
   update(guest);
   await new Promise(setImmediate);
   assert.equal(requests.length, 1);
+  assert.equal(document.body.dataset.accountVersion, '2');
   assert.equal(flags.size, 0);
+});
+
+test('online sign-out clears personal text without reporting a connection failure', t => {
+  const {events, toasts} = setup(t);
+  const main = {textContent:'personal note'};
+  const draft = {value:'draft', defaultValue:''};
+  document.body.hasAttribute = key => key === 'data-private-page';
+  document.documentElement.setAttribute = () => {};
+  document.querySelector = key => key === 'main' ? main : null;
+  document.querySelectorAll = key => key === '[data-note-form] textarea' ? [draft] : [];
+  events['faqieh:signed-out']();
+  assert.equal(main.textContent, 'Sign in');
+  assert.equal(document.title, 'Sign in');
+  assert.deepEqual(toasts, ['Your text was not saved.']);
+  assert.equal(draft.value, '');
 });
 
 for (const result of ['current', 'superseded', 'aborted', 'incomplete']) {
@@ -421,8 +437,8 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   });
   const frame = {
     isConnected:true,
-    contentWindow:{addEventListener:(event, handler) => events[event] = handler},
-    contentDocument:{documentElement:{classList:{toggle() {}}}, body:{dataset:{audioVersion:'A'}}}
+    contentDocument:{defaultView:{addEventListener:(event, handler) => events[event] = handler},
+      documentElement:{classList:{toggle() {}}}, body:{dataset:{audioVersion:'A'}}}
   };
   const document = {
     body:{hasAttribute:key => key === 'data-local'},
@@ -453,6 +469,9 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   t.after(() => listening.disconnect());
   assert.equal(listening.position, 15);
   assert.equal(audio.faqiehPendingSeek, undefined);
+  area.frame.contentDocument = null;
+  area.frame.onload();
+  assert.equal(area.dataset.current, undefined);
 });
 
 test('a departing saved reader never reopens study tools for a different session', async t => {

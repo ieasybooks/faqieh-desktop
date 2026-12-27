@@ -32,8 +32,11 @@ module Faqieh
 
     def signed_in? = @account != "guest"
 
-    def clear
+    def clear(expected: nil)
       @lock.synchronize do
+        # A replacement document can finish an interrupted sign-out. Never
+        # clear a newer account or invalidate a guest document a second time.
+        return false if expected && (!signed_in? || expected.to_s != @account_version.to_s)
         previous = @generation
         @generation += 1
         @jar.clear
@@ -42,6 +45,7 @@ module Faqieh
           account("guest")
         end
         @sign_out = [previous, @generation]
+        true
       end
     end
 

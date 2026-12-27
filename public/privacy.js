@@ -92,7 +92,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
     }
   });
 
-  function lock() {
+  function lock(offline = false) {
     restore?.abort();
     connection = false;
     confirmed = false;
@@ -101,12 +101,13 @@ export function installPrivacy({text, toast, refresh, playback}) {
     document.documentElement.setAttribute('data-privacy-lock','');
     let dirty = discard(document);
     for (const frame of document.querySelectorAll('[data-private] iframe')) dirty = discard(frame.contentDocument) || dirty;
-    if (dirty) toast(lost());
+    const message = offline ? requires() : text('تسجيل الدخول','Sign in');
+    if (dirty) toast(offline ? lost() : text('لم يُحفظ النص.','Your text was not saved.'));
     hideAccountActions(true);
     if (!select('[data-study]')) invalidateTranscript();
     for (const selector of panels) {
       const panel = select(selector);
-      if (panel) panel.textContent = requires();
+      if (panel) panel.textContent = message;
     }
     select('#note-modal[open]')?.close();
     const modal = select('#segment-note-modal');
@@ -117,17 +118,17 @@ export function installPrivacy({text, toast, refresh, playback}) {
     const player = select('[data-media-player-progress-url-value]');
     if (player) player.dataset.mediaPlayerProgressUrlValue = '';
     for (const area of document.querySelectorAll('[data-private]')) {
-      area.textContent = requires();
+      area.textContent = message;
       delete area.dataset.current;
     }
     if (personalPage() && select('main')) {
-      select('main').textContent = requires();
-      document.title = requires();
+      select('main').textContent = message;
+      document.title = message;
     }
   }
 
   // The destination can take longer than the next poll to arrive.
-  document.addEventListener('faqieh:signed-out', lock);
+  document.addEventListener('faqieh:signed-out', () => lock());
 
   function wrongRecording() {
     toast(text('يخصّ هذا التوقيت تسجيلًا آخر. افتح المادة عبر الإنترنت.','This timestamp belongs to another recording. Open the media online.'));
@@ -175,10 +176,17 @@ export function installPrivacy({text, toast, refresh, playback}) {
     frame.src = '/' + state.lang + '/desktop/study/' + id + '/' + name;
     frame.onload = () => {
       if (!frame.isConnected) return;
-      frame.contentDocument.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
+      // A cancelled load can leave WebKit's isolated error document here.
+      // Let the next confirmed poll replace it when the site is reachable.
+      const child = frame.contentDocument;
+      if (!child) {
+        delete area.dataset.current;
+        return;
+      }
+      child.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
       // A session can expire between loading the study tool and its lazy
       // list. The sign-in document belongs in the main window, not this frame.
-      frame.contentWindow.addEventListener('turbo:frame-missing', event => {
+      child.defaultView.addEventListener('turbo:frame-missing', event => {
         const response = event.detail.response;
         if (!response.redirected) return;
         const url = new URL(response.url);
@@ -186,7 +194,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
         event.preventDefault();
         refresh();
       });
-      frame.contentWindow.addEventListener('transcript:seek', ({detail}) => {
+      child.defaultView.addEventListener('transcript:seek', ({detail}) => {
         const audio = select('[data-study] audio');
         if (!detail.audioVersion || detail.audioVersion !== recordingVersion(audio)) return wrongRecording();
         playAt(audio, detail.time).catch(() => {});
@@ -308,6 +316,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
       if (!select('meta[name="faqieh-desktop"]',source) || (select('#panel-notes') && !select('#panel-notes',source))) throw new Error();
       restoreFormTokens(source);
       restoreTools(source);
+      body.dataset.accountVersion = String(state.accountVersion);
       if (state.signedIn) restoreProgress(signal, state.accountVersion).catch(() => {});
     }
     confirmed = true;
@@ -377,10 +386,12 @@ export function installPrivacy({text, toast, refresh, playback}) {
   return (state, {departing = false} = {}) => {
 
     const changed = previousBody !== document.body;
-    if (version !== undefined && state.accountVersion !== version) {
+    const rendered = document.body.dataset?.accountVersion;
+    const stale = changed && rendered != null && rendered !== String(state.accountVersion);
+    if (stale || (version !== undefined && state.accountVersion !== version)) {
       window.Turbo?.cache.clear();
-      if (!changed) {
-        lock();
+      if (stale || !changed) {
+        lock(state.online === false);
         for (const item of document.querySelectorAll('[data-playlist-progress]')) item.remove();
       }
     }
@@ -392,7 +403,7 @@ export function installPrivacy({text, toast, refresh, playback}) {
     version = state.accountVersion;
     if (state.online === null) return;
     if (!state.online) {
-      if (connection !== false || changed) lock();
+      if (connection !== false || changed) lock(true);
       if (state.manual) restrictNetwork(livePlayback);
       return;
     }

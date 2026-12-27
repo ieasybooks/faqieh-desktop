@@ -73,7 +73,9 @@ class AccountTest < DesktopTest
       requests << [uri.request_uri, outgoing["Cookie"]]
       upstream = Net::HTTPOK.new("1.1", "200", "OK")
       if requests.one?
-        site.clear
+        version = site.account_version.to_s
+        raise unless site.clear(expected: version)
+        raise if site.clear(expected: version)
         upstream["X-Faqieh-Account"] = "12"
         upstream["Set-Cookie"] = "remember=late; Max-Age=3600; Path=/; Secure"
         def upstream.body = "Signed-in page"
@@ -91,6 +93,22 @@ class AccountTest < DesktopTest
     assert_equal site.account_version.to_s, response["X-Faqieh-Account-Version"]
     assert_equal "[]", @profile.get("cookies")
     refute site.signed_in?
+  end
+
+  def test_an_interrupted_sign_out_cannot_clear_a_later_account
+    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
+    @profile.set("account", "12")
+    site = Faqieh::Site.new(catalog, @profile)
+    version = site.account_version.to_s
+    upstream = Net::HTTPOK.new("1.1", "200", "OK")
+    upstream["X-Faqieh-Account"] = "34"
+    def upstream.body = ""
+    catalog.define_singleton_method(:request) { |*| upstream }
+    request = Net::HTTP::Get.new("/en/terms")
+    site.visit(request, WEBrick::HTTPResponse.new(WEBrick::Config::HTTP), path: request.path, method: "GET")
+    refute site.clear(expected: version)
+    assert site.signed_in?
+    assert_equal "34", @profile.get("account")
   end
 
   def test_sign_out_never_replays_a_write_frame_prefetch_or_second_superseded_response

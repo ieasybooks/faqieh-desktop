@@ -8,9 +8,13 @@
   const navigationTimeout = 30000;
   const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   let restoring, checking;
-  let departing, departureTimer, stay;
+  let departing, departureTimer, departureState, stay;
   // A corrective traversal can consume popstate before other listeners.
-  function supersedeSignOut() { if (departing) depart(); }
+  function supersedeSignOut() {
+    // A new selection takes ownership without restarting the deadline or
+    // removing an existing Stay choice for a same-document fragment.
+    if (departing) departing = {...departing, body:document.body};
+  }
   window.addEventListener('popstate', supersedeSignOut);
   let controls = new AbortController();
   // Consume the marker on every arrival. A second traversal before this
@@ -126,6 +130,15 @@
   // Retry unfinished modules on the next state response. Installed modules
   // keep their listeners and share a single playback instance across retries.
   const interrupted = new Set();
+  // On the saved player WebKit can cancel its initial audio load and then
+  // reject every module request if navigation started before pageshow.
+  // The exported tabs start independently of the playback controller.
+  const readerReady = document.body.hasAttribute('data-local') && $('[data-study]') &&
+    document.readyState !== 'complete' && new Promise(resolve => {
+      window.addEventListener('pageshow', resolve, {once:true});
+      // An interrupted document load need not deliver pageshow.
+      setTimeout(resolve, 1000);
+    });
   function desktopModule(file, install, dependency) {
     let pending, attempt = 0;
     function interrupt() {
@@ -137,9 +150,11 @@
     }
     function load() {
       if (pending) return pending;
+      window.addEventListener('beforeunload', interrupt);
       const current = attempt;
       const url = '/_desktop/' + file + (attempt ? '?retry=' + attempt : '');
-      pending = Promise.all([import(url), dependency?.()]).then(([module, shared]) => {
+      const source = readerReady ? readerReady.then(() => current === attempt && import(url)) : import(url);
+      pending = Promise.all([source, dependency?.()]).then(([module, shared]) => {
         if (current === attempt) {
           window.removeEventListener('beforeunload', interrupt);
           install?.(module, shared);
@@ -149,18 +164,47 @@
       if (install) pending.catch(error => { if (current === attempt) warn(error); });
       return pending;
     }
-    window.addEventListener('beforeunload', interrupt);
     if (install) load();
     return load;
   }
   const chrome = desktopModule('chrome.js');
   const showDialog = async options => (await chrome()).showDialog(options);
   const local = () => document.body.hasAttribute('data-local');
+  // WebKit can drop even a keepalive POST at unload. The next document
+  // can finish it for this account version only. No identity is stored.
+  const signOutKey = 'faqieh-signout';
+  let interruptedSignOut;
+  function checkSignOut() {
+    try { interruptedSignOut = sessionStorage.getItem(signOutKey); } catch {}
+    if (interruptedSignOut && interruptedSignOut === document.body.dataset.accountVersion) {
+      document.documentElement.dataset.privacyLock = '';
+    }
+  }
+  checkSignOut();
+  function forgetSignOut(version) {
+    try {
+      if (sessionStorage.getItem(signOutKey) === version) sessionStorage.removeItem(signOutKey);
+    } catch {}
+  }
+  async function signOut(accountVersion, ownsDeparture) {
+    if (accountVersion != null) {
+      try { sessionStorage.setItem(signOutKey, accountVersion); } catch {}
+    }
+    try {
+      await send('signout', {accountVersion});
+      forgetSignOut(accountVersion);
+    } catch (error) {
+      // A fragment can take ownership without unloading this document.
+      // A failed click there must not sign out on some later page load.
+      if (ownsDeparture() || (departing && !departing.unloading)) forgetSignOut(accountVersion);
+      throw error;
+    }
+  }
   // A state change can reload Settings or Downloads. Let an in-flight
   // document navigation finish first, including a slow redirect to Home.
-  function depart() {
+  function depart(unloading = false) {
     stay?.remove();
-    const departure = {body: document.body};
+    const departure = {body: document.body, unloading};
     departing = departure;
     cancelPoll();
     clearTimeout(departureTimer);
@@ -179,6 +223,7 @@
     clearTimeout(departureTimer);
     departureTimer = null;
     departing = null;
+    departureState = null;
     stay?.remove();
     stay = null;
   }
@@ -192,6 +237,7 @@
     if (changedAccount) {
       // Protect the old sidebar even if the privacy module is still loading.
       document.documentElement.dataset.privacyLock = '';
+      departureState = changedAccount;
       account?.(changedAccount);
       privacy?.(changedAccount, {departing:true});
       document.documentElement.toggleAttribute('data-disconnected', changedAccount.online === false);
@@ -212,7 +258,7 @@
   // A sign-out also pauses live searches pinned to Downloads. Ordinary
   // live form submissions can return 204 and must keep polling.
   window.addEventListener('beforeunload', () => {
-    if (local() || departing) depart();
+    if (local() || departing) depart(true);
   });
   document.addEventListener('turbo:before-visit', supersedeSignOut);
   window.navigation?.addEventListener('navigateerror', pollDuringDeparture);
@@ -235,7 +281,9 @@
     removeItem() { this.setItem(null, '[]'); }
   };
   const savedSearch = () => $('[data-global-search-url-value^="/_desktop/"]');
+  let providePlayback;
   window.faqiehDesktop = {
+    playback:new Promise(resolve => { providePlayback = resolve; }),
     openExternal(url) { send('external', {url}).catch(warn); },
     preparePlayer,
     get searchStorage() {
@@ -378,8 +426,19 @@
     if (restoring || departureTimer) return;
     for (const load of interrupted) load();
     interrupted.clear();
-    const switchedAccount = state && state.accountVersion !== next.accountVersion;
+    const rendered = document.body.dataset.accountVersion;
+    const stale = rendered != null && rendered !== String(next.accountVersion);
+    const switchedAccount = stale || (state && state.accountVersion !== next.accountVersion);
+    if (stale) document.documentElement.dataset.privacyLock = '';
     if (switchedAccount && deferReload(next)) return;
+    if (next.online && !next.signedIn && document.body.hasAttribute('data-private-page')) {
+      if (deferReload(next)) return;
+      window.Turbo?.cache.clear();
+      depart();
+      location.replace('/' + next.lang + '/users/sign_in?return_to=' + encodeURIComponent(location.pathname));
+      return;
+    }
+    if (departing && !local() && next.online && 'privacyLock' in document.documentElement.dataset) deferReload();
     if (switchedAccount && !local() && savedSearch()) {
       const overlay = $('#global-search-overlay');
       if (!overlay) {
@@ -605,7 +664,21 @@
       const reading = $('[data-media-show]')?.dataset.mediaShow || location.pathname.match(/\/media\/(\d+)/)?.[1] || '';
       if (reading) ids.unshift(reading);
       const pending = [...new Set(ids)];
-      const next = await readState('reading=' + reading + '&ids=' + pending.splice(0, 200).join(','), signal);
+      const query = 'reading=' + reading + '&ids=' + pending.splice(0, 200).join(',');
+      let next = await readState(query, signal);
+      if (next && interruptedSignOut && !signal.aborted) {
+        const version = interruptedSignOut;
+        if (next.signedIn && version === String(next.accountVersion)) {
+          try { await send('signout', {accountVersion:version}); }
+          catch (error) {
+            if (signal.aborted) return;
+            warn(error);
+          }
+          next = await readState(query, signal);
+        }
+        forgetSignOut(version);
+        interruptedSignOut = null;
+      }
       if (!next) return;
       while (pending.length) {
         const extra = await readState('ids=' + pending.splice(0, 200).join(','), signal);
@@ -1080,6 +1153,7 @@
     if (!restoring) delete document.documentElement.dataset.desktopReloading;
     if (event.persisted) {
       endDeparture();
+      checkSignOut();
       // If storage is unavailable the proxy will reject the old document
       // and the versioned reload fallback still protects this recording.
       try {
@@ -1102,17 +1176,18 @@
     } catch { warn(); }
     for (const frame of all('[data-private] iframe')) frame.contentDocument?.documentElement.classList.toggle('dark',document.documentElement.classList.contains('dark'));
   });
-  const playback = desktopModule('playback.mjs', ({installPlayback}) => {
-    monitorPlayer = installPlayback({send,ask,text});
+  const playback = desktopModule('playback.mjs', module => {
+    providePlayback(module);
+    monitorPlayer = module.installPlayback({send,ask,text});
     if (state) monitorPlayer(state);
   });
   desktopModule('privacy.js', ({installPrivacy}, playback) => {
     privacy = installPrivacy({text, toast, refresh, playback});
-    if (state) privacy(state, {departing:!!departing});
+    if (departureState || state) privacy(departureState || state, {departing:!!departing});
   }, playback);
   desktopModule('account.js', ({installAccount}) => {
-    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture});
-    if (state) account(state);
+    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture, signOut});
+    if (departureState || state) account(departureState || state);
   });
   desktopModule('study.js', ({install}, playback) => install({send, text, toast, warn, state:()=>state, playback}), playback);
 })();

@@ -251,7 +251,7 @@ module Faqieh
     def account_action(req, res, path)
       data = JSON.parse(req.body || "{}")
       case path
-      when "/signout" then sign_out
+      when "/signout" then sign_out(data["accountVersion"])
       when "/oauth/start"
         raise Catalog::Offline unless online?
         url, attempt = @login.start(data.fetch("provider"), @profile.language)
@@ -275,8 +275,8 @@ module Faqieh
       json(res, response.status == 200 ? JSON.parse(response.body) : {failed: true})
     end
 
-    def sign_out
-      @site.clear
+    def sign_out(version = nil)
+      return unless @site.clear(expected: version)
       @login.cancel
       @bootstrap.synchronize { @prepared = nil }
       @site.with_account { @recent.clear }
@@ -315,7 +315,13 @@ module Faqieh
       else
         @site.visit(req, res)
       end
+      # Turbo can install a prefetched body later. Stamp the original
+      # response even if sign-out finishes before the first state poll.
       return unless navigation?(req, res)
+      if (account = res["X-Faqieh-Account-Version"])
+        res.body = res.body.sub(/<body(?=[\s>])/i, %(<body data-account-version="#{Integer(account)}"))
+      end
+      return if prefetch?(req)
       # A failed form submission (e.g. Devise's 422) replaces the document
       # too. Only a successful page visit changes the language or recording.
       return document(req, res) unless req.request_method == "GET" && res.status == 200
@@ -358,6 +364,8 @@ module Faqieh
       end
     end
 
+    def prefetch?(req) = req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
+
     def navigation?(req, res)
       return false if req.request_method == "HEAD" || [204, 205].include?(res.status) || res.status.between?(300, 399)
       return false unless res["Content-Type"].to_s.match?(%r{\Atext/html\s*(?:;|\z)}i)
@@ -366,7 +374,7 @@ module Faqieh
       # omit Fetch Metadata, but these routes are always study frames.
       return false if STUDY.match?(req.path)
       return false if req["X-Requested-With"] == "XMLHttpRequest"
-      return false if req["Turbo-Frame"] || req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
+      return false if req["Turbo-Frame"]
       # Account refreshes and Turbo both fetch HTML in the background.
       # Only Turbo can install the response in the current document.
       destination = req["Sec-Fetch-Dest"].to_s
@@ -511,7 +519,7 @@ module Faqieh
       recent, version = @site.with_account { [@recent.dup, it] }
       view = View.new(library, @profile, online?, issue: @storage.issue, journal_path: @storage.journal_path, recent:, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
-      document(req, res) if navigation?(req, res)
+      document(req, res) if !prefetch?(req) && navigation?(req, res)
     rescue WEBrick::HTTPStatus::NotFound
       # Back and Forward can point into a previous library or a removed download.
       query = params["q"] if %w[/speakers /channels /playlists].include?(path)
@@ -519,9 +527,9 @@ module Faqieh
     end
 
     def state
-      recent, version = @site.with_account { [@recent.dup, it] }
+      recent, version, signed_in = @site.with_account { [@recent.dup, it, @site.signed_in?] }
       {online: @profile.offline? || unavailable? ? false : connected? || @online, incompatible: @home == :incompatible,
-       connected: connected?, loadingHome: @home == :loading, signedIn: @site.signed_in?, accountVersion: version, recent:, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
+       connected: connected?, loadingHome: @home == :loading, signedIn: signed_in, accountVersion: version, recent:, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
        issue: @storage.issue, generation: @storage.generation, readonly: @storage.read_only?, moving: @storage.moving, indexing: library.rebuild_progress,
        update: @updates.state, restart: @updates.restart?, count: library.queue_count, pendingText: library.pending_text_count,
        feed: downloads.feed.status, catalogPending: library.catalog_pending?, metered: @cost.metered,

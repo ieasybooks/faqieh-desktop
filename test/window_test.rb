@@ -253,6 +253,8 @@ class WindowTest < DesktopTest
       @catalog.define_singleton_method(:request) { |*| page }
       failure = Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "document"))
       assert_equal "422", failure.code
+      stamped = page.body.sub("<body>", %(<body data-account-version="#{failure['X-Faqieh-Account-Version']}">))
+      assert_includes failure.body, stamped[/<body.*<\/body>/]
       current = document.call(failure)
       assert_operator current, :>, previous
       # WebKitGTK can omit Fetch Metadata on both a form and a background save.
@@ -262,7 +264,9 @@ class WindowTest < DesktopTest
       save = Net::HTTP::Patch.new(form, headers.merge("X-Requested-With" => "XMLHttpRequest"))
       assert_equal page.body, Net::HTTP.start(form.host, form.port, nil) { it.request(save, "") }.body
       assert_equal page.body, Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "empty")).body
-      assert_equal page.body, Net::HTTP.post(form, "", headers.merge("X-Faqieh-Turbo-Visit" => "true")).body
+      turbo = headers.merge("X-Faqieh-Turbo-Visit" => "true")
+      assert_equal stamped, Net::HTTP.post(form, "", turbo).body
+      assert_equal stamped, Net::HTTP.get_response(form, turbo.merge("X-Sec-Purpose" => "prefetch")).body
       assert_equal "403", Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "iframe")).code
       error = Net::HTTP.get_response(form, headers)
       assert_equal "422", error.code

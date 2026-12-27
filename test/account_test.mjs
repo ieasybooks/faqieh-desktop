@@ -59,7 +59,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  installAccount({send: async action => calls.push(action), depart:() => { calls.push('depart'); return () => true; }, warn:assert.fail});
+  installAccount({signOut:async () => calls.push('signout'), depart:() => { calls.push('depart'); return () => true; }, warn:assert.fail});
   for (const failure of [false, true]) {
     delete document.documentElement.dataset.privacyLock;
     const save = Promise.withResolvers();
@@ -89,19 +89,22 @@ for (const event of ['beforeunload', 'pagehide']) {
       for (const key of ['document','location','window']) delete globalThis[key];
     });
     const calls = [], save = Promise.withResolvers();
+    document.body = {dataset:{accountVersion:'3'}};
     document.addEventListener('faqieh:before-signout', event => { event.detail.pending = save.promise; });
     let current = true;
-    installAccount({send:async action => calls.push(action), depart:() => () => current,
+    installAccount({signOut:async version => calls.push('signout:' + version), depart:() => () => current,
       pollDuringDeparture:() => calls.push('poll'), warn:assert.fail});
     document.dispatchEvent(new Event('submit', {cancelable:true}));
+    document.dispatchEvent(new Event('submit', {cancelable:true}));
     assert.deepEqual(calls, []);
+    document.body.dataset.accountVersion = '4';
     current = false;
     window.dispatchEvent(new Event(event));
-    assert.deepEqual(calls, ['signout']);
+    assert.deepEqual(calls, ['signout:3']);
     window.dispatchEvent(new Event('pagehide'));
     save.resolve();
     await new Promise(setImmediate);
-    assert.deepEqual(calls, ['signout','poll']);
+    assert.deepEqual(calls, ['signout:3','poll']);
   });
 }
 
@@ -222,7 +225,7 @@ test('Back during a sign-out POST keeps the newer navigation on success and fail
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
   let post, current, warnings = 0, polls = 0;
-  installAccount({send:() => post.promise, depart:() => () => current, resumePolling:assert.fail,
+  installAccount({signOut:() => post.promise, depart:() => () => current, resumePolling:assert.fail,
     pollDuringDeparture:() => polls++, warn:() => warnings++});
   for (const failed of [false, true]) {
     delete document.documentElement.dataset.privacyLock;

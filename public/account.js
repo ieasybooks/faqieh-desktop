@@ -1,4 +1,4 @@
-export function installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture}) {
+export function installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture, signOut}) {
   const signout = /\/users\/sign_out$/;
   const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
 
@@ -66,8 +66,8 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
 
   // A full-document Back can unload the player before the progress save
   // settles. Start the keepalive request synchronously on the way out.
-  function signOutAfter(save) {
-    if (!save) return send('signout');
+  function signOutAfter(save, request) {
+    if (!save) return request();
     return new Promise(resolve => {
       let sent = false;
       function submit() {
@@ -75,7 +75,7 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
         sent = true;
         window.removeEventListener('beforeunload', submit);
         window.removeEventListener('pagehide', submit);
-        resolve(send('signout'));
+        resolve(request());
       }
       window.addEventListener('beforeunload', submit);
       window.addEventListener('pagehide', submit);
@@ -83,7 +83,10 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     });
   }
 
+  let signingOut = false;
   async function leave() {
+    if (signingOut) return;
+    signingOut = true;
     storedSearch();
     // Live pages pause and finish pending progress saves before we clear
     // the account. Downloads has no account progress to flush.
@@ -92,9 +95,10 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     // A Back or link visit can supersede us during the save or POST. Finish
     // signing out, but never redirect or resume the outgoing page over it.
     const body = document.body;
+    const version = body?.dataset?.accountVersion;
     const ownsDeparture = depart();
     try {
-      await signOutAfter(detail.pending);
+      await signOutAfter(detail.pending, () => signOut(version, ownsDeparture));
       window.Turbo?.cache.clear();
       if (document.body === body) {
         // The privacy module may still be loading when sign-out finishes.
@@ -108,6 +112,8 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
       // WebKit can cancel the response after the proxy received sign-out.
       else if (document.body === body) pollDuringDeparture();
       throw error;
+    } finally {
+      signingOut = false;
     }
   }
 

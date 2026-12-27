@@ -43,7 +43,8 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     clearTimeout(id) { timers.delete(id); },
     history, crypto:uuid ? crypto : {},
     performance:{getEntriesByType:() => [{type, name:media}]},
-    sessionStorage:{getItem:() => retried, removeItem:noop, setItem:(key, value) => storage.set(key,value)},
+    sessionStorage:{getItem:key => key === 'faqieh-startup-reload' ? retried : storage.get(key),
+      removeItem:key => storage.delete(key), setItem:(key, value) => storage.set(key,value)},
     importModule:async path => {
       if (loadControls && path.startsWith('/_desktop/chrome.js')) return loadControls(path);
       if (loadModule) return loadModule(path);
@@ -326,6 +327,22 @@ test('a live sign-out loses redirect ownership when Back replaces the pending re
   assert.equal(page.requests.length, 2);
 });
 
+test('a locked live page offers Stay after a failed sign-out and a reconnect', async () => {
+  const state = {online:true, signedIn:true, accountVersion:1};
+  const page = start({type:'navigate', selected:home, state, loadControls:() => ({appUpdate() {}, navigation() {}})});
+  await new Promise(setImmediate);
+  page.account.depart();
+  page.traverse(home + '#main-content');
+  page.dataset.privacyLock = '';
+  page.account.pollDuringDeparture();
+  await new Promise(setImmediate);
+  const stay = page.document.body.last;
+  assert.equal(stay.id, 'desktop-stay');
+  page.traverse(home + '#another');
+  assert.equal(stay.isConnected, true);
+  assert.equal(page.timers.size, 0);
+});
+
 test('pagehide without beforeunload also retires the sign-out redirect', async () => {
   const page = start({type:'navigate'});
   await new Promise(setImmediate);
@@ -390,6 +407,7 @@ for (const cold of ['account.js','privacy.js','study.js','playback.mjs']) {
     await new Promise(setImmediate);
     assert.deepEqual(installs.sort(), ['account','playback','privacy','study']);
     assert.deepEqual(shared, [playback, playback]);
+    assert.equal(await page.window.faqiehDesktop.playback, playback);
     assert.ok(loads.includes(cold + '?retry=1'));
     assert.ok(!loads.some(path => path.includes('retry=2')));
   });
