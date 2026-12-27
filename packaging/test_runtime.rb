@@ -119,6 +119,8 @@ if ARGV.first == "--inside"
           cold_controls = false
           requested << true
           raise "Sign-in never submitted" unless submitted.pop(timeout: 10)
+          # A retry after a timed-out request cannot prove this overlap.
+          status << "controls-pending-at-submit"
         end
         res["Content-Type"] = "text/javascript; charset=utf-8"
         res["Cache-Control"] = "no-store"
@@ -134,9 +136,8 @@ if ARGV.first == "--inside"
       end
       server.mount_proc("/_desktop/desktop.js") do |_, res|
         res["Content-Type"] = "text/javascript; charset=utf-8"
-        res.body = File.read("public/desktop.js") + "\n;" + File.read(File.join(__dir__, "test_window.js")) +
-          "\nif (location.pathname === '/en/users/sign_in') window.addEventListener('pageshow', testAccountPolling, {once:true});" +
-          "\nelse document.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
+        res.body = File.read(File.join(__dir__, "test_window.js")) + "\n;" + File.read("public/desktop.js") +
+          "\nif (location.pathname !== '/en/users/sign_in') document.addEventListener('turbo:load', () => testWindow(#{!input_port.nil?}, #{stream}));"
       end
       server.mount_proc("/en/users/sign_in") do |req, res|
         res["Cache-Control"] = "no-store"
@@ -214,7 +215,8 @@ if ARGV.first == "--inside"
       end
       system(env, shell, "http://127.0.0.1:#{port}/", chdir: root, exception: true)
       clicked = !input_port || (driver && Process.wait2(driver).last.success?)
-      expected = %w[downloads fonts search wav webm-ar webm-en account-polling-204 account-polling-205 sign-in-retry]
+      expected = %w[downloads fonts search wav webm-ar webm-en controls-pending-at-submit
+                    account-polling-204 account-polling-205 sign-in-retry]
       expected.insert(1, "sign-in") if input_port
       expected.insert(1, "stream") if stream
       unless clicked && submissions == 4 && polls.values.all? { it >= 2 } && status == expected

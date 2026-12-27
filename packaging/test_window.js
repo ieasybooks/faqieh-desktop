@@ -1,4 +1,7 @@
-// Served only by the packaged-runtime test, after the app's own desktop.js.
+// The packaged-runtime test installs the sign-in observer before desktop.js
+// can issue its first poll, even in a hidden window.
+if (location.pathname === '/en/users/sign_in') testAccountPolling();
+
 async function testWindow(nativeClicks, stream) {
   const report = step => fetch('/window-test?' + new URLSearchParams({step}));
   const hits = [
@@ -105,6 +108,7 @@ async function testWindow(nativeClicks, stream) {
 async function testAccountPolling() {
   const original = window.fetch;
   const frame = window.requestAnimationFrame;
+  const shown = new Promise(resolve => window.addEventListener('pageshow', resolve, {once:true}));
   let ready, resumed, expected, polls, timer, suspended;
   const first = new Promise(resolve => { ready = resolve; });
   function deadline(promise, message) {
@@ -116,12 +120,17 @@ async function testAccountPolling() {
     const form = document.forms[0], email = form.elements.email;
     if (form.hasAttribute('data-retry')) {
       // The validation page must be displayable and able to navigate again.
+      await shown;
       form.requestSubmit();
       return;
     }
     window.fetch = async (url, options) => {
+      // The first state response starts importing chrome.js. WebKit can wait
+      // for that import before pageshow, while the server holds it for the POST.
+      const state = String(url).startsWith('/_desktop/state?');
+      if (state) await shown;
       const response = await original(url, options);
-      if (String(url).startsWith('/_desktop/state?') && response.ok) {
+      if (state && response.ok) {
         await response.clone().json();
         ready();
         // Ignore polls that began before the current response set its cookie.
