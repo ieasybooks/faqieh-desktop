@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'u
 const media = 'http://localhost/en/media/1';
 const home = 'http://localhost/en';
 
-function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule, post} = {}) {
+function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls, loadModule, post, update} = {}) {
   const window = Object.assign(new EventTarget(), {navigation:new EventTarget()});
   if (key) window.navigation.currentEntry = {key};
   else delete window.navigation;
@@ -38,7 +38,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
   const storage = new Map();
   const noop = () => {};
   runInNewContext(source, {
-    window, document, location, URL, AbortController, setInterval:noop, requestAnimationFrame:noop,
+    window, document, location, URL, AbortController, AbortSignal, setInterval:noop, requestAnimationFrame:noop,
     setTimeout(callback, ms) { timers.set(++next, {callback, ms}); return next; },
     clearTimeout(id) { timers.delete(id); },
     history, crypto:uuid ? crypto : {},
@@ -53,6 +53,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     fetch:async (url, {signal, keepalive}) => {
       requests.push({url, signal, keepalive});
       if (post && url.endsWith('/signout')) return post();
+      if (update && url.endsWith('/update')) return update();
       return {ok:!!state || url.endsWith('/signout'), json:async () => state};
     }
   });
@@ -390,12 +391,16 @@ test('repeated transport failures slow down sign-out without revealing or cleari
   await new Promise(setImmediate);
   page.window.toast = message => notices.push(message);
   page.document.closest = () => null;
+  const downloads = {dataset:{}};
+  page.document.querySelector = selector => selector === 'a[href="/_desktop/downloads"]' ? downloads : null;
   page.storage.set('faqieh-signout', '1');
   page.window.dispatchEvent(Object.assign(new Event('pageshow'), {persisted:true}));
   await new Promise(setImmediate);
   for (let index = 0; index < 3; index++) {
+    state.count = index + 1;
     page.document.dispatchEvent(new Event('turbo:frame-load'));
     await new Promise(setImmediate);
+    assert.equal(downloads.dataset.count, String(index + 1));
     assert.equal(page.dataset.privacyLock, '');
     assert.equal(page.storage.get('faqieh-signout'), '1');
   }
@@ -433,6 +438,31 @@ test('checking on a metered connection explains the download before sending the 
   }
   assert.equal(page.requests.length, 2);
   assert.equal(page.requests.at(-1).url, '/_desktop/update');
+});
+
+test('update actions distinguish a failed reveal from a failed proxy request', async () => {
+  let error;
+  const messages = [];
+  const page = start({type:'navigate', state:{online:true, connected:true},
+    loadControls:() => ({appUpdate() {}, navigation() {}}),
+    update:() => ({ok:false, status:422, json:async () => ({error})})});
+  await new Promise(setImmediate);
+  page.window.toast = message => messages.push(message);
+  for (const [action, failure, expected] of [
+    ['preserved', 'update', /open the updates folder/],
+    ['installer', 'update', /show the installer/],
+    ['preserved', 'library', /Could not finish/]
+  ]) {
+    error = failure;
+    const key = 'data-show-' + action;
+    const button = {dataset:{}, matches:selector => selector.includes(key), hasAttribute:name => name === key};
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', {value:{closest:key => key === 'button,a' ? button : null}});
+    page.document.dispatchEvent(event);
+    await new Promise(setImmediate);
+    assert.equal(button.disabled, false);
+    assert.match(messages.shift(), expected);
+  }
 });
 
 test('a locked live page offers Stay after a failed sign-out and a reconnect', async () => {

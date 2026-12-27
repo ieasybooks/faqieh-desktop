@@ -106,6 +106,7 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
       const outgoing = version == null ? document.body === body : document.body.dataset.accountVersion === version;
       if (outgoing) {
         // The privacy module may still be loading when sign-out finishes.
+        delete document.documentElement.dataset.offlineAccount;
         document.documentElement.dataset.privacyLock = '';
         document.dispatchEvent(new Event('faqieh:signed-out'));
       }

@@ -105,26 +105,28 @@ test('sign-out locks the old account immediately and waits for Stay to verify th
 for (const event of ['pageshow','faqieh:signed-out']) {
   test('an offline poll after ' + event + ' corrects the locked page and panel labels', t => {
     const {events, update} = setup(t);
-    const main = {}, panel = {};
+    const main = {toggleAttribute(name, value) { this[name] = value; }}, panel = {};
     document.documentElement = {style:{}, setAttribute() {}};
     document.querySelectorAll = () => [];
     document.querySelector = key => ({main, '#panel-notebook':panel})[key];
     document.body.hasAttribute = key => key === 'data-private-page';
     events[event]({persisted:true});
     assert.equal(main.textContent, 'Sign in');
+    assert.equal(main['data-offline-placeholder'], false);
     update({online:false}, {departing:true});
     assert.equal(main.textContent, 'An internet connection is required');
     assert.equal(document.title, main.textContent);
     assert.equal(panel.textContent, main.textContent);
     events.pageshow({persisted:true});
     assert.equal(main.textContent, 'An internet connection is required');
+    assert.equal(main['data-offline-placeholder'], true);
     assert.equal(panel.textContent, main.textContent);
   });
 }
 
 test('online sign-out clears personal text without reporting a connection failure', t => {
   const {events, toasts} = setup(t);
-  const main = {textContent:'personal note'};
+  const main = {textContent:'personal note', toggleAttribute() {}};
   const draft = {value:'draft', defaultValue:''};
   document.body.hasAttribute = key => key === 'data-private-page';
   document.documentElement.setAttribute = () => {};

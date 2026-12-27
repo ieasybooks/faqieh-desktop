@@ -122,8 +122,10 @@ export function installPrivacy({text, toast, refresh, playback}) {
       area.textContent = message;
       delete area.dataset.current;
     }
-    if (personalPage() && select('main')) {
-      select('main').textContent = message;
+    const main = personalPage() && select('main');
+    if (main) {
+      main.textContent = message;
+      main.toggleAttribute('data-offline-placeholder', offline);
       document.title = message;
     }
   }

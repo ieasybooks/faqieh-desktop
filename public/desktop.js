@@ -179,6 +179,7 @@
     try { version = sessionStorage.getItem(signOutKey); } catch {}
     interruptedSignOut = version && {version, failures:0, retryAt:0};
     if (version && version === document.body.dataset.accountVersion) {
+      delete document.documentElement.dataset.offlineAccount;
       document.documentElement.dataset.privacyLock = '';
     }
   }
@@ -448,6 +449,7 @@
     const rendered = document.body.dataset.accountVersion;
     const stale = rendered != null && rendered !== String(next.accountVersion);
     const switchedAccount = stale || (state && state.accountVersion !== next.accountVersion);
+    document.documentElement.toggleAttribute('data-offline-account', next.online === false && !!next.signedIn && !stale);
     if (stale || next.online === false || (!next.signedIn && document.body.hasAttribute('data-private-page'))) {
       document.documentElement.dataset.privacyLock = '';
     }
@@ -558,6 +560,27 @@
     const hint = $('[data-manual-hint]');
     if (hint) hint.hidden = !next.manual;
     if (next.online !== null) searchScope(next).catch(warn);
+    drawTransfers(next);
+    if (next.saved && $('[data-empty-hint]')) {
+      if (!deferReload()) location.replace(root + 'downloads');
+      return;
+    }
+    const idle = $('[data-idle]');
+    if (idle) {
+      const pending = $('[data-queue-text]');
+      pending.hidden = !next.pendingText;
+      const label = $('bdi', pending);
+      const count = countLabel(next.pendingText);
+      if (label.textContent !== count) label.textContent = count;
+      $('[data-queue-updates]').hidden = !next.catalogPending;
+      idle.hidden = next.count > 0 || next.pendingText > 0 || next.catalogPending;
+      if (next.count && !$('[data-transfer]') && !deferReload()) location.reload();
+    }
+  }
+
+  // Local progress can keep updating while sign-out recovery conceals
+  // the outgoing account. Leave navigation and private tools to draw().
+  function drawTransfers(next) {
     const entry = $('a[href="/_desktop/downloads"]');
     if (entry) {
       if (next.count) entry.dataset.count = countLabel(next.count);
@@ -630,21 +653,6 @@
       const coverage = $('[data-coverage]', list);
       if (coverage.textContent !== summary) coverage.textContent = summary;
     }
-    if (next.saved && $('[data-empty-hint]')) {
-      if (!deferReload()) location.replace(root + 'downloads');
-      return;
-    }
-    const idle = $('[data-idle]');
-    if (idle) {
-      const pending = $('[data-queue-text]');
-      pending.hidden = !next.pendingText;
-      const label = $('bdi', pending);
-      const count = countLabel(next.pendingText);
-      if (label.textContent !== count) label.textContent = count;
-      $('[data-queue-updates]').hidden = !next.catalogPending;
-      idle.hidden = next.count > 0 || next.pendingText > 0 || next.catalogPending;
-      if (next.count && !$('[data-transfer]') && !deferReload()) location.reload();
-    }
   }
 
   // Navigation can cancel an outstanding poll in WebKit. Keep the last
@@ -664,8 +672,10 @@
     const matches = state => state.signedIn && version === String(state.accountVersion);
     if (matches(next)) {
       document.documentElement.dataset.privacyLock = '';
-      if (Date.now() < attempt.retryAt) return;
-      try { await send('signout', {accountVersion:version}); }
+      if (Date.now() < attempt.retryAt) return next;
+      // The proxy may have cleared the account even if the web view
+      // never delivers its reply. Keep the state poll independent.
+      try { await send('signout', {accountVersion:version}, {}, AbortSignal.timeout(4000)); }
       catch (error) {
         if (error.status) {
           // A refusal is final. Restore controls for an explicit retry.
@@ -685,7 +695,8 @@
       }
       if (signal.aborted) return;
       next = await readState(query, signal);
-      if (!next || signal.aborted || matches(next)) return;
+      if (!next || signal.aborted) return;
+      if (matches(next)) return next;
     }
     forgetSignOut(version);
     if (attempt === interruptedSignOut) interruptedSignOut = null;
@@ -734,7 +745,9 @@
         if (!extra) return;
         Object.assign(next.cards, extra.cards);
       }
-      if (!signal.aborted && current === revision) draw(next);
+      if (signal.aborted || current !== revision) return;
+      if (interruptedSignOut) drawTransfers(next);
+      else draw(next);
     } finally { if (!signal.aborted) checking = null; }
   }
 
@@ -808,8 +821,10 @@
         const update = await send('update', {install, show, preserved});
         (await chrome()).appUpdate(update, state.connected, {text, toast, retry:install});
       } catch (error) {
-        if (!show && !preserved) throw error;
-        toast(text('تعذّر فتح مجلد التحديثات. أعد المحاولة.','Could not open the updates folder. Try again.'));
+        if ((!show && !preserved) || error.error !== 'update') throw error;
+        toast(preserved
+          ? text('تعذّر فتح مجلد التحديثات. أعد المحاولة.','Could not open the updates folder. Try again.')
+          : text('تعذّر إظهار برنامج التثبيت. أعد المحاولة.','Could not show the installer. Try again.'));
       } finally { button.disabled = false; }
       return;
     }

@@ -119,12 +119,13 @@
    The plain-text offline placeholders remain readable. */
 [data-account-pending] [data-home-resume],
 [data-account-pending] [data-home-resume] *,
-[data-account-pending][data-private-page] main,
+[data-account-pending][data-private-page] main:not([data-offline-placeholder]),
+[data-account-pending][data-private-page] main:has(> *),
 [data-account-pending][data-private-page] main * { visibility: hidden !important; }
 [data-privacy-lock] [data-private-page] main:has(> *),
 :is([data-privacy-lock],[data-account-pending]) :is(#panel-notes,#panel-notebook,#panel-bookmarks,[data-private]):has(> *),
 :is([data-privacy-lock],[data-account-pending]) :is(#note-modal,#segment-note-modal),
-:is([data-privacy-lock]:not([data-disconnected]),[data-account-pending]) :is([data-signout],[data-account-links="drawer"] a[href$="/users/sign_out"]) { display: none !important; }
+:is([data-privacy-lock]:not([data-offline-account]),[data-account-pending]) :is([data-signout],[data-account-links="drawer"] a[href$="/users/sign_out"]) { display: none !important; }
 [data-disconnected] :is(#panel-notes,#panel-notebook,#panel-bookmarks), [data-private] { padding: 1rem; color: var(--color-subtle-foreground); }
 [data-private] iframe { width: 100%; height: 54vh; border: none; }
 #desktop-update { position: fixed; inset-inline-end: 24px; bottom: 24px; z-index: 80; display: flex; align-items: center; gap: 18px; max-width: min(38rem, 100% - 48px); overflow-wrap: anywhere; border-radius: 18px; padding: 12px 18px; background: var(--color-input); color: var(--color-foreground); border: 1px solid var(--color-border); box-shadow: 0 4px 14px #0001; }
