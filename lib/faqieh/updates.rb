@@ -27,7 +27,10 @@ module Faqieh
       @status = @platform == "apt" ? :apt : @key ? :current : :development
       @retry_at = 0
       clear_window_requests if @platform.start_with?("windows")
-      load_pending if @key && @platform != "apt"
+      if @key && @platform != "apt"
+        @installers = cleanup_receipts
+        load_pending
+      end
     end
 
     def restart?(root = ENV["WERB_ROOT"])
@@ -137,7 +140,12 @@ module Faqieh
 
     def receipt = File.join(@dir, "verified.json")
 
-    def read_receipt = Release.read(File.binread(receipt), @key, @platform)
+    def read_receipt
+      envelope = File.binread(receipt)
+      entry = Release.read(envelope, @key, @platform)
+      yield envelope if block_given?
+      entry
+    end
 
     def verify_package(path, entry) = Release.verify!(path, entry, @key)
 
@@ -207,7 +215,8 @@ module Faqieh
     end
 
     def load_pending
-      entry = read_receipt
+      entry = read_receipt { |envelope| remember_installer(envelope) }
+      cleanup_installers { |name| name != entry["name"] }
       package = File.join(@dir, entry["name"])
       if Release.newer?(entry["version"], @current)
         verify_package(package, entry)
@@ -223,8 +232,9 @@ module Faqieh
     rescue Errno::ENOENT
       if package || @status == :verification_failed
         discard_pending(package)
-      elsif @status == :checking
-        @status = :current
+      else
+        cleanup_installers
+        @status = :current if @status == :checking
       end
     rescue Release::Invalid
       discard_pending(package)
@@ -233,10 +243,10 @@ module Faqieh
     end
 
     def clear_receipt(package)
-      @profile.set("install_target", nil)
-      @profile.set("update_cleanup", nil)
+      @profile.set("install_target", nil) if @profile.get("install_target")
       # Only a verified manifest can supply a package name for cleanup.
       FileUtils.rm_f([receipt, package].compact)
+      cleanup_installers
     end
 
     def check(retry_verification)
@@ -259,6 +269,10 @@ module Faqieh
         end
       end
       @profile.set("updates_at", Time.now.to_i)
+    rescue SQLite3::Exception
+      # A failed timestamp write after publication must not hide the update.
+      @status = retry_verification ? :verification_failed : :error if @status == :checking
+      @retry_at = Time.now.to_i + 3600
     rescue Interrupted
       @status = retry_verification ? :verification_failed : :current
       @status = pending_status if @pending
@@ -268,22 +282,58 @@ module Faqieh
       @retry_at = Time.now.to_i + 3600
     end
 
-    # An unreadable receipt must not strand an older installer when a
-    # manual check downloads a newer version. This copy is for cleanup
-    # only. Only the receipt on disk can authorize installation.
-    def previous_installer(replacement)
-      entry = @pending
-      unless entry
-        saved = @profile.get("update_cleanup") or return
-        entry = Release.read(saved, @key, @platform)
+    # Keep signed cleanup receipts for both sides of a package swap until
+    # the obsolete file is gone. Only verified.json authorizes installation.
+    def cleanup_receipts
+      saved = @profile.get("update_cleanup")
+      return [] unless saved
+      # Earlier profiles stored a single signed envelope.
+      saved.start_with?("[") ? JSON.parse(saved).grep(String) : [saved]
+    rescue SQLite3::Exception, JSON::ParserError
+      []
+    end
+
+    def save_cleanup_receipts
+      @profile.set("update_cleanup", @installers.empty? ? nil : JSON.generate(@installers))
+    rescue SQLite3::Exception
+      # Cleanup is best effort. The on-disk receipt survives a full profile.
+    end
+
+    def remember_installer(envelope)
+      return if @installers.include?(envelope)
+      @installers << envelope
+      save_cleanup_receipts
+    end
+
+    def cleanup_installers
+      removed = @installers.reject! do |envelope|
+        entry = Release.read(envelope, @key, @platform)
+        next false if block_given? && !yield(entry["name"])
+        file = File.join(@dir, entry["name"])
+        next true unless File.lstat(file).file?
+        verify_package(file, entry)
+        File.unlink(file)
+        true
+      rescue Errno::ENOENT, Release::Invalid
+        true # Gone or replaced. Never delete unrelated bytes.
+      rescue SystemCallError, IOError
+        false # A scanner may still hold the file. Retry on the next launch.
       end
-      return if entry["name"] == replacement
-      file = File.join(@dir, entry.fetch("name"))
-      return unless File.file?(file) && !File.symlink?(file)
-      verify_package(file, entry)
-      entry.fetch("name")
-    rescue Release::Invalid, SystemCallError, IOError
-      nil
+      save_cleanup_receipts if removed
+    end
+
+    def publish_receipt
+      File.rename(receipt + ".part", receipt)
+    end
+
+    def reuse_installer?(package, entry)
+      verify_package(package, entry)
+      true
+    rescue SystemCallError, IOError, Release::Invalid
+      # A manual check can repair an unreadable package. Only replace it
+      # when the signed receipt on disk identifies this exact release.
+      raise unless read_receipt == entry
+      false
     end
 
     def download(envelope, entry)
@@ -294,12 +344,22 @@ module Faqieh
         fetch(uri, entry["bytes"]) { |chunk| output.write(chunk) }
       end
       Release.verify!(package + ".part", entry, @key)
-      previous = previous_installer(entry["name"])
-      File.rename(package + ".part", package)
       File.binwrite(receipt + ".part", envelope)
-      File.rename(receipt + ".part", receipt)
-      @profile.set("update_cleanup", envelope)
-      FileUtils.rm_f(File.join(@dir, previous)) if previous
+      # Record the new package before publishing it. A crash on either
+      # side of the receipt rename is recoverable on the next launch.
+      existing = File.exist?(package)
+      raise Release::Invalid if File.symlink?(package) || (existing && !File.file?(package))
+      reuse = existing && reuse_installer?(package, entry)
+      remember_installer(envelope)
+      File.rename(package + ".part", package) unless reuse
+      begin
+        publish_receipt
+      rescue SystemCallError, IOError
+        # Do not discard a same-version installer named by a locked receipt.
+        cleanup_installers { |name| name == entry["name"] } unless existing
+        raise
+      end
+      cleanup_installers { |name| name != entry["name"] }
       @pending = entry
       @status = pending_status
     ensure

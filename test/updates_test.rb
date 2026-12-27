@@ -253,22 +253,62 @@ class UpdatesTest < DesktopTest
     assert_equal 2, updates.requests.size
   end
 
+  def test_a_manual_retry_can_replace_an_unreadable_installer_named_by_the_current_receipt
+    original = trial
+    original.poll.join
+    path = File.join(@dir, "updates", original.package)
+    unreadable = File.stat(path).ino
+    damaged = Class.new(Trial) do
+      define_method(:verify_package) do |file, entry|
+        raise Errno::EIO if File.stat(file).ino == unreadable
+        super(file, entry)
+      end
+    end
+    updates = offer(damaged.new(@profile, online: -> { true }, platform: "windows-x86_64", key: @key), "0.0.2")
+    assert_equal :verification_failed, updates.state[:status]
+    updates.poll(manual: true).join
+    assert_equal :ready, updates.state[:status]
+    updates.install
+    assert_equal original.package, updates.launched
+  end
+
+  def test_a_fresh_download_preserves_unrecognized_bytes_at_the_new_installer_path
+    original = trial
+    original.poll.join
+    updates = offer(trial, "0.0.3")
+    file = File.join(@dir, "updates", updates.package)
+    File.write(file, "keep")
+    updates.poll(manual: true).join
+    assert_equal "keep", File.read(file)
+    assert_equal :ready, updates.state[:status]
+    updates.install
+    assert_equal original.package, updates.launched
+  end
+
+  def offer(updates, version)
+    files = Faqieh::Release.files(version)
+    files.each_value { |file| File.binwrite(File.join(@dir, file), file) }
+    updates.manifest = Sign.envelope(@dir, version, @key)
+    updates.package = files.fetch("windows-x86_64")
+    updates.requests = []
+    updates
+  end
+
+  def locked_receipt
+    locked = Class.new(Trial) do
+      def read_receipt = raise(Errno::EACCES)
+    end
+    locked.new(@profile, online: -> { true }, platform: "windows-x86_64", key: @key)
+  end
+
   def test_online_recovery_removes_only_the_previously_verified_installer
     previous = trial
     previous.poll.join
     folder = File.join(@dir, "updates")
     personal = File.join(folder, "personal.exe")
     File.write(personal, "keep")
-    locked = Class.new(Trial) do
-      def read_receipt = raise(Errno::EACCES)
-    end
-    updates = locked.new(@profile, online: -> { true }, platform: "windows-x86_64", key: @key)
+    updates = offer(locked_receipt, "0.0.3")
     assert_equal :verification_failed, updates.state[:status]
-    files = Faqieh::Release.files("0.0.3")
-    files.each_value { |file| File.binwrite(File.join(@dir, file), file) }
-    updates.manifest = Sign.envelope(@dir, "0.0.3", @key)
-    updates.package = files.fetch("windows-x86_64")
-    updates.requests = []
     updates.poll(manual: true).join
     assert_equal :ready, updates.state[:status]
     refute File.exist?(File.join(folder, previous.package))
@@ -283,14 +323,91 @@ class UpdatesTest < DesktopTest
     updates.poll.join
     file = File.join(@dir, "updates", updates.package)
     File.write(file, "keep")
-    File.unlink(File.join(@dir, "updates", "verified.json"))
-    retrying = trial
-    assert_nil retrying.send(:previous_installer, "new.exe")
+    offer(locked_receipt, "0.0.3").poll(manual: true).join
     assert_equal "keep", File.read(file)
     File.write(file, updates.package)
     @profile.set("update_cleanup", "{}")
-    assert_nil retrying.send(:previous_installer, "new.exe")
+    offer(locked_receipt, "0.0.4").poll(manual: true).join
     assert_equal updates.package, File.read(file)
+  end
+
+  def test_a_cleanup_receipt_never_follows_a_replaced_installer_link
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    updates = trial
+    updates.poll.join
+    file = File.join(@dir, "updates", updates.package)
+    File.unlink(file)
+    File.symlink(File.join(@dir, updates.package), file)
+    offer(locked_receipt, "0.0.3").poll(manual: true).join
+    assert File.symlink?(file)
+    assert_equal updates.package, File.binread(file)
+  end
+
+  def test_receipt_replacement_failure_removes_the_unpublished_package_but_keeps_an_offline_retry
+    previous = trial
+    previous.poll.join
+    folder = File.join(@dir, "updates")
+    updates = offer(locked_receipt, "0.0.3")
+    updates.define_singleton_method(:publish_receipt) { raise Errno::EACCES }
+    updates.poll(manual: true).join
+    assert_equal :verification_failed, updates.state[:status]
+    assert_equal [previous.package, "verified.json"].sort, Dir.children(folder).sort
+    offer(updates, "0.0.2").poll(manual: true).join
+    @online = false
+    restored = trial
+    restored.install
+    assert_equal previous.package, restored.launched
+  end
+
+  def test_a_failed_cleanup_or_timestamp_write_does_not_leave_the_update_checking
+    @profile.define_singleton_method(:set) do |key, value|
+      raise SQLite3::FullException if key == "update_cleanup"
+      raise SQLite3::IOException if key == "updates_at"
+      super(key, value)
+    end
+    updates = trial
+    updates.poll.join
+    assert_equal :ready, updates.state[:status]
+    @online = false
+    restored = trial
+    restored.install
+    assert_equal updates.package, restored.launched
+  end
+
+  def test_a_previous_cleanup_record_can_remove_only_verified_bytes_after_a_corrupt_receipt
+    previous = trial
+    previous.poll.join
+    folder = File.join(@dir, "updates")
+    @profile.set("update_cleanup", @manifest)
+    File.write(File.join(folder, "verified.json"), "null")
+    assert_equal :error, trial.state[:status]
+    assert_empty Dir.children(folder)
+    assert_nil @profile.get("update_cleanup")
+  end
+
+  def test_reopening_after_interruption_at_either_side_of_receipt_publication
+    previous = trial
+    previous.poll.join
+    newer = offer(trial, "0.0.3")
+    folder = File.join(@dir, "updates")
+    receipt = File.join(folder, "verified.json")
+    [previous, newer].each do |committed|
+      [previous, newer].each { |entry| File.binwrite(File.join(folder, entry.package), entry.package) }
+      @profile.set("update_cleanup", JSON.generate([previous.manifest, newer.manifest]))
+      File.binwrite(receipt, committed.manifest)
+      resumed = trial
+      assert_equal [committed.package, "verified.json"].sort, Dir.children(folder).sort
+      resumed.install
+      assert_equal committed.package, resumed.launched
+    end
+  end
+
+  def test_a_missing_receipt_after_a_transient_failure_finishes_checking
+    updates = offer(locked_receipt, "0.0.1")
+    updates.define_singleton_method(:read_receipt) { raise Errno::ENOENT }
+    updates.poll(manual: true).join
+    assert_equal :current, updates.state[:status]
+    assert_nil updates.state[:available]
   end
 
   def test_online_retry_stays_checking_while_verifying_the_local_package
