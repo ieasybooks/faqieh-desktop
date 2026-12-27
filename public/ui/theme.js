@@ -39,12 +39,23 @@
     if (!(audio instanceof HTMLAudioElement)) return
     const reader = audio.closest('[data-study]')
     if (!reader) return
-    early.abort()
-    if (event.type === 'faqieh:audio-ready') return
+    let action = event.type
+    if (action === 'faqieh:audio-ready') {
+      early.abort()
+      // play() changes paused synchronously. Its event can still be queued
+      // when the deferred controller takes over the element.
+      if (audio.paused || audio.seeking) return
+      action = 'play'
+    }
+    // The first library poll consumes this position for Video and sign-in.
+    // Keep following scrubs even after the original start time is cancelled.
+    if (action === 'seeking' && !audio.faqiehListening) audio.faqiehPendingSeek = audio.currentTime
+    if (audio.faqiehNativeStart) return
 
-    audio.dataset.nativeStart = event.type
+    // A cached clone gets a new audio element with no playback history.
+    audio.faqiehNativeStart = action
     const start = Number(reader.dataset.mediaPlayerStartTimeValue)
-    if (event.type === 'play' && !audio.paused && !audio.seeking && start > 0) audio.currentTime = start
+    if (action === 'play' && !audio.paused && !audio.seeking && start > 0) audio.currentTime = start
   }
   for (const type of ['play', 'pause', 'seeking', 'faqieh:audio-ready']) {
     document.addEventListener(type, capture, { capture: true, signal: early.signal })
