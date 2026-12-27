@@ -222,7 +222,7 @@ module Faqieh
       [[from, target], [target, from]].each do |original, copy|
         # Only managed entries are moved. Extra files on the source (for
         # example .DS_Store) stay there, but check the entire destination.
-        each_copy(original, copy, entries: copy == from ? COPY_ENTRIES : nil) do |a, b|
+        each_copy(original, copy, entries: copy == from ? COPY_ENTRIES : nil, skip_links: copy == from) do |a, b|
           next if markers.include?(b)
           raise Blocked, "move_changed" unless File.file?(a) && !File.symlink?(a) && FileUtils.compare_file(a, b)
         end
@@ -233,7 +233,9 @@ module Faqieh
         file = File.join(target, name)
         next if File.file?(file) && !File.symlink?(file)
         raise Blocked, "move_changed" unless token && verified_copy?(target, token)
-        copy_archive(File.join(from, name), file)
+        # A crash can leave a partial file. Stage beside the destination
+        # library, outside the tree verified on the next retry.
+        copy_archive(File.join(from, name), file, staging: File.dirname(target))
       end
     end
 
@@ -833,26 +835,27 @@ module Faqieh
       end
     end
 
-    def copy_archive(source, target)
+    def copy_archive(source, target, staging: File.dirname(target))
       raise ArgumentError if File.symlink?(source)
+      raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
+      part = File.join(staging, ".faqieh-archive-#{SecureRandom.hex(12)}.part")
       partial = nil
-      File.open(target, "wbx", 0o600) do |out|
-        created = identity(target)
-        raise Blocked, "move_changed" if File.symlink?(target) || created.last != out.stat.ino
+      File.open(part, "wbx", 0o600) do |out|
+        created = identity(part)
+        raise Blocked, "move_changed" if File.symlink?(part) || created.last != out.stat.ino
         partial = created
         write_archive(source, out)
       end
+      raise Blocked, "move_changed" if File.symlink?(part) || identity(part) != partial || !FileUtils.compare_file(source, part)
+      Device.publish_archive(part, target)
       sync_directory(File.dirname(target))
-      raise Blocked, "move_changed" unless FileUtils.compare_file(source, target)
-    rescue SystemCallError, IOError
-      # A torn archive would look like a conflicting copy on retry. Never
-      # unlink an existing file or a replacement on a reconnected drive.
+      raise Blocked, "move_changed" if File.symlink?(target) || !FileUtils.compare_file(source, target)
+    ensure
       begin
-        File.unlink(target) if partial && !File.symlink?(target) && identity(target) == partial
+        File.unlink(part) if partial && !File.symlink?(part) && identity(part) == partial
       rescue SystemCallError
-        # Keep the original write error if the volume is unavailable.
+        # The move may already have consumed the file or the drive left.
       end
-      raise
     end
 
     def write_archive(source, out)
@@ -865,15 +868,30 @@ module Faqieh
       # and recovery files have been copied, even if the folder is renamed.
       (marker_archives(from) + COPY_ENTRIES).each do |name|
         original = File.join(from, name)
-        next unless File.exist?(original)
-        raise ArgumentError if File.symlink?(original)
-        FileUtils.cp_r(original, target)
+        next unless File.symlink?(original) || File.exist?(original)
+        copy_entry(original, File.join(target, name))
       end
       @moving = "verify"
       each_copy(from, target, sync: true) do |source, copy|
         next if copy == File.join(target, "library.id")
         sync_copy(copy)
         raise IOError unless FileUtils.compare_file(source, copy)
+      end
+    end
+
+    def copy_entry(source, copy)
+      if File.symlink?(source)
+        # Preserve personal links in the old folder. A link in place of
+        # managed content needs repair before its catalog can move.
+        name = File.basename(source)
+        raise Blocked, "library_link" if COPY_ENTRIES.include?(name) ||
+          name.match?(/\A(?:\d{3}|[a-f0-9]{2}|[a-f0-9]{64}|audio\..+|transcript\..+)\z/i)
+      elsif File.directory?(source)
+        Dir.mkdir(copy, 0o700)
+        Dir.each_child(source) { |name| copy_entry(File.join(source, name), File.join(copy, name)) }
+      else
+        raise Blocked, "move_changed" unless File.file?(source)
+        FileUtils.cp(source, copy)
       end
     end
 
@@ -892,13 +910,14 @@ module Faqieh
       # Some removable filesystems don't support directory fsync.
     end
 
-    def each_copy(from, target, sync: false, entries: nil)
+    def each_copy(from, target, sync: false, entries: nil, skip_links: false)
       Dir.each_child(target) do |name|
         next if name == "library.lock" || (entries && !entries.include?(name))
         source, copy = File.join(from, name), File.join(target, name)
-        raise ArgumentError if File.symlink?(copy)
+        next if skip_links && File.symlink?(copy)
+        raise Blocked, "move_changed" if File.symlink?(copy) || File.symlink?(source)
         if File.directory?(copy)
-          each_copy(source, copy, sync:) { |a,b| yield a,b }
+          each_copy(source, copy, sync:, skip_links:) { |a,b| yield a,b }
         else
           yield source, copy
         end
@@ -927,7 +946,7 @@ module Faqieh
       end
       # When reclaiming staging space, target is the active library. Its
       # unrelated top-level entries (including links) are outside the move.
-      each_copy(from, target, entries: COPY_ENTRIES + marker_archives(target)) do |source, copy|
+      each_copy(from, target, entries: COPY_ENTRIES + marker_archives(target), skip_links: true) do |source, copy|
         break unless drives == [identity(from), identity(target)]
         next if File.symlink?(source) || !File.file?(source)
         next unless File.realpath(source).start_with?(File.realpath(from) + File::SEPARATOR)

@@ -303,13 +303,13 @@ class StorageTest < DesktopTest
     save
     mount
     previous = @profile.library_path
-    @storage.define_singleton_method(:each_copy) do |from, target, sync: false, &block|
+    @storage.define_singleton_method(:each_copy) do |from, target, **options, &block|
       if moving == "finish"
         yield_path = File.join(Faqieh::Library.media_path(268454), "audio.webm")
         block.call(File.join(from, yield_path), File.join(target, yield_path))
         raise Errno::EACCES
       end
-      super(from, target, sync:, &block)
+      super(from, target, **options, &block)
     end
     @storage.move(@dir)
     refute File.exist?(File.join(previous, "library.sqlite3"))
@@ -945,6 +945,69 @@ class StorageTest < DesktopTest
     assert_equal "damage after rename", File.read(File.join(target, archive))
     refute File.exist?(File.join(from, archive))
     assert_nil @profile.get("move_leftover")
+  end
+
+  def test_a_crash_mid_archive_leaves_the_completed_move_retryable
+    target = interrupt_verified_move
+    from = @profile.library_path
+    File.write(File.join(from, "library.id"), "after rename")
+    @storage.poll
+    @storage.open(from)
+    source = Dir[File.join(from, "library.id.damaged-*")].fetch(0)
+    final = File.join(target, File.basename(source))
+    script = <<~RUBY
+      require_relative "lib/faqieh/app"
+      storage = Faqieh::Storage.allocate
+      storage.define_singleton_method(:write_archive) do |_, io|
+        io.write("aft")
+        io.fsync
+        exit! 0
+      end
+      storage.send(:copy_archive, ARGV[0], ARGV[1], staging: File.dirname(File.dirname(ARGV[1])))
+      exit! 1
+    RUBY
+    system(RbConfig.ruby, "-e", script, source, final, chdir: File.expand_path("..", __dir__), exception: true)
+    refute File.exist?(final)
+    @storage.move(@dir)
+    assert_equal target, @profile.library_path
+    assert_equal "after rename", File.read(final)
+  end
+
+  def test_a_conflicting_archive_appearing_during_publication_is_never_replaced
+    mount
+    source, target = %w[original existing].map { File.join(@dir, it) }
+    File.write(source, "archive")
+    @storage.define_singleton_method(:write_archive) do |file, out|
+      super(file, out)
+      File.write(target, "keep")
+    end
+    assert_raises(Errno::EEXIST) { @storage.send(:copy_archive, source, target) }
+    assert_equal "keep", File.read(target)
+    assert_equal "archive", File.read(source)
+    assert_empty Dir[File.join(@dir, ".faqieh-archive-*.part")]
+  end
+
+  def test_move_keeps_personal_links_in_media_but_blocks_a_linked_recording
+    skip "Windows symlinks require Developer Mode" if Gem.win_platform?
+    save
+    mount
+    path = @profile.library_path
+    personal = File.join(@dir, "personal")
+    File.write(personal, "keep")
+    link = File.join(path, "media", "notes")
+    File.symlink(personal, link)
+    recording = @storage.library.audio(@storage.library.item(268454))
+    File.rename(recording, recording + ".save")
+    File.symlink(personal, recording)
+    assert_equal "library_link", assert_raises(Faqieh::Storage::Blocked) { @storage.move(@dir) }.message
+    File.unlink(recording)
+    File.rename(recording + ".save", recording)
+    @storage.move(@dir)
+    assert File.symlink?(link)
+    refute File.symlink?(File.join(@profile.library_path, "media", "notes"))
+    assert_equal "keep", File.read(personal)
+    assert_includes @profile.move_paths("move_leftover"), File.realpath(path)
+    assert File.file?(@storage.library.audio(@storage.library.item(268454)))
   end
 
   def interrupt_archive_write

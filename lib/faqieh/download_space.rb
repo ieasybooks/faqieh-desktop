@@ -2,7 +2,7 @@ module Faqieh
   class DownloadSpace
     HEADROOM = 16 * 1024 * 1024
     RESERVE = 1024 * 1024
-    FULL = [Errno::ENOSPC, SQLite3::FullException].freeze
+    FULL = [Errno::ENOSPC, SQLite3::FullException, (Errno::EDQUOT if defined?(Errno::EDQUOT))].compact.freeze
 
     def initialize(library, device)
       @library, @device = library, device

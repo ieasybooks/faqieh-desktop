@@ -33,6 +33,7 @@ module Faqieh
         extend FFI::Library
         ffi_lib "kernel32.dll"
         attach_function :GetDiskFreeSpaceExW, [:buffer_in, :pointer, :pointer, :pointer], :int
+        attach_function :MoveFileExW, [:buffer_in, :buffer_in, :uint], :int
 
         def self.free_bytes(directory)
           # UNC shares require a trailing backslash.
@@ -45,6 +46,26 @@ module Faqieh
     end
 
     module_function
+
+    # Publish a finished file without ever replacing a conflicting archive.
+    def publish_archive(part, target)
+      if Gem.win_platform?
+        paths = [part, target].map { (it.tr("/", "\\") + "\0").encode("UTF-16LE") }
+        # Neither replacement nor a copy across volumes is allowed.
+        return if Windows.MoveFileExW(*paths, 0) != 0
+        raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
+        raise IOError, "Cannot save the marker archive"
+      end
+      File.link(part, target)
+    rescue Errno::EPERM, Errno::EOPNOTSUPP, Errno::ENOSYS
+      # FAT and exFAT don't support hard links. Use the system's no-clobber
+      # move on the same volume, where it cannot fall back to a file copy.
+      raise if File.stat(part).dev != File.stat(File.dirname(target)).dev
+      raise Errno::EEXIST if File.symlink?(target) || File.exist?(target)
+      options = RUBY_PLATFORM.include?("darwin") ? "-hn" : "-nT"
+      system(HOST_ENV, "/bin/mv", options, part, target, exception: true)
+      raise Errno::EEXIST if File.exist?(part)
+    end
 
     def free_bytes(directory)
       return Windows.free_bytes(directory) if Gem.win_platform?

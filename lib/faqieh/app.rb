@@ -552,8 +552,12 @@ module Faqieh
       else raise ArgumentError
       end
       @storage.use { json(res, state) }
-    rescue Storage::Blocked, *DownloadSpace::FULL => e
-      reason = e.is_a?(Storage::Blocked) ? e.message : "library_full"
+    rescue Storage::Blocked, *DownloadSpace::FULL, Errno::EACCES, Errno::EPERM, Errno::EROFS, SQLite3::ReadOnlyException => e
+      reason = case e
+      when Storage::Blocked then e.message
+      when *DownloadSpace::FULL then "library_full"
+      else "library_permission"
+      end
       message = View::LABELS.fetch(reason).fetch(@profile.language == "ar" ? 0 : 1)
       message += " #{@storage.journal_path}" if reason == "journal_path" && @storage.journal_path
       json(res, {error: "library", message:}, 409)

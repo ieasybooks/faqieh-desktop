@@ -235,6 +235,14 @@
     "مساحة التخزين غير كافية. وفّر مساحة على القرص ثم أعد المحاولة.",
     "Not enough space. Free up space on the drive and try again."
   ],
+  "library_permission": [
+    "تعذّرت الكتابة في مجلد المكتبة. تحقّق من أذونات المجلد والقرص ثم أعد المحاولة.",
+    "Cannot write to the library folder. Check the folder and drive permissions, then try again."
+  ],
+  "library_link": [
+    "يوجد رابط رمزي مكان أحد ملفات المكتبة أو مجلداتها. استبدله بالملف أو المجلد الأصلي ثم أعد محاولة النقل.",
+    "A symbolic link replaces a library file or folder. Replace the link with the original file or folder and retry the move."
+  ],
   "library_changed": [
     "تغيّر مجلد المكتبة. أعد توصيل القرص الأصلي أو اختر «فتح مكتبة موجودة» لاستخدام نسخة احتياطية استعدتها.",
     "The library folder has changed. Reconnect the original drive or choose Open existing library to use a restored backup."

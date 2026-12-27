@@ -698,7 +698,10 @@ class WindowTest < DesktopTest
     storage = @app.instance_variable_get(:@storage)
     headers = {"Cookie" => @cookie, "Origin" => @origin}
     url = URI("#{@origin}/_desktop/library")
-    [["ar", Errno::ENOSPC, "مساحة التخزين غير كافية"], ["en", SQLite3::FullException, "Not enough space"]].each do |language, error, text|
+    cases = [["ar", Errno::ENOSPC, "مساحة التخزين غير كافية"], ["en", SQLite3::FullException, "Not enough space"],
+      ["ar", Errno::EACCES, "أذونات المجلد"], ["en", Errno::EPERM, "permissions"], ["en", Errno::EROFS, "permissions"]]
+    cases << ["en", Errno::EDQUOT, "Not enough space"] if defined?(Errno::EDQUOT)
+    cases.each do |language, error, text|
       @profile.set("language", language)
       storage.define_singleton_method(:restore) { |confirmation:| raise error }
       response = Net::HTTP.post(url, JSON.generate(action: "restore"), headers)
