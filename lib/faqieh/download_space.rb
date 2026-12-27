@@ -4,9 +4,10 @@ module Faqieh
     RESERVE = 1024 * 1024
     FULL = [Errno::ENOSPC, SQLite3::FullException, (Errno::EDQUOT if defined?(Errno::EDQUOT))].compact.freeze
 
-    def self.write_reserve(file)
+    def self.write_blocks(file, bytes)
       file.binmode
-      file.write("\0" * RESERVE)
+      chunk = "\0" * RESERVE
+      (bytes / RESERVE).times { file.write(chunk) }
       file.fsync
     end
 
@@ -36,7 +37,7 @@ module Faqieh
     def before_transfer(remaining, reclaimable: 0)
       unless File.exist?(@reserve)
         File.open(@reserve, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
-          DownloadSpace.write_reserve(file)
+          DownloadSpace.write_blocks(file, RESERVE)
         end
       end
       available

@@ -56,22 +56,23 @@ module Faqieh
     end
 
     # SQLite can report a quota as a generic I/O error even on a drive
-    # with free space. Rollback may already have freed several journal
-    # pages. Probe the same reserve the worker needs before it can resume.
+    # with free space. Rolling back a large indexing transaction can
+    # release more than the queue reserve. Check the full headroom needed
+    # to resume, using a temporary file on the same volume.
     def full_after_io_error?
       return false unless mounted? && !read_only?
-      probe_write { |file| DownloadSpace.write_reserve(file) }
+      probe_write { |file| DownloadSpace.write_blocks(file, DownloadSpace::HEADROOM) }
       false
     rescue *DownloadSpace::FULL
       true
     rescue SystemCallError, IOError
       # Windows can map a quota failure to a generic write error.
       # GetDiskFreeSpaceEx reports bytes available to this user.
-      Gem.win_platform? && below_reserve?
+      Gem.win_platform? && below_headroom?
     end
 
-    private def below_reserve?
-      Device.free_bytes(directory) < DownloadSpace::RESERVE
+    private def below_headroom?
+      Device.free_bytes(directory) < DownloadSpace::HEADROOM
     rescue Device::SpaceUnavailable, SystemCallError
       false
     end

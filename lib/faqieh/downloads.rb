@@ -30,29 +30,11 @@ module Faqieh
 
     def start
       @thread = Catalog.worker do
+        delay = 1
         loop do
           break if @stopping
-          if held?
-            wait_for_work
-            @guard.synchronize { @space.persist if held? && !@stopping }
-            next
-          end
-          next if library.rebuild_batch || library.backfill_arabic_index
-          if ready? && !@covers.empty?
-            library.artwork("playlist", @covers.pop, @catalog)
-            next
-          end
-          work = ready? && next_job
-          if work
-            if work["saved_at"]
-              retry_transcripts(work)
-            else
-              transfer(work)
-            end
-          else
-            feed.tick if ready?
-            wait_for_work
-          end
+          work_once
+          delay = 1
         rescue *DownloadSpace::FULL
           @guard.synchronize { @space.pause }
           wait_for_work
@@ -67,7 +49,45 @@ module Faqieh
           else
             warn "Library unavailable: #{error.class}"
           end
-          wait_for_work
+          if error.is_a?(SQLite3::IOException)
+            wait_for_storage(delay)
+            delay = [delay * 2, 300].min
+          else
+            wait_for_work
+          end
+        end
+      end
+    end
+
+    private def work_once
+      if held?
+        wait_for_work
+        @guard.synchronize { @space.persist if held? && !@stopping }
+        return
+      end
+      return if library.rebuild_batch || library.backfill_arabic_index
+      if ready? && !@covers.empty?
+        library.artwork("playlist", @covers.pop, @catalog)
+        return
+      end
+      work = ready? && next_job
+      if work
+        work["saved_at"] ? retry_transcripts(work) : transfer(work)
+      else
+        feed.tick if ready?
+        wait_for_work
+      end
+    end
+
+    # Periodic connectivity checks wake the queue too. A persistent disk
+    # error should not cause another quota probe on every such wake.
+    private def wait_for_storage(delay)
+      @guard.synchronize do
+        @retry_storage = Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay
+        while @retry_storage && !@stopping
+          remaining = @retry_storage - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          break unless remaining.positive?
+          @idle.wait(@guard, remaining)
         end
       end
     end
@@ -147,6 +167,7 @@ module Faqieh
         else
           library.change_request(id, action, owner:)
         end
+        @retry_storage = nil
         @idle.broadcast
       end
     end

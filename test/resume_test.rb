@@ -310,7 +310,7 @@ class ResumeTest < DesktopTest
     @library.define_singleton_method(:probe_write) { raise quota }
     @library.define_singleton_method(:rebuild_batch) { raise SQLite3::IOException }
     paused = Queue.new
-    @queue.define_singleton_method(:wait_for_work) { paused << true; super() }
+    @queue.define_singleton_method(:wait_for_storage) { |delay| paused << true; super(delay) }
     @queue.start
     Timeout.timeout(5) { paused.pop }
     assert_equal "space", @library.item(1)["state"]
@@ -326,6 +326,40 @@ class ResumeTest < DesktopTest
     file.define_singleton_method(:fsync) {}
     @library.define_singleton_method(:probe_write) { |&probe| probe.call(file) }
     assert @library.full_after_io_error?
+  end
+
+  def test_a_rollback_can_free_the_reserve_without_freeing_indexing_headroom
+    file = Object.new
+    written = 0
+    file.define_singleton_method(:binmode) {}
+    file.define_singleton_method(:write) do |bytes|
+      written += bytes.bytesize
+      raise Errno::ENOSPC if written > 2 * Faqieh::DownloadSpace::RESERVE
+    end
+    @library.define_singleton_method(:probe_write) { |&probe| probe.call(file) }
+    assert @library.full_after_io_error?
+  end
+
+  def test_persistent_sqlite_io_errors_back_off_until_a_successful_batch
+    count = 0
+    @library.define_singleton_method(:rebuild_batch) do
+      count += 1
+      raise SQLite3::IOException unless count == 12
+      true
+    end
+    @library.define_singleton_method(:full_after_io_error?) { false }
+    delays = Queue.new
+    @queue.define_singleton_method(:wait_for_storage) do |delay|
+      delays << delay
+      super(300) if count > 12
+    end
+    capture_io do
+      @queue.start
+      actual = Timeout.timeout(5) { Array.new(12) { delays.pop } }
+      assert_equal [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 1], actual
+    ensure
+      @queue.stop
+    end
   end
 
   def test_no_automatic_restart_when_sqlite_could_not_record_the_space_pause
