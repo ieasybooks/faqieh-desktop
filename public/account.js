@@ -70,14 +70,16 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     // the account. Downloads has no account progress to flush.
     const detail = {};
     document.dispatchEvent(new CustomEvent('faqieh:before-signout', {detail}));
+    // A Back or link visit can supersede us during either await. Finish
+    // signing out, but never redirect or resume the outgoing page over it.
+    const ownsDeparture = depart();
     await detail.pending?.catch(() => {});
-    depart?.();
     try {
       await send('signout');
       window.Turbo?.cache.clear();
-      location.replace('/_desktop/home');
+      if (ownsDeparture()) location.replace('/_desktop/home');
     } catch (error) {
-      resumePolling?.();
+      if (ownsDeparture()) resumePolling();
       throw error;
     }
   }

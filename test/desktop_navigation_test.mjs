@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../public/desktop.js', import.meta.url), 'u
 const media = 'http://localhost/en/media/1';
 const home = 'http://localhost/en';
 
-function start({type = 'reload', selected = media, retried, key = 'entry', entry, state} = {}) {
+function start({type = 'reload', selected = media, retried, key = 'entry', entry, state, uuid = true, loadControls} = {}) {
   const window = Object.assign(new EventTarget(), {navigation:new EventTarget()});
   if (key) window.navigation.currentEntry = {key};
   else delete window.navigation;
@@ -20,7 +20,7 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
   };
   const dataset = {};
   const document = Object.assign(new EventTarget(), {
-    documentElement:{dataset}, hidden:true,
+    documentElement:{dataset, toggleAttribute() {}}, hidden:true,
     body:{dataset:{}, hasAttribute:() => false, querySelector:() => null,
       append(element) { this.last = element; element.isConnected = true; }},
     createElement:() => ({
@@ -41,10 +41,13 @@ function start({type = 'reload', selected = media, retried, key = 'entry', entry
     window, document, location, URL, AbortController, setInterval:noop, requestAnimationFrame:noop,
     setTimeout(callback, ms) { timers.set(++next, {callback, ms}); return next; },
     clearTimeout(id) { timers.delete(id); },
-    history, crypto,
+    history, crypto:uuid ? crypto : {},
     performance:{getEntriesByType:() => [{type, name:media}]},
     sessionStorage:{getItem:() => retried, removeItem:noop, setItem:(key, value) => storage.set(key,value)},
-    load:async () => ({install:noop, installAccount:options => { Object.assign(account, options); return noop; }, installPlayback:noop, installPrivacy:noop}),
+    load:async path => {
+      if (loadControls && path.startsWith('/_desktop/chrome.js')) return loadControls(path);
+      return {install:noop, installAccount:options => { Object.assign(account, options); return noop; }, installPlayback:noop, installPrivacy:noop};
+    },
     fetch:async (url, {signal}) => { requests.push({url, signal}); return {ok:!!state, json:async () => state}; }
   });
   function traverse(url) {
@@ -205,14 +208,14 @@ test('a successful corrective reload hands history back to Turbo', () => {
   assert.deepEqual(page.reloads, []);
 });
 
-test('an entry without Navigation API or Turbo state still stops a corrective reload loop', () => {
-  const page = start({selected:home, key:null, entry:{other:1}});
+for (const uuid of [true, false]) test(`keyless web view stops a corrective reload loop (randomUUID: ${uuid})`, () => {
+  const page = start({selected:home, key:null, entry:{other:1}, uuid});
   assert.deepEqual(page.reloads, [home]);
   page.window.dispatchEvent(new Event('pagehide'));
   const retried = page.storage.get('faqieh-startup-reload');
   assert.ok(retried);
   assert.equal(page.history.state.other, 1);
-  const retry = start({selected:home, key:null, entry:page.history.state, retried});
+  const retry = start({selected:home, key:null, entry:page.history.state, retried, uuid});
   assert.deepEqual(retry.reloads, []);
   assert.equal(retry.document.body.last.open, true);
   retry.traverse(media);
@@ -238,27 +241,32 @@ for (const abort of [true, false]) {
   test(`a corrective reload ending in ${abort ? 'an abort' : 'no response event'} keeps the wrong page suspended`, () => {
     const page = start({selected:home});
     if (abort) page.window.navigation.dispatchEvent(Object.assign(new Event('navigateerror'), {error:{name:'AbortError'}}));
-    const [timer] = page.timers.values();
-    assert.equal(timer.ms, abort ? 500 : 30000);
-    timer.callback();
-    if (abort) {
-      assert.deepEqual(page.reloads, [home, home]);
-      page.window.navigation.dispatchEvent(new Event('navigateerror'));
-      const [again] = page.timers.values();
-      again.callback();
+    const dialog = page.document.body.last;
+    if (!abort) {
+      const [timer] = page.timers.values();
+      assert.equal(timer.ms, 30000);
+      assert.equal(dialog.button.disabled, true);
+      timer.callback();
     }
+    assert.deepEqual(page.reloads, [home]);
     assert.equal(page.frame.disabled, true);
     assert.equal(page.dataset.desktopReloading, '');
     assert.equal(page.requests.length, 0);
-    assert.equal(page.document.body.last.open, true);
-    page.document.body.last.button.onclick();
-    assert.deepEqual(page.reloads, abort ? [home, home, home] : [home, home]);
+    assert.equal(dialog.open, true);
+    assert.equal(dialog.button.disabled, false);
+    dialog.button.onclick();
+    assert.equal(dialog.isConnected, true);
+    assert.equal(dialog.button.disabled, true);
+    assert.deepEqual(page.reloads, [home, home]);
     page.traverse(media);
     const [back] = page.timers.values();
     back.callback();
-    assert.equal(page.frame.disabled, false);
-    assert.equal(page.dataset.desktopReloading, undefined);
-    assert.equal(page.requests.length, 1);
+    // The URL matches again, but the failed application never started.
+    assert.equal(page.frame.disabled, true);
+    assert.equal(dialog.button.disabled, false);
+    assert.equal(page.requests.length, 0);
+    dialog.button.onclick();
+    assert.deepEqual(page.reloads, [home, home, media, media]);
   });
 }
 
@@ -269,4 +277,49 @@ test('an unnumbered document reloads a replacement without sending a stale confi
   assert.equal(await page.window.faqiehDesktop.preparePlayer(body, () => {}), false);
   assert.deepEqual(page.reloads, [media + '?desktop_recording=none']);
   assert.ok(page.requests.every(({url}) => !url.endsWith('/displayed')));
+});
+
+test('a replacement link after abort never reissues a stale Back request', () => {
+  const page = start({selected:home});
+  page.window.navigation.dispatchEvent(new Event('navigateerror'));
+  page.window.navigation.dispatchEvent(new Event('navigate'));
+  const dialog = page.document.body.last;
+  assert.equal(dialog.button.disabled, true);
+  for (const timer of page.timers.values()) timer.callback();
+  assert.equal(dialog.button.disabled, false);
+  assert.deepEqual(page.reloads, [home]);
+});
+
+test('a live sign-out loses redirect ownership when Back replaces the pending request', async () => {
+  const page = start({type:'navigate', selected:'http://localhost/en/search'});
+  await new Promise(setImmediate);
+  const owns = page.account.depart();
+  assert.ok(owns());
+  page.window.dispatchEvent(new Event('beforeunload'));
+  assert.equal(owns(), false);
+  page.window.navigation.dispatchEvent(new Event('navigateerror'));
+  assert.equal(page.requests.length, 2);
+});
+
+test('a cold controls import interrupted by submission uses a fresh URL only until it loads', async () => {
+  const pending = Promise.withResolvers();
+  const calls = [], draws = [];
+  const ui = {appUpdate() {}, navigation() { draws.push('current'); }};
+  const page = start({type:'navigate', selected:'http://localhost/en/users/sign_in', state:{online:true},
+    loadControls(path) {
+      calls.push(path);
+      return calls.length === 1 ? pending.promise : ui;
+    }
+  });
+  await new Promise(setImmediate);
+  page.window.dispatchEvent(new Event('beforeunload'));
+  page.document.dispatchEvent(new Event('turbo:load'));
+  await new Promise(setImmediate);
+  pending.resolve({appUpdate() { draws.push('stale'); }, navigation() { draws.push('stale'); }});
+  await new Promise(setImmediate);
+  page.window.dispatchEvent(new Event('beforeunload'));
+  page.document.dispatchEvent(new Event('turbo:load'));
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['/_desktop/chrome.js', '/_desktop/chrome.js?retry=1', '/_desktop/chrome.js?retry=1']);
+  assert.deepEqual(draws, ['current', 'current']);
 });

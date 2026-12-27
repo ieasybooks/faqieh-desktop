@@ -104,17 +104,30 @@ if ARGV.first == "--inside"
         SignInFixture.mount(server, account)
       end
       driver = nil
-      # Keep the real controls module pending during the first sign-in.
-      # The second submission then exercises an already installed menu.
-      server.mount_proc("/_desktop/chrome.js") do |_, res|
+      # Submit once with the module response still on the wire, then keep
+      # evaluation pending until the original form has recovered its polls.
+      cold_controls = false
+      requested = Queue.new
+      submitted = Queue.new
+      server.mount_proc("/window-controls") do |_, res|
+        raise "Missing cold controls request" unless requested.pop(timeout: 8)
+        res.body = "pending"
+      end
+      server.mount_proc("/_desktop/chrome.js") do |req, res|
+        warn "Window controls request #{req.request_uri.path} #{req.query_string}"
+        if cold_controls
+          cold_controls = false
+          requested << true
+          raise "Sign-in never submitted" unless submitted.pop(timeout: 10)
+        end
         res["Content-Type"] = "text/javascript; charset=utf-8"
         res["Cache-Control"] = "no-store"
         res.body = <<~JS
           if (location.pathname === '/en/users/sign_in' && !document.querySelector('form[data-retry]')) {
-            await new Promise(resolve => {
+            await (window.pendingControls ||= new Promise(resolve => {
               window.finishControls = resolve;
               window.dispatchEvent(new Event('loading-controls'));
-            });
+            }));
           }
         JS
         res.body << File.read("public/chrome.js")
@@ -133,6 +146,7 @@ if ARGV.first == "--inside"
             raise "Premature sign-in retry" unless status.last == "account-polling-#{previous}"
           end
           submissions += 1
+          submitted << true if submissions == 1
           case submissions
           when 1, 2
             res.status = empty_responses.fetch(submissions)
@@ -148,6 +162,7 @@ if ARGV.first == "--inside"
           else raise "Unexpected extra sign-in submission"
           end
         else
+          cold_controls = true
           res["Set-Cookie"] = "window_no_content=; HttpOnly; Max-Age=0; Path=/"
         end
         res["Content-Type"] = "text/html; charset=utf-8"

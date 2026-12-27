@@ -75,9 +75,10 @@
 #desktop-notice, #desktop-stay { position: fixed; inset-block-end: 32px; inset-inline-start: 50%; translate: -50% 0; z-index: 100; border-radius: 20px; padding: 10px 20px; background: var(--color-foreground); color: var(--color-background); }
 [dir=rtl] :is(#desktop-notice, #desktop-stay) { translate: 50% 0; }
 #desktop-stay { inset-block-end: auto; inset-block-start: 32px; cursor: pointer; }
-#desktop-retry-page { margin: auto; background: transparent; }
-#desktop-retry-page::backdrop { background: var(--color-background); }
+#desktop-retry-page { margin: auto; background: transparent; border: none; }
+#desktop-retry-page::backdrop { background: var(--color-background, Canvas); }
 #desktop-retry-page button { border-radius: 24px; padding: 10px 20px; background: var(--color-primary); color: white; cursor: pointer; }
+#desktop-retry-page button:disabled { color: var(--color-foreground, CanvasText); background: transparent; cursor: progress; }
 [data-disconnected] [data-sign-in-return], [data-disconnected] [data-online], [data-local] [hidden] { display: none !important; }
 [data-local] {
   --line: 1px solid var(--color-border);

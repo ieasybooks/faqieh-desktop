@@ -54,7 +54,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
   });
-  installAccount({send: async action => calls.push(action), depart:() => calls.push('depart'), warn:assert.fail});
+  installAccount({send: async action => calls.push(action), depart:() => { calls.push('depart'); return () => true; }, warn:assert.fail});
   for (const failure of [false, true]) {
     const save = Promise.withResolvers();
     document.addEventListener('faqieh:before-signout', event => {
@@ -63,7 +63,7 @@ test('sign-out waits for live progress and proceeds even if the save fails', asy
     }, {once:true});
     document.dispatchEvent(new Event('submit', {cancelable:true}));
     await new Promise(setImmediate);
-    assert.deepEqual(calls, ['save']);
+    assert.deepEqual(calls, ['save', 'depart']);
     if (failure) save.reject(new Error('offline'));
     else save.resolve();
     await new Promise(setImmediate);
@@ -175,4 +175,28 @@ test('a second sign-in click after editing a local draft replaces the first one'
 test('the sign-in context menu keeps a local draft out of the return address', t => {
   const controls = {prepareLink({currentTarget}) { currentTarget.search = '?q=private'; }};
   assert.equal(signIn(t, '/en/search/page?q=old', {controls, live:true, menu:true}), '/_desktop/search?q=private');
+});
+
+test('Back during a sign-out POST keeps the newer navigation on success and failure', async t => {
+  const document = new EventTarget();
+  const location = new URL('http://localhost/en/search');
+  document.action = new URL('/en/users/sign_out', location).href;
+  location.replace = assert.fail;
+  Object.assign(globalThis, {document, location, window:{}});
+  t.after(() => {
+    for (const key of ['document', 'location', 'window']) delete globalThis[key];
+  });
+  let post, current, warnings = 0;
+  installAccount({send:() => post.promise, depart:() => () => current, resumePolling:assert.fail, warn:() => warnings++});
+  for (const failed of [false, true]) {
+    current = true;
+    post = Promise.withResolvers();
+    document.dispatchEvent(new Event('submit', {cancelable:true}));
+    await new Promise(setImmediate);
+    current = false;
+    if (failed) post.reject(new Error('offline'));
+    else post.resolve();
+    await new Promise(setImmediate);
+  }
+  assert.equal(warnings, 1);
 });

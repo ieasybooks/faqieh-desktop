@@ -146,11 +146,10 @@ async function testAccountPolling() {
       }
       check();
     });
-    if (!window.finishControls) {
-      await deadline(new Promise(resolve => window.addEventListener('loading-controls', resolve, {once:true})),
-        () => 'Desktop controls module did not start loading');
+    const pending = await deadline(original('/window-controls'), () => 'Controls request did not start');
+    if (!pending.ok || await pending.text() !== 'pending' || window.finishControls || document.querySelector('#connection')) {
+      throw Error('Expected the first controls response to be pending');
     }
-    if (document.querySelector('#connection')) throw Error('Expected pending Desktop controls');
     email.value = 'reader@example.test';
     for (const code of ['204', '205']) {
       polls = 0;
@@ -163,7 +162,13 @@ async function testAccountPolling() {
       if (!form.isConnected || form.elements.email !== email || email.value !== 'reader@example.test') {
         throw Error('Sign-in ' + code + ' replaced the original form or its input');
       }
-      if (code === '204') window.finishControls();
+      if (code === '204') {
+        if (!window.finishControls) {
+          await deadline(new Promise(resolve => window.addEventListener('loading-controls', resolve, {once:true})),
+            () => 'Controls module did not load after submission');
+        }
+        window.finishControls();
+      }
       const menu = await deadline(controls, () => 'Desktop controls did not load after ' + code);
       menu.querySelector('summary').click();
       if (!menu.isConnected || !menu.open || !menu.querySelector('[data-manual]').checked) {

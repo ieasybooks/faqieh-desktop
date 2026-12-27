@@ -26,43 +26,39 @@
     };
     const loaded = address(navigation.name);
     const suspended = [];
-    let recoveryTimer, retryDialog, retriedRequest;
-    const reload = () => {
+    // The selected entry already owns the address. Keep the outgoing
+    // document inert until the browser commits the replacement, including
+    // while a manual retry is in flight. A modal still permits Back/Forward.
+    let recoveryTimer, dialog, retry;
+    function offerRetry() {
       clearTimeout(recoveryTimer);
-      retryDialog?.remove();
-      recoveryTimer = setTimeout(() => recover(false), navigationTimeout);
+      retry.disabled = false;
+      retry.textContent = text('إعادة محاولة تحميل الصفحة','Retry loading this page');
+    }
+    function loading() {
+      clearTimeout(recoveryTimer);
+      retry.disabled = true;
+      retry.textContent = text('جارٍ تحميل الصفحة…','Loading page…');
+      recoveryTimer = setTimeout(offerRetry, navigationTimeout);
+    }
+    function reload() {
+      loading();
       location.reload();
-    };
-    const recover = cancelled => {
-      clearTimeout(recoveryTimer);
-      // A cancelled Back has already selected the earlier URL. Never
-      // reactivate the player or start its frames under that address.
-      if (address(location.href) !== loaded) {
-        if (cancelled && !retriedRequest) {
-          retriedRequest = true;
-          return reload();
-        }
-        // The proxy can return another empty response, or the web view
-        // may still be waiting. Let the reader retry without looping.
-        if (retryDialog?.isConnected) return;
-        retryDialog = document.createElement('dialog');
-        retryDialog.id = 'desktop-retry-page';
-        retryDialog.oncancel = event => event.preventDefault();
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = text('إعادة محاولة تحميل الصفحة','Retry loading this page');
-        button.onclick = reload;
-        retryDialog.append(button);
-        document.body.append(retryDialog);
-        retryDialog.showModal();
-        return;
+    }
+    function suspend() {
+      if (!dialog?.isConnected) {
+        dialog = document.createElement('dialog');
+        dialog.id = 'desktop-retry-page';
+        dialog.ariaLive = 'polite';
+        dialog.oncancel = event => event.preventDefault();
+        retry = document.createElement('button');
+        retry.type = 'button';
+        retry.onclick = reload;
+        dialog.append(retry);
+        document.body.append(dialog);
       }
-      retryDialog?.remove();
-      restoring = null;
-      for (const frame of suspended.splice(0)) frame.removeAttribute('disabled');
-      delete document.documentElement.dataset.desktopReloading;
-      refresh();
-    };
+      if (!dialog.open) dialog.showModal();
+    }
     const restore = event => {
       const selected = address(location.href);
       if (!restoring && (window.Turbo || selected === loaded)) return;
@@ -72,7 +68,7 @@
       // A same-path traversal (even just another passage) can also cancel
       // the pending request. Reload the newly selected entry in that case.
       restoring = true;
-      retriedRequest = false;
+      suspend();
       cancelPoll();
       controls.abort();
       document.documentElement.dataset.desktopReloading = '';
@@ -84,9 +80,10 @@
       // Older web views can have neither the Navigation API nor Turbo
       // state. Give only this entry a key without persisting its URL.
       if (!entryKey()) {
-        try { history.replaceState({...history.state, faqiehEntry:crypto.randomUUID()}, ''); } catch {}
+        const key = globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random();
+        try { history.replaceState({...history.state, faqiehEntry:key}, ''); } catch {}
       }
-      if (!event && navigation.type === 'reload' && retried && retried === entryKey()) return recover(false);
+      if (!event && navigation.type === 'reload' && retried && retried === entryKey()) return offerRetry();
       reload();
     };
     window.addEventListener('popstate', restore);
@@ -97,14 +94,20 @@
       }
     });
     window.addEventListener('pageshow', event => {
-      if (event.persisted && restoring) recover(false);
+      if (!event.persisted || !restoring) return;
+      if (address(location.href) !== loaded || !window.Turbo) return offerRetry();
+      dialog.remove();
+      restoring = null;
+      for (const frame of suspended.splice(0)) frame.removeAttribute('disabled');
+      delete document.documentElement.dataset.desktopReloading;
     });
+    // An abort may mean another link or cross-document Back is pending.
+    // Only a new selection or the reader can request another reload.
     window.navigation?.addEventListener('navigateerror', () => {
-      // A newer history traversal first aborts the previous reload, then
-      // delivers popstate. Let that traversal replace the recovery timer.
-      if (!restoring) return;
-      clearTimeout(recoveryTimer);
-      recoveryTimer = setTimeout(() => recover(true), 500);
+      if (restoring) offerRetry();
+    });
+    window.navigation?.addEventListener('navigate', () => {
+      if (restoring) loading();
     });
     document.addEventListener('turbo:load', () => {
       if (!restoring) window.removeEventListener('popstate', restore);
@@ -115,29 +118,43 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   let state, monitorPlayer, account, privacy, switching = false, revision = 0;
   let changingLibrary = false, replacingPage = false;
-  const chrome = () => import('/_desktop/chrome.js');
+  // WebKit cancels an in-flight module fetch on form submission, even
+  // when a 204 keeps the form. Its module map remembers the failed URL.
+  // Use a fresh URL on the next poll, keeping a loaded module intact.
+  let controlsReady = false, controlsAttempt = 0;
+  async function chrome() {
+    const attempt = controlsAttempt;
+    const ui = await import('/_desktop/chrome.js' + (attempt ? '?retry=' + attempt : ''));
+    if (attempt === controlsAttempt) controlsReady = true;
+    return ui;
+  }
   const showDialog = async options => (await chrome()).showDialog(options);
   const playbackModule = import('/_desktop/playback.mjs');
   const local = () => document.body.hasAttribute('data-local');
   // A state change can reload Settings or Downloads. Let an in-flight
   // document navigation finish first, including a slow redirect to Home.
-  let departing = false, departureTimer, stay;
+  let departing, departureTimer, stay;
   function depart() {
     stay?.remove();
-    departing = true;
+    const departure = {body: document.body};
+    departing = departure;
     cancelPoll();
     clearTimeout(departureTimer);
-    departureTimer = setTimeout(() => {
-      // Keep updating progress, but a timeout alone cannot tell us
-      // whether an automatic reload would cancel the selected page.
-      departureTimer = null;
-      refresh();
-    }, navigationTimeout);
+    departureTimer = setTimeout(pollDuringDeparture, navigationTimeout);
+    return () => departing === departure;
+  }
+  function pollDuringDeparture() {
+    if (!departing) return;
+    // Neither an abort nor a timeout proves the user stayed. A slower
+    // replacement can already be on its way when a request is cancelled.
+    clearTimeout(departureTimer);
+    departureTimer = null;
+    refresh();
   }
   function endDeparture() {
     clearTimeout(departureTimer);
     departureTimer = null;
-    departing = false;
+    departing = null;
     stay?.remove();
     stay = null;
   }
@@ -151,6 +168,7 @@
     if (changedAccount) {
       account?.(changedAccount);
       privacy?.(changedAccount, {departing:true});
+      document.documentElement.toggleAttribute('data-disconnected', changedAccount.online === false);
     }
     if (!stay?.isConnected) {
       stay = document.createElement('button');
@@ -167,8 +185,17 @@
   }
   // A sign-out also pauses live searches pinned to Downloads. Ordinary
   // live form submissions can return 204 and must keep polling.
-  window.addEventListener('beforeunload', () => { if (local()) depart(); });
-  window.navigation?.addEventListener('navigateerror', resumePolling);
+  window.addEventListener('beforeunload', () => {
+    if (!controlsReady) {
+      controlsAttempt++;
+      controls.abort();
+    }
+    if (local() || departing) depart();
+  });
+  function supersedeSignOut() { if (departing) depart(); }
+  window.addEventListener('popstate', supersedeSignOut);
+  document.addEventListener('turbo:before-visit', supersedeSignOut);
+  window.navigation?.addEventListener('navigateerror', pollDuringDeparture);
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
 
@@ -329,10 +356,10 @@
   function draw(next) {
     if (restoring || departureTimer) return;
     const switchedAccount = state && state.accountVersion !== next.accountVersion;
+    if (switchedAccount && deferReload(next)) return;
     if (switchedAccount && !local() && savedSearch()) {
       const overlay = $('#global-search-overlay');
       if (!overlay) {
-        if (deferReload(next)) return;
         window.Turbo?.cache.clear();
         location.replace(root + 'search');
         return;
@@ -394,7 +421,7 @@
     }
     monitorPlayer?.(next);
     account?.(next);
-    privacy?.(next);
+    privacy?.(next, {departing:!!departing});
     metered(next).catch(warn);
     const resume = $('[data-approve-metered]');
     if (resume) resume.hidden = !next.approval;
@@ -1021,6 +1048,7 @@
     display.sequence++;
   });
   document.addEventListener('turbo:load', () => {
+    if (departing && departing.body !== document.body) endDeparture();
     cancelPoll();
     refresh();
   });
@@ -1058,7 +1086,7 @@
   }).catch(warn);
   import('/_desktop/privacy.js').then(({installPrivacy}) => {
     privacy = installPrivacy({text, toast, refresh});
-    if (state) privacy(state);
+    if (state) privacy(state, {departing:!!departing});
   }).catch(warn);
   import('/_desktop/account.js').then(({installAccount}) => {
     account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling});
