@@ -13,6 +13,9 @@
     function restore() {
       if (window.Turbo || loaded === address(location.href)) return false;
       document.documentElement.dataset.desktopReloading = '';
+      // Turbo may still start before pagehide. Don't start a playlist
+      // request in the abandoned page only to cancel it on navigation.
+      for (const frame of document.querySelectorAll('turbo-frame[src]')) frame.setAttribute('disabled', '');
       location.reload();
       return true;
     }
