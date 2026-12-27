@@ -36,12 +36,21 @@
   )
   // Play can resolve before there is any played range. After replaying
   // an earlier passage the active range need not be the last one.
-  const previousClock = (audio, clock) => {
+  const playedEnd = (audio, clock) => {
     const played = audio.played
     for (let i = 0; i < played.length; i++) {
       if (played.start(i) <= clock && clock <= played.end(i)) return played.end(i)
     }
     return clock
+  }
+  const previousClock = (audio, playback) => {
+    const { clock, end, rate, sampled } = playback
+    const latest = playedEnd(audio, clock)
+    // Played ranges are cumulative. A growing range tells us where
+    // playback stopped, but an unchanged one can extend past a replay.
+    if (latest > end || end <= clock) return latest
+    const elapsed = (performance.now() - sampled) / 1000
+    return Math.min(end, clock + elapsed * rate)
   }
   // WebKit can finish a paused scrub at the old clock. The requested
   // time may only be visible on pause, before seeking is even delivered.
@@ -50,7 +59,7 @@
     const time = audio.currentTime
     // A completed second scrub can also report seeking=false. Only
     // retry a return to the clock we were actually playing from.
-    const previous = previousClock(audio, playback.clock)
+    const previous = previousClock(audio, playback)
     const at = (position) =>
       audio.currentTime === position ||
       (position > 0 && audio.currentTime > 0 && Math.abs(audio.currentTime - position) < 0.05)
@@ -102,16 +111,24 @@
     }
   }
   const starting = new WeakMap()
-  const nativeEvents = ['play', 'playing', 'pause', 'seeking', 'seeked']
+  const clockEvents = ['playing', 'timeupdate', 'waiting', 'ratechange']
+  const nativeEvents = ['play', 'pause', 'seeking', 'seeked', ...clockEvents]
   const observe = (event) => {
     const audio = event.target
-    if (event.type === 'play' && !audio.paused) starting.set(audio, { clock: audio.currentTime })
+    if (event.type === 'play' && !audio.paused) starting.set(audio, {})
     const playback = starting.get(audio)
     if (!playback) return
     if (event.type === 'seeking') playback.seeking = true
     if (event.type === 'seeked' && !audio.seeking) playback.seeking = false
-    if (!audio.paused && (event.type === 'playing' || (event.type === 'seeked' && !audio.seeking))) {
+    if (event.type === 'waiting') playback.waiting = true
+    if (event.type === 'playing' || (event.type === 'timeupdate' && audio.currentTime > playback.clock)) {
+      playback.waiting = false
+    }
+    if (!audio.paused && (event.type === 'play' || event.type === 'playing' || !audio.seeking)) {
       playback.clock = audio.currentTime
+      playback.end = playedEnd(audio, playback.clock)
+      playback.sampled = performance.now()
+      playback.rate = playback.waiting ? 0 : (audio.playbackRate ?? 1)
     }
     if (!['pause', 'seeking', 'faqieh:audio-ready'].includes(event.type)) return
     if (audio.paused && audio.seeking && !audio.ended && !audio.error) {
@@ -126,7 +143,7 @@
     if (!reader) return
     let action = event.type
     observe(event)
-    if (action === 'playing') return
+    if (clockEvents.includes(action)) return
     if (action === 'faqieh:audio-ready') {
       early.abort()
       // A native scrub may already be in flight, or Play may still be
