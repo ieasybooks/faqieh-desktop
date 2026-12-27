@@ -41,6 +41,8 @@ export function watchPendingPlay(audio, play = !audio.paused) {
     else delete audio.faqiehInterruptedAt;
   });
   on('pause', () => {
+    // A pause from the opening seek can arrive after playback resumed.
+    if (!audio.paused && !audio.error) return;
     const automatic = audio.faqiehPendingPause?.();
     delete audio.faqiehPendingPause;
     if (automatic) return;
@@ -130,13 +132,13 @@ export function playbackURL(audio, href, video) {
 }
 
 export function cancelSeek(audio) {
-  pending.get(audio)?.abort();
+  pending.get(audio)?.controller.abort();
 }
 
 function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
   return new Promise(resolve => {
     const controller = new AbortController();
-    pending.set(audio, controller);
+    pending.set(audio, {controller, target});
     const {signal} = controller;
     signal.addEventListener('abort', () => {
       pending.delete(audio);
@@ -157,15 +159,24 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
       }
       cancel();
     }, {signal, capture:true});
-    if (cancelOnPause) audio.addEventListener('pause', cancel, {signal, capture:true});
     if (target == null) {
+      if (cancelOnPause) audio.addEventListener('pause', cancel, {signal, capture:true});
       audio.addEventListener('loadedmetadata', complete, {signal});
       return;
     }
 
     const deadline = setTimeout(cancel, resumeWindow);
     signal.addEventListener('abort', () => clearTimeout(deadline), {once:true});
-    for (const name of ['play','emptied','faqieh:audio-deactivate']) audio.addEventListener(name, cancel, {signal});
+    for (const name of ['emptied','faqieh:audio-deactivate']) audio.addEventListener(name, cancel, {signal});
+    // The opening seek can still have pause and play events queued when
+    // the module arrives. Only a new action supersedes the passage.
+    let paused = audio.paused;
+    audio.addEventListener('pause', () => {
+      if (!paused && audio.paused && !audio.ended) cancel();
+    }, {signal, capture:true});
+    audio.addEventListener('play', () => {
+      if (paused) cancel();
+    }, {signal});
     audio.addEventListener('seeking', () => {
       if (Math.abs(audio.currentTime - target) > 0.05) cancel();
     }, {signal});
@@ -174,9 +185,10 @@ function waitForMedia(audio, {cancelOnPause = true, target} = {}) {
       if (audio.seeking) return;
       // WebKit can finish at the old end or its automatic rewind to zero
       // without another seeking event. A user scrub cancels above.
-      const stale = audio.ended || (target > 0 && audio.currentTime === 0);
+      const stale = audio.ended || (audio.currentTime < 0.05 && target > audio.currentTime);
       if (stale && !retried && audio.isConnected !== false) {
         retried = true;
+        paused = audio.paused;
         audio.currentTime = target;
         if (audio.seeking) return;
       }
@@ -295,6 +307,7 @@ export class Listening {
       if (!this.stop) this.position = player.currentTime;
     });
     on('pause', () => {
+      if (!player.paused && !player.error) return;
       // WebKit can leave ended set through a later manual Play and Pause.
       // Only the automatic pause from the original failure is exempt.
       const automatic = pausedByError?.();
@@ -313,7 +326,7 @@ export class Listening {
     });
     on('ended', () => {
       // WebKit drains buffered audio after a network error, then jumps to duration.
-      if (this.failed()) return;
+      if (this.failed() || (!player.paused && !player.ended)) return;
       this.wantsPlay = false;
       this.clearStop();
     });
@@ -443,6 +456,9 @@ export class Listening {
   async replace(play) {
     if (this.replacing || this.controller.signal.aborted) return;
     const a = this.audio;
+    // A newly available download can wait until the next real pause.
+    // A passage leaving the end is paused only while it seeks.
+    if (!play && pending.get(a)?.target != null) return;
     const command = {seeking:false, play:false};
     if (!this.stop && !this.expired && usableClock(a)) this.position = a.currentTime;
     const rate = a.playbackRate;

@@ -425,21 +425,107 @@ test('WebKit completing the new seek at the old end gets one retry within the sa
 });
 
 test('a passage can replace an automatic rewind that is already playing at zero', async () => {
-  for (const scrub of [false,true]) {
+  for (const [scrub, time] of [[false,0], [false,0.01], [true,0], [true,0.01]]) {
     const audio = endedPlayer();
     Object.assign(audio, {paused:false, currentTime:0, seeking:false});
     const pending = playAt(audio, 9);
     audio.dispatchEvent(new Event('seeking'));
-    audio.currentTime = 0;
+    audio.currentTime = time;
     if (scrub) audio.dispatchEvent(new Event('seeking'));
     audio.seeking = false;
     audio.dispatchEvent(new Event('seeked'));
-    assert.equal(audio.currentTime, scrub ? 0 : 9);
+    assert.equal(audio.currentTime, scrub ? time : 9);
     audio.seeking = false;
     audio.dispatchEvent(new Event('seeked'));
     await pending;
     assert.equal(audio.plays, 0);
     assert.equal(audio.paused, false);
+  }
+});
+
+test('the end pause queued before a passage is selected cannot cancel its play request', async () => {
+  const audio = endedPlayer();
+  const pending = playAt(audio, 9);
+  audio.dispatchEvent(new Event('pause'));
+  audio.seeking = false;
+  audio.dispatchEvent(new Event('seeked'));
+  await pending;
+  assert.equal(audio.plays, 1);
+  assert.equal(audio.currentTime, 9);
+});
+
+test('a passage taking over mid-rewind survives a stale pause, play and seek completion', async () => {
+  for (const pauseAtEnd of [true, false]) {
+    const audio = endedPlayer();
+    Object.assign(audio, {paused:false, currentTime:0, seeking:true});
+    const pending = playAt(audio, 9);
+    audio.dispatchEvent(new Event('pause')); // already unpaused
+    audio.dispatchEvent(new Event('ended'));
+    audio.dispatchEvent(new Event('seeking'));
+    audio.dispatchEvent(new Event('play'));
+    Object.assign(audio, {currentTime:audio.duration, paused:pauseAtEnd, seeking:false});
+    if (pauseAtEnd) audio.dispatchEvent(new Event('pause'));
+    audio.dispatchEvent(new Event('seeked'));
+    assert.equal(audio.currentTime, 9);
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await pending;
+    assert.equal(audio.plays, pauseAtEnd ? 1 : 0);
+    assert.equal(audio.paused, false);
+  }
+});
+
+test('a download completing during a passage seek cannot replace its source while paused', async () => {
+  const audio = endedPlayer();
+  audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+  const listening = new Listening(audio, 5, {});
+  try {
+    listening.update({online:true, cards:{}});
+    const pending = playAt(audio, 9);
+    listening.update({online:true, cards:{5:{saved_at:1, audio_version:'one'}}});
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    await pending;
+    assert.equal(audio.plays, 1);
+    assert.equal(audio.currentTime, 9);
+    assert.equal(audio.src, undefined);
+    audio.pause();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.match(audio.src, /source=disk/);
+  } finally {
+    listening.disconnect();
+  }
+});
+
+test('a stale end during an active seek does not suppress later network recovery', async () => {
+  for (const attached of [true,false]) {
+    const audio = endedPlayer();
+    audio.append(Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/5?v=one'}));
+    Object.assign(audio, {paused:false, currentTime:0, seeking:true});
+    let listening;
+    const attach = () => {
+      listening = new Listening(audio, 5, {});
+      listening.update({online:false, cards:{}});
+    };
+    try {
+      if (attached) attach();
+      const pending = playAt(audio, 9);
+      audio.dispatchEvent(new Event('pause'));
+      audio.dispatchEvent(new Event('ended'));
+      audio.seeking = false;
+      audio.dispatchEvent(new Event('seeked'));
+      await pending;
+      Object.assign(audio, {error:{code:2}, delay:true, paused:true});
+      audio.dispatchEvent(new Event('error'));
+      if (!attached) attach();
+      listening.update({online:true, cards:{}});
+      audio.metadata();
+      await Promise.resolve();
+      assert.equal(audio.paused, false);
+      assert.equal(audio.currentTime, 9);
+    } finally {
+      listening?.disconnect();
+    }
   }
 });
 
@@ -480,9 +566,11 @@ for (const attach of ['before the passage', 'during the seek', 'after the error'
 test('a late seek from the end cannot override another action or restart a closed player', async () => {
   for (const action of ['pause','play','error','emptied','faqieh:audio-deactivate','scrub','end','cancel','disconnect','passage']) {
     const audio = endedPlayer();
+    if (action === 'pause') Object.assign(audio, {paused:false, currentTime:0, seeking:true});
     const first = playAt(audio, 9);
     let next;
-    if (action === 'scrub' || action === 'end') {
+    if (action === 'pause') audio.pause();
+    else if (action === 'scrub' || action === 'end') {
       audio.currentTime = action === 'end' ? audio.duration : 4;
       audio.dispatchEvent(new Event('seeking'));
     } else if (action === 'cancel') cancelSeek(audio);
