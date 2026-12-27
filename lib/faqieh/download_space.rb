@@ -1,3 +1,5 @@
+require "tempfile"
+
 module Faqieh
   class DownloadSpace
     HEADROOM = 16 * 1024 * 1024
@@ -15,6 +17,26 @@ module Faqieh
     end
 
     def held? = @held
+
+    # SQLite can report a filesystem quota as a generic I/O error, and
+    # free volume space does not reflect a user's quota. Confirm the
+    # cause with one page on the same drive before pausing the queue.
+    def full_after_io_error?
+      return false unless @library.mounted? && !@library.read_only?
+      probe_write
+      false
+    rescue *FULL
+      true
+    rescue SystemCallError, IOError
+      false
+    end
+
+    private def probe_write
+      Tempfile.create("faqieh-space", @directory, anonymous: true) do |file|
+        file.write("\0" * 4096)
+        file.fsync
+      end
+    end
 
     def shortfall(needed)
       missing = needed - @device.free_bytes(@directory)
@@ -70,7 +92,7 @@ module Faqieh
       File.unlink(@marker) if File.exist?(@marker)
       @partial = nil
       @held = false
-    rescue *FULL
+    rescue *FULL, SQLite3::IOException
       # A very large queue may need more journal space than the reserve.
       # Keep the marker until the pause can be written to both databases.
       @held = true

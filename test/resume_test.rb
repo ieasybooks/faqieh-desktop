@@ -300,6 +300,26 @@ class ResumeTest < DesktopTest
     @queue.stop
   end
 
+  def test_sqlite_io_errors_pause_downloads_only_on_confirmed_space_failures
+    space = @queue.instance_variable_get(:@space)
+    before = Dir.children(@library.directory).sort
+    refute space.full_after_io_error?
+    assert_equal before, Dir.children(@library.directory).sort
+    space.define_singleton_method(:probe_write) { raise Errno::EIO }
+    refute space.full_after_io_error?
+    quota = defined?(Errno::EDQUOT) ? Errno::EDQUOT : Errno::ENOSPC
+    space.define_singleton_method(:probe_write) { raise quota }
+    @library.define_singleton_method(:rebuild_batch) { raise SQLite3::IOException }
+    paused = Queue.new
+    @queue.define_singleton_method(:wait_for_work) { paused << true; super() }
+    @queue.start
+    Timeout.timeout(5) { paused.pop }
+    assert_equal "space", @library.item(1)["state"]
+    assert_equal "abc", File.read(@library.partial(1))
+  ensure
+    @queue.stop
+  end
+
   def test_no_automatic_restart_when_sqlite_could_not_record_the_space_pause
     @source.reply = Class.new(Response) { def read_body = raise(Errno::ENOSPC) }
       .new("206", 5, {"ETag" => '"original"', "Content-Range" => "bytes 3-7/8"}, "")

@@ -30,9 +30,9 @@ module Faqieh
     def transaction(&block)
       @lock.synchronize { @db.transaction(:immediate, &block) }
     rescue SQLite3::SQLException => error
-      # SQLITE_FULL can roll back the transaction automatically. The gem's
-      # second rollback then hides the error needed by the disk-space pause.
-      raise error.cause if error.cause.is_a?(SQLite3::FullException)
+      # A failed write can roll back the transaction automatically. The
+      # gem's second rollback then hides the original storage error.
+      raise error.cause if error.cause.is_a?(SQLite3::FullException) || error.cause.is_a?(SQLite3::IOException)
       raise
     end
   end

@@ -62,7 +62,11 @@ module Faqieh
           @damaged = true
           break
         rescue SQLite3::Exception, SystemCallError => error
-          warn "Library unavailable: #{error.class}"
+          if error.is_a?(SQLite3::IOException) && @space.full_after_io_error?
+            @guard.synchronize { @space.pause }
+          else
+            warn "Library unavailable: #{error.class}"
+          end
           wait_for_work
         end
       end
