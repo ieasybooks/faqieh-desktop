@@ -1,0 +1,9 @@
+<details id="connection">
+  <summary><%= icon("wifi-off") %><%= t(:offline) %></summary>
+  <div>
+    <p data-outage <%= "hidden" if @profile.offline? %>><%= t(:unreachable) %></p>
+    <%= partial("switch") %>
+    <button data-retry <%= "hidden" if @profile.offline? %>><%= icon("refresh-cw") %><%= t(:retry) %></button>
+  </div>
+</details>
+<%= component(:confirmation) %>

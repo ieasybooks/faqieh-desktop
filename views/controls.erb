@@ -1,0 +1,5 @@
+<div data-controls role="group" aria-label="<%= h(row["title"]) %>">
+  <% action = paused ? "resume" : "pause" %>
+  <button class="pill" data-control="<%= action %>"><%= t(row["state"] == "failed" ? "retry" : action) %></button>
+  <button data-control="cancel" title="<%= t(:cancel) %>" aria-label="<%= t(:cancel) %>"><%= icon("x") %></button>
+</div>

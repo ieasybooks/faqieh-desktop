@@ -3,17 +3,23 @@ name: Release
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
     inputs:
-      publish:
-        description: Attach installers to this tag's draft release and publish it
-        type: boolean
-        default: false
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      release_id:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag && 'publish' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -21,31 +27,42 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package.outputs.version }}
+      sha: ${{ steps.package.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Check the package version
+          fetch-depth: 0
+      - name: Check the release commit and package version
         id: package
         env:
-          PUBLISH: ${{ inputs.publish }}
+          TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.sha }}
+          RELEASE_ID: ${{ inputs.release_id }}
         run: |
-          version=$(jq -er '.["."]' .release-please-manifest.json)
-          if [[ "$version" == 0.0.0 && "$PUBLISH" != true ]]; then
+          sha="$GITHUB_SHA"
+          if [[ -n "$TAG" || -n "$RELEASE_SHA" || -n "$RELEASE_ID" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_ACTOR" == AliOsm ]]
+            [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+            [[ "$TAG" =~ ^v0\.0\.[1-9][0-9]*$ && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$RELEASE_SHA" ]]
+            git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
+            sha="$RELEASE_SHA"
+          fi
+          version=$(git show "$sha:.release-please-manifest.json" | jq -er '.["."]')
+          if [[ "$version" == 0.0.0 && -z "$TAG" ]]; then
             version=$(jq -er '."initial-version"' release-please-config.json)
           fi
-          if [[ ! "$version" =~ ^0\.0\.[1-9][0-9]*$ ]]; then
-            echo "::error::Unexpected package version $version"
-            exit 1
-          fi
-          if [[ "$PUBLISH" == true && "$GITHUB_REF" != "refs/tags/v$version" ]]; then
-            echo "::error::Publishing requires the tag v$version"
-            exit 1
-          fi
+          [[ "$version" =~ ^0\.0\.[1-9][0-9]*$ ]]
+          [[ -z "$TAG" || "$TAG" == "v$version" ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -62,16 +79,123 @@ jobs:
             file: Faqieh-${{ needs.version.outputs.version }}-windows-x86_64-setup.exe
     runs-on: ${{ matrix.runner }}
     name: Build ${{ matrix.file }}
+    environment: ${{ inputs.tag && startsWith(matrix.runner, 'macos-') && 'desktop-apple' || 'desktop-test' }}
+    env:
+      FAQIEH_PUBLISH: ${{ inputs.tag != '' }}
+      FAQIEH_VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@v1
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: "4.0"
-          bundler-cache: true
-      - run: bundle exec werb dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Run the desktop tests
+        shell: bash
+        run: |
+          bundle install
+          bundle exec ruby test/all.rb
+          node --test test/*_test.mjs
+          ruby packaging/ui.rb
+      - name: Install WebKitGTK development headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev dpkg-dev xvfb xauth dbus-daemon
+          sudo apt-get install -y pulseaudio gstreamer1.0-plugins-good gstreamer1.0-pulseaudio
+          bundle exec ruby packaging/test_apt.rb
+      - name: Prepare the scoped APT key
+        if: runner.os == 'Linux' && inputs.tag
+        env:
+          APT_PUBLIC_KEY: ${{ vars.APT_PUBLIC_KEY }}
+        run: |
+          printf '%s' "$APT_PUBLIC_KEY" | gpg --dearmor > "$RUNNER_TEMP/faqieh.gpg"
+          test -s "$RUNNER_TEMP/faqieh.gpg"
+          echo "FAQIEH_APT_KEY=$RUNNER_TEMP/faqieh.gpg" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: matz/spinel
+          ref: a93fdcb7cf574757f514d56adebaddfe9810648e
+          path: build/spinel
+          persist-credentials: false
+      - name: Compile Spinel
+        shell: bash
+        run: |
+          make -C build/spinel deps
+          make -C build/spinel -k -j4 || test -x build/spinel/bin/spinel
+          echo "SPINEL=$GITHUB_WORKSPACE/build/spinel/bin/spinel" >> "$GITHUB_ENV"
+      - name: Build the Windows clip helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CHERE_INVOKING: "1"
+          MSYS2_PATH_TYPE: minimal
+        run: |
+          # Bash and make must use the same MSYS2 runtime as RubyInstaller.
+          & "$env:RI_DEVKIT\usr\bin\bash.exe" -lc 'make --version && exec bash packaging/codecs.sh'
+      - name: Bundle Ruby and build the installer
+        env:
+          UPDATE_PUBLIC_PEM: ${{ inputs.tag && vars.UPDATE_PUBLIC_PEM || '' }}
+        run: ruby packaging/build.rb
+      - name: Fetch Mac signing credentials
+        if: runner.os == 'macOS' && inputs.tag
+        uses: ieasybooks/vault@1bce5652d3d2461b0c6d590c3358d8c877fe61c8 # v1.1.0
+        with:
+          files: APPLE_API_KEY.json, FAQIEH_DESKTOP_CERTIFICATE_PASSWORD.txt
+          base64-files: FAQIEH_DESKTOP_CERTIFICATE.p12
+          expect-refused: FAQIEH_DESKTOP_UPDATE_KEY, FAQIEH_DESKTOP_APT_KEY
+      - name: Sign and notarize this Mac build
+        if: runner.os == 'macOS' && inputs.tag
+        run: bash packaging/apple-signing.sh
+      - name: Run the packaging checks
+        if: runner.os == 'Linux'
+        run: bundle exec ruby packaging/test_publication.rb
+      - name: Verify the Debian archive, live and offline playback and navigation without compositing
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: |
+          sudo apt-get install -y "./dist/${{ matrix.file }}"
+          root=/opt/faqieh
+          xvfb-run -a zenity --help-file-selection
+          ruby packaging/test_runtime.rb "$root"
+          pulseaudio --start --exit-idle-time=-1 -n -L module-native-protocol-unix -L module-null-sink
+          xvfb-run -a dbus-run-session -- ruby packaging/test_runtime.rb "$root" "$root/faqieh"
+          xvfb-run -a dbus-run-session -- bundle exec ruby packaging/test_gtk.rb
+      - name: Install the Windows package and test playback, rollback and replacement
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 14
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP\input" --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.65.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NODE_PATH = "$env:RUNNER_TEMP\input\node_modules"
+          ruby packaging/test_windows.rb
+      - name: Verify the Mac disk image and play a saved search result
+        if: runner.os == 'macOS'
+        timeout-minutes: 7
+        run: ruby packaging/test_macos.rb
+      - name: Exercise a rejected and a successful Sparkle upgrade
+        if: runner.os == 'macOS'
+        run: ruby packaging/test_sparkle.rb
+      - name: Attach the codec sources
+        if: matrix.runner == 'macos-15'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codec-sources.tar
+          path: build/codec-sources.tar
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.file }}
           path: dist/${{ matrix.file }}
@@ -81,37 +205,82 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
+    if: inputs.tag != ''
     needs: [version, build]
     runs-on: ubuntu-24.04
+    environment: desktop-release
     permissions:
       contents: write
+      id-token: write
+    env:
+      FAQIEH_VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      checksums: ${{ steps.publish.outputs.checksums }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "4.0"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
+          skip-decompress: true
           digest-mismatch: error
-      - name: Publish the five installers
+      - name: Install Debian package tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev
+      - name: Fetch update signing keys
+        uses: ieasybooks/vault@1bce5652d3d2461b0c6d590c3358d8c877fe61c8 # v1.1.0
+        with:
+          files: FAQIEH_DESKTOP_UPDATE_KEY.pem, FAQIEH_DESKTOP_APT_KEY.asc
+          expect-refused: FAQIEH_DESKTOP_CERTIFICATE, FAQIEH_DESKTOP_CERTIFICATE_PASSWORD, APPLE_API_KEY
+      - name: Sign and verify the five installers and the APT index
+        env:
+          UPDATE_PUBLIC_PEM: ${{ vars.UPDATE_PUBLIC_PEM }}
+          APT_PUBLIC_KEY: ${{ vars.APT_PUBLIC_KEY }}
+          FAQIEH_APT_SIGNER: ${{ vars.APT_FINGERPRINT }}
+        run: |
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"; rm -f "$FAQIEH_DESKTOP_UPDATE_KEY_FILE" "$FAQIEH_DESKTOP_APT_KEY_FILE"' EXIT
+          export FAQIEH_APT_KEY="$GNUPGHOME/archive.gpg"
+          test -n "$FAQIEH_APT_SIGNER"
+          printf '%s\n' "$APT_PUBLIC_KEY" | gpg --dearmor > "$FAQIEH_APT_KEY"
+          gpg --batch --import "$FAQIEH_DESKTOP_APT_KEY_FILE"
+          ruby packaging/sign.rb
+          ruby packaging/apt.rb dist/faqieh_"${FAQIEH_VERSION}"_*.deb
+      - name: Verify every asset on the draft and publish the release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SHA: ${{ needs.version.outputs.sha }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: ruby packaging/publication.rb
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Verify public downloads, signed feeds and both package architectures
+        env:
+          EXPECTED: ${{ needs.publish.outputs.checksums }}
         run: |
-          files=(
-            dist/Faqieh-"$VERSION"-macos-{arm64,x86_64}.dmg
-            dist/faqieh_"${VERSION}"_{amd64,arm64}.deb
-            dist/Faqieh-"$VERSION"-windows-x86_64-setup.exe
-          )
-          for file in "${files[@]}"; do
-            test -s "$file"
-          done
-
-          target=$(gh release view "$GITHUB_REF_NAME" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')
-          if [[ "$target" != "$GITHUB_SHA" ]]; then
-            echo "::error::Expected a draft release for $GITHUB_REF_NAME at $GITHUB_SHA"
-            exit 1
-          fi
-
-          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          test -n "$EXPECTED"
+          printf '%s' "$EXPECTED" | base64 --decode > expected.sha256
+          test -s expected.sha256
+          deadline=$((SECONDS + 600))
+          while read -r digest path; do
+            url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$path"
+            until curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o asset "$url" &&
+                  echo "$digest  asset" | sha256sum --check --status; do
+              if (( SECONDS >= deadline )); then
+                echo "::error::Could not verify the published bytes at $path"
+                exit 1
+              fi
+              sleep 15
+            done
+          done < expected.sha256

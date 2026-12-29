@@ -1,0 +1,9 @@
+#!/usr/bin/env ruby
+require "bundler/setup"
+require_relative "../packaging/shell"
+require_relative "../packaging/tokenizer"
+
+ENV["FAQIEH_DATA"] ||= File.expand_path("../tmp/dev", __dir__)
+Tokenizer.build
+Shell.build
+exec Gem.bin_path("werb", "werb"), "dev"

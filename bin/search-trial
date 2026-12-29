@@ -1,0 +1,28 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative "../test/search_trial/comparison"
+require_relative "../test/search_trial/score"
+
+def read_json(path) = JSON.parse(File.read(path, encoding: "UTF-8"))
+
+case ARGV
+in ["compare", library, input, output]
+  require_relative "../packaging/tokenizer"
+  Tokenizer.build
+  queries = read_json(input)
+  abort "Expected a nonempty JSON array" unless queries.is_a?(Array) && queries.any?
+  report, sheet = SearchTrial::Comparison.run(library, queries)
+  Dir.mkdir(output, 0o700)
+  {"run"=>report, "judgments"=>sheet}.each do |name, data|
+    File.open(File.join(output, "#{name}.json"), "wx", 0o600) { it.puts JSON.pretty_generate(data) }
+  end
+  puts "#{queries.size} queries, #{sheet.size} judgments. Keep run.json private."
+in ["score", report, judgments]
+  puts JSON.pretty_generate(SearchTrial::Score.new(read_json(report), read_json(judgments)).report)
+else
+  abort <<~HELP
+    bundle exec ruby bin/search-trial compare LIBRARY QUERIES.json NEW_DIRECTORY
+    bundle exec ruby bin/search-trial score RUN.json JUDGMENTS.json
+  HELP
+end

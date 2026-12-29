@@ -1,0 +1,6 @@
+<div data-file-status>
+  <% if @tab == "downloads" %><bdi dir="ltr"><%= bytes(row["total"]) %></bdi><% end %>
+  <% if row["excluded"] == 1 %><span><%= t(:excluded) %></span><% end %>
+  <span data-pending-text hidden><%= t(:text_pending) %></span>
+  <span data-failed-text hidden><%= t(:text_failed) %> <button data-retry-text="<%= row["id"] %>"><%= t(:retry) %></button></span>
+</div>

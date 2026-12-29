@@ -5,10 +5,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: release-please
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -16,18 +12,51 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
       issues: write
-      actions: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+      release_id: ${{ steps.release.outputs.id }}
     steps:
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
-      # Tags created with GITHUB_TOKEN don't trigger push workflows.
-      - name: Build the installers from the release tag
-        if: steps.release.outputs.release_created == 'true'
+
+  # Retrying a failed draft check must reuse the original release outputs.
+  draft:
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check the draft created by Release Please
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag_name }}
-        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f publish=true
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$TAG" && -n "$SHA" ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" |
+            jq -e --arg tag "$TAG" --arg sha "$SHA" \
+              '.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $sha'
+
+  # Preserve the merging actor and the called workflow in GitHub's OIDC
+  # claims. The vault authorizes the signing jobs on main only.
+  installers:
+    needs: [release, draft]
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+      sha: ${{ needs.release.outputs.sha }}
+      release_id: ${{ needs.release.outputs.release_id }}
