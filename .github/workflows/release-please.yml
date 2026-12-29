@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      resume_draft:
+        description: "Existing Release Please draft ID to finish after a signing repair (optional)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -27,36 +32,59 @@ jobs:
     steps:
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
+        if: inputs.resume_draft == ''
+      - name: Validate a request to resume publication
+        if: inputs.resume_draft
+        env:
+          DRAFT: ${{ inputs.resume_draft }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == AliOsm ]]
+          [[ "$DRAFT" =~ ^[1-9][0-9]*$ ]]
 
   # Retrying a failed draft check must reuse the original release outputs.
   draft:
     needs: release
-    if: needs.release.outputs.created == 'true'
+    if: needs.release.outputs.created == 'true' || inputs.resume_draft != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+      release_id: ${{ steps.check.outputs.release_id }}
     steps:
       - name: Check the draft created by Release Please
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          RELEASE_ID: ${{ inputs.resume_draft || needs.release.outputs.release_id }}
+          RESUME: ${{ inputs.resume_draft }}
           TAG: ${{ needs.release.outputs.tag }}
           SHA: ${{ needs.release.outputs.sha }}
         run: |
-          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$TAG" && -n "$SHA" ]]
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" |
-            jq -e --arg tag "$TAG" --arg sha "$SHA" \
-              '.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $sha'
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")
+          jq -e --arg id "$RELEASE_ID" '
+            .draft and (.prerelease | not) and (.id | tostring) == $id and
+            .author.login == "github-actions[bot]" and
+            (.tag_name | test("^v0[.]0[.][1-9][0-9]*$")) and
+            (.target_commitish | test("^[0-9a-f]{40}$"))' <<< "$draft" >/dev/null
+          tag=$(jq -r .tag_name <<< "$draft")
+          sha=$(jq -r .target_commitish <<< "$draft")
+          if [[ -z "$RESUME" ]]; then
+            [[ "$tag" == "$TAG" && "$sha" == "$SHA" ]]
+          fi
+          printf 'tag=%s\nsha=%s\nrelease_id=%s\n' "$tag" "$sha" "$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
   # Preserve the merging actor and the called workflow in GitHub's OIDC
   # claims. The vault authorizes the signing jobs on main only.
   installers:
-    needs: [release, draft]
+    needs: draft
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ needs.release.outputs.tag }}
-      sha: ${{ needs.release.outputs.sha }}
-      release_id: ${{ needs.release.outputs.release_id }}
+      tag: ${{ needs.draft.outputs.tag }}
+      sha: ${{ needs.draft.outputs.sha }}
+      release_id: ${{ needs.draft.outputs.release_id }}

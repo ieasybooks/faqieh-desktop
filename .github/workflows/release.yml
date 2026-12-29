@@ -47,6 +47,7 @@ jobs:
             [[ "$TAG" =~ ^v0\.0\.[1-9][0-9]*$ && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
             [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$RELEASE_SHA" ]]
             git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
+            git diff --exit-code "$RELEASE_SHA" "$GITHUB_SHA" -- .release-please-manifest.json
             sha="$RELEASE_SHA"
           fi
           version=$(git show "$sha:.release-please-manifest.json" | jq -er '.["."]')
@@ -94,6 +95,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
+      - name: Exercise the signing keychain with a disposable identity
+        if: runner.os == 'macOS' && !inputs.tag
+        run: bash packaging/test_apple_signing.sh
       - name: Run the desktop tests
         shell: bash
         run: |
@@ -141,6 +145,13 @@ jobs:
         env:
           UPDATE_PUBLIC_PEM: ${{ inputs.tag && vars.UPDATE_PUBLIC_PEM || '' }}
         run: ruby packaging/build.rb
+      # Build the exact tag first. Only the signing tools may come from
+      # the approved workflow revision when finishing an older draft.
+      - name: Prepare the repaired Mac signing tools
+        if: runner.os == 'macOS' && inputs.tag && inputs.sha != github.sha
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git restore --source="$GITHUB_SHA" -- packaging/apple-signing.sh packaging/signing-keychain.sh packaging/macos.rb
       - name: Fetch Mac signing credentials
         if: runner.os == 'macOS' && inputs.tag
         uses: ieasybooks/vault@1bce5652d3d2461b0c6d590c3358d8c877fe61c8 # v1.1.0
