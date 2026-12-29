@@ -55,10 +55,9 @@ module MacOS
     puts "Checked #{files.size} Mach-O targets for #{arch} on macOS #{minimum}"
   end
 
-  def sign(app, identity, keychain: nil)
+  def sign(app, identity)
     if identity
       options = ["codesign", "--force", "--timestamp", "--options", "runtime", "--sign", identity]
-      options.push("--keychain", keychain) if keychain
       Dir.glob("#{app}/Contents/**/*").sort.reverse_each do |path|
         next if File.symlink?(path)
         if File.file?(path)
@@ -96,7 +95,7 @@ module MacOS
     dmg = "dist/Faqieh-#{version}-#{platform}.dmg"
     run("/usr/libexec/PlistBuddy", "-c", "Set :LSMinimumSystemVersion #{MINIMUM}", "#{app}/Contents/Info.plist")
     verify_targets(app, platform.delete_prefix("macos-"))
-    sign(app, identity, keychain:)
+    sign(app, identity)
     if identity
       # A copied app may be opened offline, outside the notarized disk image.
       Dir.mktmpdir do |dir|
@@ -107,7 +106,7 @@ module MacOS
     end
     disk_image(app, dmg)
     return unless identity
-    run("codesign", "--force", "--timestamp", "--keychain", keychain, "--sign", identity, dmg)
+    run("codesign", "--force", "--timestamp", "--sign", identity, dmg)
     notarize(dmg, dmg, keychain)
     run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", dmg)
     run("spctl", "--assess", "--type", "execute", app)

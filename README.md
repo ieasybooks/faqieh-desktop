@@ -65,6 +65,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) for changes tha
 The publisher checks the tag and compares the names, sizes and SHA-256 digests of all 17 assets with GitHub's copy. It rejects stale releases and unexpected files. It then publishes the draft as the latest [GitHub Release](https://github.com/ieasybooks/faqieh-desktop/releases). The final job downloads the public files without a token and retries stale responses for up to ten minutes.
 
 - If a build or draft check fails, fix the cause and rerun the failed jobs on the original **Release Please** run. Keep the draft private until the checks pass.
+- If signing needs a workflow repair, merge the repair first. The release owner can run **Release Please** on `main` with the numeric ID of the existing draft in `resume_draft`. The workflow checks the draft, tag, commit and current version again. All five installers build from the tagged sources. Only the Mac signing tools come from the repaired workflow after the app is built.
 - If the public download check fails, the release is already public. Inspect the failed URL and rerun the verification job after confirming the expected bytes. For the initial rollout, deploy the website after all five public download links pass verification.
 - Pull requests and manual runs of **Release** build test installers in `desktop-test`. Their artifacts expire after seven days. They do not publish.
 
