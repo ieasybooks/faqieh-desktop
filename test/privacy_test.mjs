@@ -16,7 +16,7 @@ function setup(t) {
       if (selector.includes('audio')) return audio;
       return null;
     },
-    querySelectorAll: () => actions,
+    querySelectorAll: selector => selector.includes('transcript-segment-menu-action') ? actions : [],
     addEventListener: (key, fn) => events[key] = fn
   };
   const location = {href:'http://localhost/en/media/1', replace(url) { this.next = url; }};
@@ -29,19 +29,6 @@ function setup(t) {
   return {events, actions, toasts, location, audio, update};
 }
 
-test('clearing an offline transcript draft releases only the empty search', t => {
-  const {events, update} = setup(t);
-  document.documentElement.setAttribute = () => {};
-  document.querySelectorAll = () => [];
-  update({online:false});
-  const input = {matches:() => true, dataset:{}, value:'private'};
-  events.input({target:input});
-  assert.equal(input.dataset.savedQuery, '');
-  input.value = '  ';
-  events.input({target:input});
-  assert.equal(input.dataset.savedQuery, undefined);
-});
-
 test('saved frames hide live account actions even before a reconnection', t => {
   const {events, actions} = setup(t);
   const target = {id:'transcript-segments', querySelector:() => ({})};
@@ -52,164 +39,51 @@ test('saved frames hide live account actions even before a reconnection', t => {
   assert.equal(actions[0].hidden, false);
 });
 
-test('the old form leaves the sign-in redirect to the full navigation', async t => {
-  const {location, update} = setup(t);
-  location.pathname = '/en/users/sign_in';
-  location.href = 'http://localhost' + location.pathname;
-  document.querySelectorAll = () => [];
-  document.documentElement.setAttribute = () => {};
-  const requests = [];
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    requests.push([url, options.redirect]);
-    return {status:0, type:'opaqueredirect'};
-  });
-  update({online:true, accountVersion:1, signedIn:false});
-  update({online:true, accountVersion:2, signedIn:true});
-  await new Promise(setImmediate);
-  update({online:true, accountVersion:2, signedIn:true});
-  assert.deepEqual(requests, []);
-  // A still-guest refresh can race with sign-in. Never follow it to Home.
-  update({online:true, accountVersion:3, signedIn:false});
-  await new Promise(setImmediate);
-  assert.deepEqual(requests, [[location.href, 'manual']]);
-});
-
-test('sign-out locks the old account immediately and waits for Stay to verify the guest', async t => {
-  const {events, update} = setup(t);
-  const flags = new Set();
-  document.documentElement = {
-    hasAttribute:key => flags.has(key), setAttribute:key => flags.add(key), removeAttribute:key => flags.delete(key)
+test('reconnect reloads visible incomplete frames, clears preload cache and resets saved transcripts', t => {
+  const {update, actions} = setup(t);
+  const loads = new Map([['notes', Promise.resolve()]]);
+  let reloaded = 0, reset;
+  const visibleFrame = {closest:() => null, getClientRects:() => [{}], reload() { reloaded++; }};
+  const hiddenFrame = {closest:() => ({}), loading:'eager', reload() { assert.fail('hidden frame reloaded'); }};
+  const transcriptPanel = {dispatchEvent(event) { reset = event.detail; }};
+  const transcript = {querySelector:selector => selector === '[data-saved-transcript]' ? {} : null};
+  document.Stimulus = {getControllerForElementAndIdentifier:() => ({loads})};
+  document.querySelector = selector => ({
+    '[data-media-show]':{},
+    '#transcript-segments':transcript,
+    '[data-controller=transcript]':transcriptPanel,
+    '[data-transcript-search-form] [name=q]':{value:'query'}
+  })[selector] || null;
+  document.querySelectorAll = selector => {
+    if (selector.includes('turbo-frame')) return [visibleFrame, hiddenFrame];
+    if (selector.includes('transcript-segment-menu-action')) return actions;
+    return [];
   };
-  document.querySelectorAll = () => [];
-  document.head = {querySelector:() => null};
-  document.createElement = () => ({content:{querySelector:key => key === 'meta[name="faqieh-desktop"]' ? {} : null}});
-  const requests = [];
-  t.mock.method(globalThis, 'fetch', async url => {
-    requests.push(url);
-    return new Response('guest', {headers:{'X-Faqieh-Account-Version':'2'}});
-  });
-  update({online:true, accountVersion:1, signedIn:true});
-  events['faqieh:signed-out']();
-  assert.deepEqual([...flags], ['data-privacy-lock']);
-  const guest = {online:true, accountVersion:2, signedIn:false};
-  update(guest, {departing:true});
-  assert.deepEqual([...flags], ['data-privacy-lock']);
-  assert.deepEqual(requests, []);
-  update(guest);
-  await new Promise(setImmediate);
-  assert.equal(requests.length, 1);
-  assert.equal(document.body.dataset.accountVersion, '2');
-  assert.equal(flags.size, 0);
+  update({online:false});
+  assert.equal(actions[0].hidden, true);
+  update({online:true});
+  assert.equal(loads.size, 0);
+  assert.equal(reloaded, 1);
+  assert.equal(hiddenFrame.loading, 'lazy');
+  assert.deepEqual(reset, {reload:true, defer:true});
+  assert.equal(actions[0].hidden, true);
 });
 
-for (const event of ['pageshow','faqieh:signed-out']) {
-  test('an offline poll after ' + event + ' corrects the locked page and panel labels', t => {
-    const {events, update} = setup(t);
-    const main = {toggleAttribute(name, value) { this[name] = value; }}, panel = {};
-    document.documentElement = {style:{}, setAttribute() {}};
-    document.querySelectorAll = () => [];
-    document.querySelector = key => ({main, '#panel-notebook':panel})[key];
-    document.body.hasAttribute = key => key === 'data-private-page';
-    events[event]({persisted:true});
-    assert.equal(main.textContent, 'Sign in');
-    assert.equal(main['data-offline-placeholder'], false);
-    update({online:false}, {departing:true});
-    assert.equal(main.textContent, 'An internet connection is required');
-    assert.equal(document.title, main.textContent);
-    assert.equal(panel.textContent, main.textContent);
-    events.pageshow({persisted:true});
-    assert.equal(main.textContent, 'An internet connection is required');
-    assert.equal(main['data-offline-placeholder'], true);
-    assert.equal(panel.textContent, main.textContent);
-  });
-}
-
-test('online sign-out clears personal text without reporting a connection failure', t => {
-  const {events, toasts} = setup(t);
-  const main = {textContent:'personal note', toggleAttribute() {}};
-  const draft = {value:'draft', defaultValue:''};
-  document.body.hasAttribute = key => key === 'data-private-page';
-  document.documentElement.setAttribute = () => {};
-  document.querySelector = key => key === 'main' ? main : null;
-  document.querySelectorAll = key => key === '[data-note-form] textarea' ? [draft] : [];
-  events['faqieh:signed-out']();
-  assert.equal(main.textContent, 'Sign in');
-  assert.equal(document.title, 'Sign in');
-  assert.deepEqual(toasts, ['Your text was not saved.']);
-  assert.equal(draft.value, '');
+test('transient offline keeps a loaded study iframe while Work offline tears it down', t => {
+  const {update} = setup(t);
+  const iframe = {};
+  const mounted = {dataset:{private:'notes', current:'notes'}, querySelector:selector => selector === 'iframe' ? iframe : null};
+  const empty = {dataset:{private:'bookmarks', current:'bookmarks'}, querySelector:() => null};
+  document.querySelectorAll = selector => selector === '[data-private]' ? [mounted, empty] : [];
+  update({online:false, manual:false});
+  assert.equal(mounted.dataset.current, 'notes');
+  assert.equal(mounted.textContent, undefined);
+  assert.equal(empty.dataset.current, undefined);
+  assert.equal(empty.textContent, 'An internet connection is required');
+  update({online:false, manual:true});
+  assert.equal(mounted.dataset.current, undefined);
+  assert.equal(mounted.textContent, 'An internet connection is required');
 });
-
-for (const result of ['current', 'superseded', 'aborted', 'incomplete']) {
-  test('restoring an account updates form tokens before enabling progress: ' + result, async t => {
-    const {events, update} = setup(t);
-    const param = 'meta[name="csrf-param"]', token = 'meta[name="csrf-token"]';
-    const player = '[data-media-player-progress-url-value]';
-    const tags = {[param]:{content:'old name'}, [token]:{content:'old token'}};
-    const enabled = [];
-    const retained = {dataset:{
-      set mediaPlayerProgressUrlValue(url) {
-        if (url) enabled.push([url,tags[param].content,tags[token].content]);
-      }
-    }};
-    const fresh = {
-      'meta[name="faqieh-desktop"]':{},
-      [param]:{content:'new name'}, [token]:result === 'incomplete' ? null : {content:'new token'},
-      [player]:{dataset:{mediaPlayerProgressUrlValue:'/progress'}}
-    };
-    const locks = new Set();
-    Object.assign(document, {
-      documentElement:{
-        hasAttribute:key => locks.has(key), setAttribute:key => locks.add(key), removeAttribute:key => locks.delete(key)
-      },
-      head:{querySelector:key => tags[key]},
-      querySelector:key => key === player ? retained : tags[key],
-      querySelectorAll:() => [],
-      createElement:() => ({content:{querySelector:key => fresh[key]}})
-    });
-    t.mock.method(globalThis, 'fetch', async () => new Response('live', {
-      headers:{'X-Faqieh-Account-Version':result === 'superseded' ? '1' : '2'}
-    }));
-    update({online:true,accountVersion:1});
-    update({online:true,accountVersion:2,signedIn:true});
-    if (result === 'aborted') events['turbo:before-render']();
-    await new Promise(resolve => setImmediate(resolve));
-    const restored = result === 'current';
-    assert.equal(locks.has('data-privacy-lock'), !restored);
-    assert.deepEqual(enabled, restored ? [['/progress','new name','new token']] : []);
-    assert.equal(tags[token].content, restored ? 'new token' : 'old token');
-    assert.equal(tags[param].content, restored ? 'new name' : 'old name');
-  });
-}
-
-for (const embedded of [false, true]) {
-  test('disconnect warns once before discarding the ' + (embedded ? 'embedded' : 'live') + ' notebook', t => {
-    const form = {dataset:{},matches:selector => selector === '.dirty,.saving'};
-    const forms = selector => selector === 'form[data-controller~="autosave"]' ? [form] : [];
-    const frame = {contentDocument:{querySelectorAll:forms}};
-    const panel = {dataset:{}, textContent:'private draft'};
-    const document = {
-      body:{hasAttribute:()=>false}, documentElement:{setAttribute(){}}, addEventListener(){},
-      querySelector:selector => !embedded && selector === '#panel-notebook' ? panel : null,
-      querySelectorAll:selector => {
-        if (!embedded) return forms(selector);
-        if (selector === '[data-private] iframe') return [frame];
-        return selector === '[data-private]' ? [panel] : [];
-      }
-    };
-    Object.assign(globalThis,{window:document,document});
-    t.after(() => {
-      delete globalThis.document;
-      delete globalThis.window;
-    });
-    const warnings = [];
-    const update = installPrivacy({playback, text:(_,en)=>en,toast:message=>warnings.push(message)});
-    update({online:false});
-    update({online:false});
-    assert.deepEqual(warnings, ['Connection lost. Your text was not saved.']);
-    assert.equal(form.dataset.discardDraft, '');
-    assert.equal(panel.textContent, 'An internet connection is required');
-  });
-}
 
 test('video navigation carries the recording that supplied the timestamp', t => {
   const {events, location} = setup(t);
@@ -264,8 +138,7 @@ for (const action of ['resume', 'passage', 'audio', 'audio then video', 'widget 
       head:{append:meta => { policy = meta; }},
       createElement:() => ({dataset:{}}),
       documentElement:{setAttribute(){}, hasAttribute:()=>false},
-      querySelectorAll:selector => selector.includes('iframe') && !selector.includes('[data-private]') ?
-        [{remove() { removed = true; }}] : [],
+      querySelectorAll:selector => selector.includes('iframe') ? [{remove() { removed = true; }}] : [],
       querySelector:selector => {
         if (selector === 'meta[data-offline-policy]') return policy;
         if (selector === '[data-media-show]') return {};
@@ -275,10 +148,9 @@ for (const action of ['resume', 'passage', 'audio', 'audio then video', 'widget 
         return original(selector);
       }
     });
-    t.mock.method(globalThis, 'fetch', async () => { throw new DOMException('Page replaced', 'AbortError'); });
     update({online:false,manual:true});
     assert.equal(removed, true);
-    assert.equal(policy.dataset.turboTrack, "reload");
+    assert.equal(policy.dataset.turboTrack, 'reload');
     assert.equal(playing, false);
     assert.equal(player.getCurrentTime(), 1500);
     if (action.startsWith('audio')) {
@@ -450,8 +322,9 @@ test('an outgoing player cannot export a clip under the incoming media ID', t =>
   assert.equal(detail.result, undefined);
 });
 
-test('a saved reader checks the version on the actual bookmark in its study frame', async t => {
+test('a saved reader checks the version on bookmarks and refreshes on an empty 401 frame', t => {
   const events = {}, toasts = [];
+  let refreshed = 0;
   const area = {dataset:{private:'bookmarks'}, getAttribute:() => 'bookmarks', replaceChildren(frame) { this.frame = frame; }};
   const source = Object.assign(new EventTarget(), {src:'http://localhost/_desktop/audio/1?v=A'});
   const audio = Object.assign(new EventTarget(), {
@@ -460,7 +333,7 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   const frame = {
     isConnected:true,
     contentDocument:{defaultView:{addEventListener:(event, handler) => events[event] = handler},
-      documentElement:{classList:{toggle() {}}}, body:{dataset:{audioVersion:'A'}}}
+      documentElement:{classList:{toggle() {}}}, body:{children:[{}], dataset:{audioVersion:'A'}}}
   };
   const document = {
     body:{hasAttribute:key => key === 'data-local'},
@@ -470,15 +343,13 @@ test('a saved reader checks the version on the actual bookmark in its study fram
       '[data-private]':area, '[data-private]:not([hidden])':area, '[data-study]':{dataset:{study:'1'}}, '[data-study] audio':audio
     })[selector], addEventListener() {}
   };
-  const original = globalThis.fetch;
-  Object.assign(globalThis, {window:document, document, location:{href:'http://localhost/_desktop/media/1'},
-    fetch:async () => new Response('{"signed_in":true}', {headers:{'X-Faqieh-Account-Version':'1'}})});
+  Object.assign(globalThis, {window:document, document, location:{href:'http://localhost/_desktop/media/1'}});
   t.after(() => {
     for (const key of ['document', 'location', 'window']) delete globalThis[key];
-    globalThis.fetch = original;
   });
-  installPrivacy({playback, text:(_,en) => en, toast:message => toasts.push(message)})({online:true,accountVersion:1,lang:'en'});
-  await new Promise(resolve => setImmediate(resolve));
+  installPrivacy({playback, text:(_,en) => en, toast:message => toasts.push(message), refresh:() => refreshed++})({
+    online:true, signedIn:true, accountVersion:1, lang:'en'
+  });
   area.frame.onload();
   events['transcript:seek']({detail:{audioVersion:'B', time:92}});
   assert.equal(toasts.length, 1);
@@ -491,36 +362,18 @@ test('a saved reader checks the version on the actual bookmark in its study fram
   t.after(() => listening.disconnect());
   assert.equal(listening.position, 15);
   assert.equal(audio.faqiehPendingSeek, undefined);
+  // Empty 401 document refreshes state without clearing dataset.current into an iframe loop.
+  area.frame.contentDocument = {body:{children:[]}};
+  area.frame.onload();
+  assert.equal(refreshed, 1);
+  assert.equal(area.dataset.current, 'bookmarks');
+  // Null contentDocument (cancelled WebKit load) allows remounting.
   area.frame.contentDocument = null;
   area.frame.onload();
   assert.equal(area.dataset.current, undefined);
 });
 
-test('a departing saved reader never reopens study tools for a different session', async t => {
-  const {update} = setup(t);
-  const flags = new Set();
-  document.body = {dataset:{accountVersion:'1'}, hasAttribute:key => key === 'data-local'};
-  document.documentElement = {
-    hasAttribute:key => flags.has(key), setAttribute:key => flags.add(key), removeAttribute:key => flags.delete(key)
-  };
-  document.querySelector = key => ['[data-private]', '[data-study]'].includes(key) ? {} : null;
-  document.querySelectorAll = () => [];
-  const requests = [];
-  t.mock.method(globalThis, 'fetch', async url => {
-    requests.push(url);
-    return new Response('{"signed_in":true}', {headers:{'X-Faqieh-Account-Version':'1'}});
-  });
-  update({online:true, accountVersion:1, signedIn:true}, {departing:true});
-  await new Promise(setImmediate);
-  assert.deepEqual(requests, ['/desktop/v1/session']);
-  assert.equal(flags.size, 0);
-  update({online:true, accountVersion:2, signedIn:false}, {departing:true});
-  await new Promise(setImmediate);
-  assert.equal(requests.length, 1);
-  assert.ok(flags.has('data-privacy-lock'));
-});
-
-test('guest study sign-in keeps only media context and the current language and position', async t => {
+test('guest study sign-in keeps only media context and the current language and position', t => {
   const area = {dataset:{private:'notes'},replaceChildren(link) { this.link = link; }};
   const audio = {readyState:1, currentTime:42, querySelector:()=>({src:'http://localhost/_desktop/audio/1?v=A'})};
   const handlers = {};
@@ -534,16 +387,12 @@ test('guest study sign-in keeps only media context and the current language and 
       '#playlist-items':{dataset:{playlistRequestedId:'7'}}
     })[selector], addEventListener(){}
   };
-  const original = globalThis.fetch;
-  const location = new URL('http://localhost/_desktop/media/1?language=ar&q=private&desktop_recording=B#segment-956569699');
-  Object.assign(globalThis,{document,window:document,location,
-    fetch:async()=>new Response('{"signed_in":false}',{headers:{'X-Faqieh-Account-Version':'1'}})});
+  const location = new URL('http://localhost/_desktop/media/1?language=ar&q=private#segment-956569699');
+  Object.assign(globalThis,{document,window:document,location});
   t.after(()=>{
     for(const key of ['document','window','location']) delete globalThis[key];
-    globalThis.fetch=original;
   });
-  installPrivacy({playback, text:(_,en)=>en})({online:true,accountVersion:1,lang:'ar'});
-  await new Promise(resolve=>setImmediate(resolve));
+  installPrivacy({playback, text:(_,en)=>en})({online:true,signedIn:false,accountVersion:1,lang:'ar'});
   audio.currentTime=47;
   handlers.click?.();
   const path = new URL(area.link.href,location).searchParams.get('return_to');

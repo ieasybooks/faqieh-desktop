@@ -31,14 +31,10 @@ module Faqieh
       @server, @profile = server, profile
       @host = "127.0.0.1:#{server.config.fetch(:Port)}"
       @origin = "http://#{@host}"
-      @recent = []
-      @recordings = {}
-      @document = 0
-      @display_order = {}
       @launch = SecureRandom.hex(32)
       @session = SecureRandom.hex(32)
       @catalog = catalog
-      @site = Site.new(@catalog, profile) { @recent.clear }
+      @site = Site.new(@catalog, profile)
       @login = BrowserLogin.new(@catalog.site.origin, server.config[:Port])
       @online = nil
       @home = :unknown
@@ -98,7 +94,7 @@ module Faqieh
 
     def probe
       @checks.synchronize do
-        # Losing connectivity clears private drafts. Confirm a transient failure first.
+        # Confirm a transient failure before reporting offline.
         connected = !@profile.offline? && @catalog.reachable?
         if !connected && connected?
           sleep 1.5
@@ -126,7 +122,8 @@ module Faqieh
       res["Referrer-Policy"] = "no-referrer"
       res["X-Content-Type-Options"] = "nosniff"
       res["X-Frame-Options"] = "DENY"
-      res["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; form-action 'self'"
+      img_src = online? ? "'self' data: https:" : "'self' data:"
+      res["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src #{img_src}; font-src 'self'; form-action 'self'"
       raise WEBrick::HTTPStatus::Forbidden unless req["host"] == @host
       return launch(req, res) if req.path == "#{ROOT}/launch"
       return browser_return(req, res) if req.path == "#{ROOT}/oauth/return"
@@ -154,10 +151,6 @@ module Faqieh
           probe
           prepare(req) if connected? && unavailable?
           @storage.use { json(res, state) }
-        elsif path == "/displayed" && req.request_method == "POST"
-          # Turbo may reuse a prefetched or cached page without contacting
-          # Rails again. A busy library poll must not delay this handoff.
-          json(res, {accepted: displayed(JSON.parse(req.body))})
         elsif path == "/offline" && req.request_method == "POST"
           @profile.set("offline", JSON.parse(req.body)["value"] ? "1" : "0")
           if @profile.offline?
@@ -181,6 +174,7 @@ module Faqieh
         elsif MODES.include?(req.request_method) && path.match?(%r{\A/audio/\d+\z})
           audio(req, res, path.split("/").last.to_i)
         else
+          warm_sidebar if should_warm_sidebar?(req, path)
           @storage.use { local(req, res, path) }
         end
       else
@@ -209,7 +203,7 @@ module Faqieh
     rescue *Catalog::TRANSPORT, Catalog::Failure => e
       warn "Connection: #{e.class}"
       @probe_due = true unless e.is_a?(Catalog::Failure) || e.is_a?(Catalog::Offline)
-      if !req.path.start_with?("#{ROOT}/") && req["Accept"].to_s.include?("text/html") && req.request_method == "GET"
+      if html_fallback?(req)
         fallback(req, res)
       else
         json(res, {error: "offline"}, 503)
@@ -254,7 +248,7 @@ module Faqieh
     def account_action(req, res, path)
       data = JSON.parse(req.body || "{}")
       case path
-      when "/signout" then sign_out(data["accountVersion"])
+      when "/signout" then sign_out
       when "/oauth/start"
         raise Catalog::Offline unless online?
         url, attempt = @login.start(data.fetch("provider"), @profile.language)
@@ -278,11 +272,10 @@ module Faqieh
       json(res, response.status == 200 ? JSON.parse(response.body) : {failed: true})
     end
 
-    def sign_out(version = nil)
-      return unless @site.clear(expected: version)
+    def sign_out
+      @site.clear
       @login.cancel
       @bootstrap.synchronize { @prepared = nil }
-      @site.with_account { @recent.clear }
     end
 
     def live(req, res)
@@ -294,12 +287,8 @@ module Faqieh
       if (font = req.path[%r{\A/assets/([a-zA-Z0-9-]+)-[a-f0-9]+\.woff2\z}, 1]) && STATIC.key?("/ui/#{font}.woff2")
         return asset(req, res, "/ui/#{font}.woff2")
       end
-      if req.request_method == "GET" && req.path.match?(%r{\A/(ar|en)/media/\d+/transcript_segments\z}) &&
-          req.query["desktop_saved"] == "1"
-        return fallback(req, res)
-      end
       if @profile.offline? || @online == false || unavailable?
-        return fallback(req, res) if req["Accept"].to_s.include?("text/html")
+        return fallback(req, res) if html_fallback?(req)
         raise Catalog::Offline
       end
       # Preserve YouTube's required embedding origin without exposing the
@@ -318,59 +307,40 @@ module Faqieh
       else
         @site.visit(req, res)
       end
-      # Turbo can install a prefetched body later. Stamp the original
-      # response even if sign-out finishes before the first state poll.
       return unless navigation?(req, res)
       if (account = res["X-Faqieh-Account-Version"])
         # Ignore body-like text in the head's scripts and comments. Some
         # minimal responses (such as validation failures) omit the head.
         offset = res.body.index(%r{</head>}i) || 0
         if (tag = res.body.match(/<body(?=[\s>])/i, offset))
-          stamp = %( data-account-version="#{Integer(account)}" data-account-pending)
+          stamp = %( data-account-version="#{Integer(account)}")
           res.body = res.body.dup.insert(tag.end(0), stamp)
         end
       end
       return if prefetch?(req)
-      # A failed form submission (e.g. Devise's 422) replaces the document
-      # too. Only a successful page visit changes the language or recording.
-      return document(req, res) unless req.request_method == "GET" && res.status == 200
+      return unless req.request_method == "GET" && res.status == 200
       if (lang = req.path[%r{\A/(ar|en)(?:/|$)}, 1])
         @profile.set("language", utf8(lang)) unless @profile.language == lang
       end
-      document(req, res, req.path[MEDIA, 1], res["X-Faqieh-Audio-Version"])
+      cache_sidebar(lang || @profile.language, res["X-Faqieh-Account-Version"], res.body)
     end
 
-    # A full navigation supersedes in-flight reports from the old window.
-    # Turbo can morph around the same player, so the browser confirms which
-    # recording survived instead of trusting the incoming page's version.
-    def document(req, res, id = nil, version = nil)
-      @bootstrap.synchronize do
-        if req["X-Faqieh-Turbo-Visit"] == "true"
-          @recordings[id] ||= version if id && version
-          return
-        end
-        @document += 1
-        @display_order.clear
-        @recordings[id] = version if id && version
-        res.body = res.body.sub(/<html(?=[\s>])/i, %(<html data-desktop-document="#{@document}"))
-      end
+    def cache_sidebar(lang, version, body)
+      return unless version && body.is_a?(String)
+      fragments = View.extract_sidebar_chrome(utf8(body))
+      @site.cache_chrome(lang, Integer(version), fragments) if fragments
     end
 
-    def displayed(data)
-      raise ArgumentError unless data.is_a?(Hash)
-      id, version, document, sequence = data.values_at("id", "version", "document", "sequence")
-      raise ArgumentError unless id.is_a?(String) && id.match?(/\A[1-9]\d*\z/)
-      raise ArgumentError unless version.is_a?(String) && version.match?(/\A(?:none|[0-9a-f]{64})\z/)
-      raise ArgumentError unless document.is_a?(Integer) && sequence.is_a?(Integer) && sequence.positive?
-      @bootstrap.synchronize do
-        return false unless document == @document
-        last = @display_order.fetch(id, 0)
-        # A retry after a lost reply is safe only for the same selection.
-        return sequence == last && @recordings[id] == version if sequence <= last
-        @display_order[id] = sequence
-        @recordings[id] = version
-        true
-      end
+    def html_fallback?(req)
+      return false if req.path.start_with?("#{ROOT}/")
+      return false unless req["Accept"].to_s.include?("text/html")
+      return true if req.request_method == "GET"
+      req.request_method == "POST" && !background_write?(req)
+    end
+
+    def background_write?(req)
+      req["X-CSRF-Token"] || req["X-Requested-With"] || req["Turbo-Frame"] ||
+        req["Sec-Fetch-Dest"] == "empty" || req["Accept"].to_s.include?("text/vnd.turbo-stream.html")
     end
 
     def prefetch?(req) = req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
@@ -428,10 +398,13 @@ module Faqieh
       when *STATIC.keys
         asset(req, res, path)
       when "/shorts"
-        redirect(res, online? ? "/#{@profile.language}/shorts" : "#{ROOT}/downloads")
+        redirect(res, online? ? "/#{@profile.language}/shorts?from=menu" : "#{ROOT}/downloads")
       when "/home"
         redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
-      when "/chrome", FRAME, SEARCH_FRAME, %r{\A/(downloads|search|settings|queue|speakers|channels|playlists|media/\d+)\z}
+      when "/speakers", "/channels", "/playlists"
+        return redirect(res, "/#{@profile.language}#{path}") if online? && req.query.empty? && !req["Turbo-Frame"]
+        page(req, res, path)
+      when "/chrome", FRAME, SEARCH_FRAME, %r{\A/(downloads|search|settings|queue|media/\d+)\z}
         page(req, res, path)
       else
         raise WEBrick::HTTPStatus::NotFound
@@ -459,6 +432,7 @@ module Faqieh
         raise Catalog::Failure
       end
       @bootstrap.synchronize { @prepared = [path, response] }
+      cache_sidebar(@profile.language, response["X-Faqieh-Account-Version"], response.body)
       @home = :ready
       path
     rescue *Catalog::TRANSPORT, Catalog::Failure
@@ -492,6 +466,9 @@ module Faqieh
         saved = id && @storage.use { library.available(kind, [id.to_i]).any? }
         params = saved ? {id:, tab: req.query["tab"]}.compact : {}
         params[:q] = req.query["q"] if req.query.key?("q")
+        # Keep a failed bare collection non-empty so local() does not bounce
+        # back to the live page before the probe notices the outage.
+        params[:q] ||= "" unless id
         path = if saved || !id
           "#{ROOT}/#{kind}"
         else
@@ -500,16 +477,11 @@ module Faqieh
         return redirect(res, params.empty? ? path : "#{path}?#{URI.encode_www_form(params)}")
       end
       segment = req.path[MEDIA, 1]
-      # While a display report is pending the URL carries the selection.
-      # Only a real versioned link can authorize a timestamp.
-      recording = req.query["desktop_recording"] || @bootstrap.synchronize { @recordings[segment] } if segment
       @storage.use do
         saved = segment && library.saved(segment.to_i)
-        # Explicit links identify their own recording, checked by View. Only
-        # a bare reload depends on the last live player for this media.
         if req.query.key?("v")
           saved = nil if req.query["v"].to_s.empty? || req.query["v"] == "none"
-        elsif req.query["t"] || (saved && recording && recording != JSON.parse(saved["metadata"])["audio_version"])
+        elsif req.query["t"]
           saved = nil
         end
         route = saved ? "/media/#{segment}" : "/downloads"
@@ -525,20 +497,51 @@ module Faqieh
       res["Content-Type"] = "text/html; charset=utf-8"
       pairs = URI.decode_www_form(req.query_string.to_s)
       params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }
-      recent, version = @site.with_account { [@recent.dup, it] }
-      view = View.new(library, @profile, online?, issue: @storage.issue, journal_path: @storage.journal_path, recent:, version:, request_url: req.unparsed_uri)
+      version, signed_in, chrome = @site.chrome(@profile.language)
+      view = View.new(library, @profile, online?, signed_in:, chrome:, loading_home: @home == :loading,
+        issue: @storage.issue, journal_path: @storage.journal_path, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
-      document(req, res) if !prefetch?(req) && navigation?(req, res)
     rescue WEBrick::HTTPStatus::NotFound
       # Back and Forward can point into a previous library or a removed download.
       query = params["q"] if %w[/speakers /channels /playlists].include?(path)
       redirect(res, query.to_s.empty? ? "#{ROOT}/downloads" : "#{ROOT}/search?#{URI.encode_www_form(q: query)}")
     end
 
+    def should_warm_sidebar?(req, path)
+      return false unless req.request_method == "GET" && online? && !req["Turbo-Frame"]
+      return false if @home == :loading
+      return false if %w[/speakers /channels /playlists].include?(path) && req.query.empty?
+      return false unless full_local_page?(path, req.query)
+      _, signed_in, chrome = @site.chrome(@profile.language)
+      signed_in && chrome.nil?
+    end
+
+    def full_local_page?(path, params)
+      return false if params["rows"] == "1" || params["batch"]
+      path.match?(%r{\A/(?:downloads|search|settings|queue|media/\d+|speakers|channels|playlists)\z})
+    end
+
+    def warm_sidebar
+      return unless @preparing.try_lock
+      begin
+        version, signed_in, chrome = @site.chrome(@profile.language)
+        return unless online? && signed_in && chrome.nil?
+        load_home(Net::HTTP::Get.new("/#{@profile.language}", "Accept" => "text/html"))
+        version, signed_in, chrome = @site.chrome(@profile.language)
+        @site.cache_chrome(@profile.language, version, {}) if signed_in && chrome.nil?
+      ensure
+        @preparing.unlock
+      end
+    rescue Site::Incompatible
+      @home = :incompatible
+    rescue Site::Superseded, *Catalog::TRANSPORT, Catalog::Failure
+      nil
+    end
+
     def state
-      recent, version, signed_in = @site.with_account { [@recent.dup, it, @site.signed_in?] }
+      version, signed_in = @site.with_account { [it, @site.signed_in?] }
       {online: @profile.offline? || unavailable? ? false : connected? || @online, incompatible: @home == :incompatible,
-       connected: connected?, loadingHome: @home == :loading, signedIn: signed_in, accountVersion: version, recent:, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
+       connected: connected?, loadingHome: @home == :loading, signedIn: signed_in, accountVersion: version, manual: @profile.offline?, saved: library.any?, lang: @profile.language, theme: @profile.get("theme") || "system",
        issue: @storage.issue, generation: @storage.generation, readonly: @storage.read_only?, moving: @storage.moving, indexing: library.rebuild_progress,
        update: @updates.state, restart: @updates.restart?, count: library.queue_count, pendingText: library.pending_text_count,
        feed: downloads.feed.status, catalogPending: library.catalog_pending?, metered: @cost.metered,
@@ -626,9 +629,6 @@ module Faqieh
       when "/control"
         downloads.control(data.fetch("action"), Integer(data.fetch("id")), list: data["list"] == true, owner: data["owner"] && Integer(data["owner"]))
         @cost.reconcile
-      when "/recent"
-        queries = Array(data.fetch("queries")).first(6).map { it.to_s.strip[0,160] }.reject(&:empty?).uniq
-        @site.with_account { @recent.replace(queries) if data.fetch("accountVersion").to_s == it.to_s }
       when "/theme"
         theme = data.fetch("theme")
         raise ArgumentError unless %w[system dark light].include?(theme)

@@ -184,10 +184,7 @@ if ARGV.first == "--inside"
         if req.query["step"].start_with?("account-polling-")
           code = empty_responses.fetch(submissions)
           raise "Missing sign-in receipt" unless req.cookies.any? { |c| c.name == "window_no_content" && c.value == code.to_s }
-          warn "Sign-in recovery after #{code}: visibility=#{req.query["visibility"]}, frame suspended=#{req.query["suspended"]}"
-          if req.query["visibility"] == "visible" && req.query["suspended"] != "true"
-            raise "Missing suspended-frame poll after #{code}"
-          end
+          warn "Sign-in recovery after #{code}: visibility=#{req.query["visibility"]}"
         end
         status << req.query.fetch("step")
         warn "Native window reached #{status.last} at #{Time.now.utc}"

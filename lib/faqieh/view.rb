@@ -24,11 +24,37 @@ module Faqieh
     ICONS = JSON.parse(File.binread(File.join(UI, "icons.json"))).freeze
     LABELS = JSON.parse(File.binread(File.join(DIRECTORY, "labels.json"))).freeze
 
-    def initialize(library, profile, online, issue: nil, journal_path: nil, recent: [], version: 0, request_url: nil)
-      @recent, @version, @request_url = recent, version, request_url
+    def initialize(library, profile, online, signed_in: false, chrome: nil, loading_home: false, issue: nil, journal_path: nil, version: 0, request_url: nil)
+      @version, @request_url = version, request_url
+      @signed_in, @chrome, @loading_home = signed_in, chrome, loading_home
       @issue, @journal_path = issue, journal_path
       @library, @profile, @online = library, profile, online
       @lang = profile.language
+    end
+
+    def self.extract_sidebar_chrome(html)
+      html = html.to_s.dup.force_encoding("UTF-8").scrub
+      drawer = html[%r{<nav\b[^>]*\bid="side-menu-drawer"[^>]*>.*?</nav>}mi]
+      return nil unless drawer
+      user = extract_div(drawer, "side-menu-user")
+      return nil unless user
+      study = extract_div(drawer, "side-menu-study")
+      # Skip capturing Study when one of its links carries active-page classes.
+      study = nil if study&.include?('aria-current="page"')
+      admin = extract_div(drawer, "side-menu-admin") || ""
+      {study:, admin:, user:}
+    end
+
+    def self.extract_div(html, css_class)
+      match = html.match(/<div\b[^>]*\bclass="[^"]*\b#{Regexp.escape(css_class)}\b[^"]*"[^>]*>/i)
+      return nil unless match
+      depth = 1
+      pos = match.end(0)
+      while depth.positive? && (tag = html.match(%r{<(/?)div\b[^>]*>}i, pos))
+        depth += tag[1].empty? ? 1 : -1
+        pos = tag.end(0)
+      end
+      depth.zero? ? html[match.begin(0)...pos] : nil
     end
 
     def render(path, params)
@@ -73,10 +99,55 @@ module Faqieh
       end
       content = partial("storage") + content if @library.read_only? && !(@issue && @tab == "downloads")
       section = %w[media queue].include?(@tab) ? "downloads" : @tab
-      fields = {title: @title, section:, recent: JSON.generate(@recent), version: @version}
+      live_search = @online && !%w[search speakers channels playlists].include?(@tab)
+      fields = {title: @title, section:, recent: "[]", version: @version}
       fields.merge!(scope_filter: (@tab if @group), scope_id: @group, scope_label: (@title if @group))
       name = @tab == "search" ? "#{@lang}-search" : @lang
-      fill(PAGES.fetch("#{name}.html"), fields, {content:, scope: search_scope})
+      html = fill(PAGES.fetch("#{name}.html"), fields, {content:, scope: live_search ? "" : search_scope})
+      decorate_shell(html, section:, live_search:)
+    end
+
+    def decorate_shell(html, section:, live_search:)
+      html = html.sub(/<html\b/, '<html data-disconnected') unless @online
+      html = html.sub(%r{(<a class="side-menu-item\b[^>]*)( href="/_desktop/#{Regexp.escape(section)}")}) do
+        "#{$1} aria-current=\"page\"#{$2}"
+      end
+      if @online
+        html = html.gsub('href="/_desktop/home"', %(href="/#{@lang}"))
+                   .gsub('href="/_desktop/shorts"', %(href="/#{@lang}/shorts?from=menu"))
+                   .gsub(%r{href="/_desktop/(speakers|channels|playlists)"}) { %(href="/#{@lang}/#{$1}") }
+        if @tab != "search"
+          html = html.sub(%r{(<a class="side-menu-item\b[^>]* )href="/_desktop/search"}) do
+            %(#{$1}href="/#{@lang}/search/page")
+          end
+        end
+        if live_search
+          html = html.sub('data-global-search-url-value="/_desktop/search/results"', %(data-global-search-url-value="/#{@lang}/search"))
+                     .gsub('data-filter-section-url-value="/_desktop/search/filters/', %(data-filter-section-url-value="/#{@lang}/search/filters/))
+                     .sub(%r{(<a class="global-search-expand\b[^>]*?) href="/_desktop/search"}) do
+                       %(#{$1} data-full-search="" href="/#{@lang}/search/page")
+                     end
+        end
+      end
+      if @signed_in
+        if @chrome && !@chrome[:study].to_s.empty?
+          study = @chrome[:study]
+          html = html.sub('<div class="side-menu-explore">') { "#{study}\n<div class=\"side-menu-explore\">" }
+        end
+        if @chrome && !@chrome[:admin].to_s.empty?
+          admin = @chrome[:admin]
+          html = html.sub(%r{(href="/_desktop/settings">.*?</a>\s*</div>)}m) { "#{$1}\n#{admin}" }
+        end
+        signout = %(<button type="button" data-signout class="px-6 py-3.5 text-base flex cursor-pointer items-center justify-center gap-2 rounded-full border font-medium transition-colors border-transparent bg-secondary-button text-on-secondary hover:bg-secondary-button-hover w-full">#{h(t(:signout))} #{icon("log-out")}</button>)
+        user = @chrome && !@chrome[:user].to_s.empty? ? %(\n  <div class="hidden w-full shrink-0 lg:block">#{@chrome[:user]}</div>) : ""
+        html = html.sub(%r{(data-account-links="drawer">.*?)(</div>\s*)(</nav>)}m) { "#{$1}#{signout}#{$2}#{user}\n#{$3}" }
+      elsif @online
+        return_to = CGI.escape(@request_url || "/_desktop/#{@tab}")
+        html = html.gsub(%(href="/#{@lang}/users/sign_in" data-signin="" hidden="")) do
+          %(href="/#{@lang}/users/sign_in?return_to=#{return_to}" data-signin="")
+        end
+      end
+      html
     end
 
     def partial(name, **locals)
@@ -91,7 +162,6 @@ module Faqieh
     def bytes(size)
       unit = size >= 1_000_000_000 ? 1_000_000_000 : 1_000_000
       amount = format("%.1f", Rational(size, unit).round(1))
-      amount = amount.tr("0-9.", "٠-٩٫") if @lang == "ar"
       "#{amount} #{unit == 1_000_000 ? "MB" : "GB"}"
     end
 
@@ -102,7 +172,7 @@ module Faqieh
       "#{prefix}/media/#{row["media_id"] || row["id"]}#{suffix}"
     end
 
-    def number(n) = @lang == "ar" ? n.to_s.tr("0-9", "٠-٩") : n
+    def number(n) = n.to_s
 
     def coverage(done, total) = "#{number(done)} #{t(:of)} #{number(total)}"
 
