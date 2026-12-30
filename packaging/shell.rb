@@ -284,6 +284,7 @@ module Shell
       file = File.join(source, "desktop_linux.rb")
       code = File.read(file)
       raise "Check the Werb GTK bindings" unless code.sub!("  ffi_func :webkit_web_view_new, [], :ptr", <<~'SPINEL'.rstrip)
+        ffi_func :gtk_window_maximize, [:ptr], :void
         ffi_func :webkit_web_view_get_type, [], :size_t
         ffi_func :webkit_web_view_get_settings, [:ptr], :ptr
         ffi_func :webkit_settings_get_hardware_acceleration_policy, [:ptr], :int
@@ -304,6 +305,10 @@ module Shell
           Gtk.g_object_set(Gtk.gtk_settings_get_default, "gtk-enable-animations", 0, nil)
         end
       SPINEL
+      raise "Check the Werb GTK window show" unless code.sub!(
+        "    Gtk.gtk_widget_show_all($window)",
+        "    Gtk.gtk_window_maximize($window)\n    Gtk.gtk_widget_show_all($window)"
+      )
     elsif platform.start_with?("macos")
       file = File.join(source, "desktop_macos.rb")
       code = File.read(file)
@@ -323,9 +328,18 @@ module Shell
         ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 2)
         $webview = make_webview(frame, configuration)
       SPINEL
+      raise "Check the Werb Mac window content" unless code.sub!(
+        '    ObjC.msg_p($window, selector("setContentView:"), $webview)',
+        "    ObjC.msg_p($window, selector(\"setContentView:\"), $webview)\n    ObjC.msg_p($shell, selector(\"maximizeWindow:\"), $window)"
+      )
     else
       file = File.join(source, "desktop_windows.rb")
       code = File.read(file)
+      # A shortcut's STARTUPINFO overrides the first ShowWindow call.
+      raise "Check the Werb Windows show" unless code.sub!(
+        "    Win.ShowWindow($window, 5)",
+        "    Win.ShowWindow($window, 3)\n    Win.ShowWindow($window, 3)"
+      )
       raise "Check the Werb WebView2 startup" unless code.sub!('    loader = Win.LoadLibraryW(wide("WebView2Loader.dll"))', <<~'SPINEL'.rstrip)
         flags = ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] || ""
         ENV["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "#{flags} --autoplay-policy=no-user-gesture-required".strip

@@ -2,7 +2,7 @@
 
 [Werb](https://github.com/AdamMusa/werb) opens [Faqieh](https://faqieh.com/ar) in the system web view. The app can also download public audio and search timed transcripts offline. This development build needs a compatible Faqieh web deployment for desktop controls.
 
-The window opens at 1280 × 800. You can resize it down to a content area of 1024 × 640.
+The window opens maximized. You can unmaximize or resize it down to a content area of 1024 × 640.
 
 ## Run locally
 

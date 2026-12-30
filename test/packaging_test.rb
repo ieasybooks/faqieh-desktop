@@ -28,6 +28,37 @@ class PackagingTest < Minitest::Test
     end
   end
 
+  def test_desktop_shells_open_maximized_on_every_platform
+    shell_dir = File.join(Gem.loaded_specs.fetch("werb").full_gem_path, "shell")
+    {
+      "linux-x86_64" => ["desktop_linux.rb", lambda { |code|
+        assert_includes code, "ffi_func :gtk_window_maximize, [:ptr], :void"
+        assert_includes code, "    Gtk.gtk_window_maximize($window)\n    Gtk.gtk_widget_show_all($window)"
+      }],
+      "macos-arm64" => ["desktop_macos.rb", lambda { |code|
+        assert_includes code, 'ObjC.msg_p($shell, selector("maximizeWindow:"), $window)'
+        assert_operator code.index('ObjC.msg_p($shell, selector("maximizeWindow:"), $window)'), :<,
+                        code.index('ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)')
+      }],
+      "windows-x86_64" => ["desktop_windows.rb", lambda { |code|
+        refute_includes code, "Win.ShowWindow($window, 5)"
+        assert_includes code, "    Win.ShowWindow($window, 3)\n    Win.ShowWindow($window, 3)"
+      }]
+    }.each do |platform, (filename, verify)|
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, filename)
+        FileUtils.cp(File.join(shell_dir, filename), file)
+        Shell.configure_webview(dir, platform)
+        code = File.read(file)
+        verify.call(code)
+        RubyVM::InstructionSequence.compile(code, file)
+      end
+    end
+    objc = File.read(File.expand_path("../packaging/macos-navigation.m", __dir__))
+    assert_includes objc, "- (void)maximizeWindow:(NSWindow *)window"
+    assert_includes objc, "screen.visibleFrame"
+  end
+
   def test_release_updates_keep_the_manifest_as_the_local_version
     override = ENV.delete("FAQIEH_VERSION")
     Dir.mktmpdir do |dir|
