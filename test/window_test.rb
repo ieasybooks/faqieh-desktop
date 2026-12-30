@@ -186,21 +186,100 @@ class WindowTest < DesktopTest
     refute_includes local, "data-saved-transcript"
   end
 
-  def test_a_delayed_private_transcript_search_stays_local_after_reconnecting
-    @app.library.index(268454, "en", [segment(164, "Saved")], "e")
-    headers = {"Cookie" => @cookie, "Accept" => "text/html", "Turbo-Frame" => "transcript-segments"}
-    path = "/en/media/268454/transcript_segments?language=en&q=saved&audio_version=audio-268454&desktop_saved=1"
+  def test_offline_writes_return_503_instead_of_204_while_sign_out_still_works
+    @profile.set("account", "12")
+    @profile.set("cookies", JSON.generate(["remember=demo; Max-Age=3600; Path=/; Secure"]))
+    headers = {"Cookie" => @cookie, "Origin" => @origin, "Accept" => "text/html", "X-CSRF-Token" => "tok"}
+    [
+      [Net::HTTP::Patch, "/en/media/268454/notebook"],
+      [Net::HTTP::Post, "/en/media/268454/segment_notes"],
+      [Net::HTTP::Post, "/en/media/268454/bookmarks"],
+      [Net::HTTP::Patch, "/en/media/268454/playback_progress"]
+    ].each do |klass, path|
+      req = klass.new(path, headers.merge("Sec-Fetch-Dest" => "empty"))
+      response = Net::HTTP.start("127.0.0.1", @port, nil) { it.request(req, "") }
+      assert_equal "503", response.code, path
+      assert_equal "offline", JSON.parse(response.body)["error"]
+      # Without Fetch Metadata (e.g. WebKit), writes must still return 503, never 200 Downloads HTML.
+      bare = klass.new(path, headers)
+      bare_res = Net::HTTP.start("127.0.0.1", @port, nil) { it.request(bare, "") }
+      assert_equal "503", bare_res.code, "bare #{path}"
+    end
+    sign_out = Net::HTTP::Delete.new("/en/users/sign_out", headers)
+    response = Net::HTTP.start("127.0.0.1", @port, nil) { it.request(sign_out) }
+    assert_equal "303", response.code
+    assert_equal "/_desktop/home", URI(response.fetch("Location")).path
+    refute JSON.parse(get("state", "Cookie" => @cookie).body)["signedIn"]
+  end
+
+  def test_online_local_pages_render_active_tab_live_links_live_search_and_signed_in_sidebar
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     @app.instance_variable_get(:@checks).synchronize do
       @profile.set("offline", "0")
       @app.instance_variable_set(:@home, :ready)
       @app.instance_variable_set(:@online, true)
+      home = Net::HTTPOK.new("1.1", "200", "OK")
+      home["Content-Type"] = "text/html; charset=utf-8"
+      home["X-Faqieh-Desktop"] = Faqieh::Site::VERSION
+      home["X-Faqieh-Account"] = "12"
+      home_body = <<~HTML
+        <!doctype html><html lang="ar"><body>
+        <nav id="side-menu-drawer">
+          <div class="side-menu-study"><a href="/ar/study">Study</a></div>
+          <div class="side-menu-admin"><a href="/madmin">Admin</a></div>
+          <div class="hidden w-full shrink-0 lg:block"><div class="side-menu-user"><span>Ali {{title}} \\&amp; \\1</span></div></div>
+        </nav>
+        </body></html>
+      HTML
+      notes_body = home_body.sub('<a href="/ar/study">', '<a aria-current="page" href="/ar/study">')
       @catalog.define_singleton_method(:request) do |uri, *|
-        raise "Private query left the app" if uri.path.end_with?("/transcript_segments")
-        raise Faqieh::Catalog::Offline
+        body = uri.path == "/ar/notes" ? notes_body : home_body
+        home.dup.tap { |res| res.define_singleton_method(:body) { body } }
       end
-      frame = Net::HTTP.get_response(URI(@origin + path), headers)
-      assert_includes frame.body, "<mark>Saved</mark>"
-      assert_includes frame.body, "data-saved-transcript"
+
+      # Guest before live visit gets unhidden sign-in link and live search overlay.
+      guest = get("downloads", headers)
+      assert_includes guest["Content-Security-Policy"], "img-src 'self' data: https:"
+      refute_includes guest.body, "<html data-disconnected"
+      assert_match(/<a class="side-menu-item[^>]+aria-current="page" href="\/_desktop\/downloads"/, guest.body)
+      assert_includes guest.body, 'href="/ar"'
+      assert_includes guest.body, 'href="/ar/shorts?from=menu"'
+      assert_includes guest.body, 'href="/ar/speakers"'
+      assert_includes guest.body, 'href="/ar/search/page"'
+      assert_includes guest.body, 'data-global-search-url-value="/ar/search"'
+      assert_includes guest.body, 'data-filter-section-url-value="/ar/search/filters/speakers"'
+      assert_includes guest.body, 'data-full-search="" href="/ar/search/page"'
+      refute_includes guest.body, "data-download-scope"
+      assert_includes guest.body, 'data-local-search href="/_desktop/search"'
+      assert_includes guest.body, 'href="/ar/users/sign_in?return_to=%2F_desktop%2Fdownloads" data-signin=""'
+      refute_match(/data-open-home[^>]+hidden/, guest.body)
+
+      # Bare offline catalog routes redirect to live pages when online.
+      %w[speakers channels playlists].each do |section|
+        redirect = get(section, headers)
+        assert_equal "302", redirect.code
+        assert_equal "/ar/#{section}", URI(redirect.fetch("Location")).path
+      end
+      assert_equal "302", get("shorts", headers).code
+      assert_equal "/ar/shorts?from=menu", URI(get("shorts", headers).fetch("Location")).request_uri
+
+      # Visiting Home caches neutral Study, Admin and User blocks; visiting Notes does not overwrite Study with active state.
+      live_home = Net::HTTP.get_response(URI("#{@origin}/ar"), headers)
+      refute_includes live_home.body, "data-account-pending"
+      assert_match(/<body data-account-version="\d+">/, live_home.body)
+      Net::HTTP.get_response(URI("#{@origin}/ar/notes"), headers)
+
+      signed_in = get("downloads", headers).body
+      assert_includes signed_in, '<div class="side-menu-study"><a href="/ar/study">Study</a></div>'
+      assert_includes signed_in, '<div class="side-menu-admin"><a href="/madmin">Admin</a></div>'
+      assert_includes signed_in, 'Ali {{title}} \&amp; \1'
+      assert_includes signed_in, 'data-signout'
+      assert_includes signed_in, 'data-signin="" hidden=""'
+
+      # Dedicated offline search page keeps offline scope.
+      local_search = get("search", headers).body
+      assert_includes local_search, "data-download-scope"
+      assert_match(/<a class="side-menu-item[^>]+aria-current="page" href="\/_desktop\/search"/, local_search)
     ensure
       @profile.set("offline", "1")
     end
@@ -247,44 +326,33 @@ class WindowTest < DesktopTest
     end
   end
 
-  def test_a_failed_form_replaces_the_document_but_background_responses_and_downloads_do_not
+  def test_account_version_stamps_only_html_navigations_and_ignores_head_scripts
     @app.instance_variable_get(:@checks).synchronize do
       @profile.set("offline", "0")
       @app.instance_variable_set(:@home, :ready)
       @app.instance_variable_set(:@online, true)
       form = URI("#{@origin}/en/users/sign_in")
       headers = {"Cookie" => @cookie, "Origin" => @origin, "Accept" => "text/html"}
-      document = ->(response) { Integer(response.body[/data-desktop-document="(\d+)"/, 1]) }
-      previous = document.call(get("downloads", headers))
       page = Net::HTTPUnprocessableEntity.new("1.1", "422", "Unprocessable Content")
       page["Content-Type"] = "text/html; charset=utf-8"
       def page.body = "<html lang=\"en\"><body>Try again</body></html>"
       @catalog.define_singleton_method(:request) { |*| page }
       failure = Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "document"))
       assert_equal "422", failure.code
-      stamped = page.body.sub("<body>", %(<body data-account-version="#{failure['X-Faqieh-Account-Version']}" data-account-pending>))
-      assert_includes failure.body, stamped[/<body.*<\/body>/]
-      current = document.call(failure)
-      assert_operator current, :>, previous
-      # WebKitGTK can omit Fetch Metadata on both a form and a background save.
-      previous_form = current
-      current = document.call(Net::HTTP.post(form, "", headers))
-      assert_operator current, :>, previous_form
+      stamped = page.body.sub("<body>", %(<body data-account-version="#{failure['X-Faqieh-Account-Version']}">))
+      assert_equal stamped, failure.body
+      refute_includes failure.body, "data-account-pending"
       save = Net::HTTP::Patch.new(form, headers.merge("X-Requested-With" => "XMLHttpRequest"))
       assert_equal page.body, Net::HTTP.start(form.host, form.port, nil) { it.request(save, "") }.body
       assert_equal page.body, Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "empty")).body
       turbo = headers.merge("X-Faqieh-Turbo-Visit" => "true")
       assert_equal stamped, Net::HTTP.post(form, "", turbo).body
       assert_equal stamped, Net::HTTP.get_response(form, turbo.merge("X-Sec-Purpose" => "prefetch")).body
-      def page.body = '<html><head><!-- <body> --><script>const markup = "<body class=x>"</script></head><body data-private-page>Note</body></html>'
+      def page.body = '<html><head><!-- <body> --><script>const markup = "<body class=x>"</script></head><body class="app">Note</body></html>'
       prefetched = Net::HTTP.get_response(form, turbo.merge("X-Sec-Purpose" => "prefetch"))
       assert_includes prefetched.body, '<!-- <body> --><script>const markup = "<body class=x>"</script>'
-      assert_match(/<body data-account-version="\d+" data-account-pending data-private-page>/, prefetched.body)
+      assert_match(/<body data-account-version="\d+" class="app">/, prefetched.body)
       assert_equal "403", Net::HTTP.post(form, "", headers.merge("Sec-Fetch-Dest" => "iframe")).code
-      error = Net::HTTP.get_response(form, headers)
-      assert_equal "422", error.code
-      assert_operator document.call(error), :>, current
-      current = document.call(error)
       page = Net::HTTPFound.new("1.1", "302", "Found")
       page["Content-Type"] = "text/html"
       page["Location"] = "/en"
@@ -295,8 +363,6 @@ class WindowTest < DesktopTest
       fallback = Net::HTTP.get_response(URI("#{@origin}/en/media/268454"), headers)
       assert_equal "200", fallback.code
       assert_nil fallback["Content-Disposition"]
-      assert_operator document.call(fallback), :>, current
-      current = document.call(fallback)
       page = Net::HTTPOK.new("1.1", "200", "OK")
       page["X-Faqieh-Desktop"] = "1"
       page["Content-Type"] = "text/plain"
@@ -306,42 +372,6 @@ class WindowTest < DesktopTest
       Net::HTTP.start(form.host, form.port, nil) { it.head(form.path, headers) }
       page["Content-Disposition"] = "attachment"
       assert_equal page.body, Net::HTTP.get_response(form, headers).body
-      report = URI("#{@origin}/_desktop/displayed")
-      [previous, previous_form, current].each do |number|
-        data = JSON.generate(id: "268454", version: "none", document: number, sequence: 1)
-        assert_equal number == current, JSON.parse(Net::HTTP.post(report, data, headers).body).fetch("accepted")
-      end
-    ensure
-      @profile.set("offline", "1")
-    end
-  end
-
-  def test_sign_in_never_forwards_a_pending_recording_inside_a_return_address
-    @app.instance_variable_get(:@checks).synchronize do
-      @profile.set("offline", "0")
-      @app.instance_variable_set(:@home, :ready)
-      @app.instance_variable_set(:@online, true)
-      forwarded = nil
-      @catalog.define_singleton_method(:request) do |uri, *|
-        forwarded = uri
-        Net::HTTPNoContent.new("1.1", "204", "No Content").tap { it.instance_variable_set(:@read, true) }
-      end
-      %w[sign_in sign_up].each do |form|
-        url = URI("#{@origin}/en/users/#{form}")
-        path = "/ar/media/268454?panel=transcript&language=ar&desktop_recording=B&t=32&v=A#segment-17"
-        url.query = URI.encode_www_form(return_to: path, locale: "en")
-        assert_equal "204", Net::HTTP.get_response(url, "Cookie" => @cookie).code
-        assert_equal url.path, forwarded.path
-        assert_equal({"return_to" => path.sub("&desktop_recording=B", ""), "locale" => "en"},
-          URI.decode_www_form(forwarded.query).to_h)
-      end
-      url = URI("#{@origin}/ar/users/sign_in")
-      media = "/ar/media/268454?q=درس&desktop%5Frecording=B&list=5#segment-1"
-      url.query = URI.encode_www_form(return_to: "/ar/users/sign_up?#{URI.encode_www_form(return_to: media)}")
-      assert_equal "204", Net::HTTP.get_response(url, "Cookie" => @cookie).code
-      nested = URI.decode_www_form(forwarded.query).to_h.fetch("return_to")
-      assert_equal "/ar/media/268454?q=درس&list=5#segment-1",
-        URI.decode_www_form(URI(nested).query).to_h.fetch("return_to")
     ensure
       @profile.set("offline", "1")
     end
@@ -364,102 +394,6 @@ class WindowTest < DesktopTest
         assert_equal "303", response.code
         assert_equal @origin + destination.delete_prefix("https://faqieh.test"), URI.join(@origin, response.fetch("Location")).to_s
       end
-    ensure
-      @profile.set("offline", "1")
-    end
-  end
-
-  def test_offline_reload_respects_the_last_live_recording_even_on_a_bare_url
-    url = URI("#{@origin}/en/media/268454")
-    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
-    @app.instance_variable_get(:@checks).synchronize do
-      @app.instance_variable_set(:@home, :ready)
-      @app.instance_variable_set(:@online, true)
-      page = Net::HTTPOK.new("1.1", "200", "OK")
-      page["Content-Type"] = "text/html"
-      page["X-Faqieh-Desktop"] = "1"
-      page.instance_variable_set(:@read, true)
-      page.body = "<html>Live media</html>"
-      @catalog.define_singleton_method(:request) { |*| page }
-      %w[none replacement audio-268454].each_with_index do |version, index|
-        page["X-Faqieh-Audio-Version"] = version
-        @profile.set("offline", "0")
-        navigation = index.zero? ? headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true") : headers
-        response = Net::HTTP.get_response(url, navigation)
-        assert_includes response.body, ">Live media</html>"
-        assert_equal "strict-origin", response["Referrer-Policy"]
-        # Reconnecting refreshes the account controls without changing the player.
-        page["X-Faqieh-Audio-Version"] = version == "audio-268454" ? "none" : "audio-268454"
-        refresh = headers.merge("Accept" => "*/*")
-        assert_equal page.body, Net::HTTP.get_response(url, refresh).body
-        assert_equal page.body, Net::HTTP.get_response(url, headers.merge("Sec-Fetch-Dest" => "empty")).body
-        prefetch = headers.merge("X-Faqieh-Turbo-Visit" => "true", "X-Sec-Purpose" => "prefetch")
-        assert_equal page.body, Net::HTTP.get_response(url, prefetch).body
-        # A morph can leave the old player mounted. Go offline before its
-        # displayed POST arrives, or with that request lost altogether.
-        turbo = headers.merge("Sec-Fetch-Dest" => "empty", "X-Faqieh-Turbo-Visit" => "true")
-        assert_equal page.body, Net::HTTP.get_response(url, turbo).body
-        @profile.set("offline", "1")
-        body = Net::HTTP.get_response(url, headers).body
-        assert_equal (version == "audio-268454"), body.include?('data-study="268454"'), version
-        link = Net::HTTP.get_response(URI("#{url}?t=42&v=audio-268454"), headers)
-        assert_includes link.body, 'data-media-player-start-time-value="42.0"'
-        refute_includes Net::HTTP.get_response(URI("#{url}?v=none"), headers).body, 'data-study="268454"'
-      end
-      refute_includes Net::HTTP.get_response(URI("#{url}?v="), headers).body, 'data-study="268454"'
-      # Turbo can render a prefetched page while another poll is outstanding.
-      report = URI("#{@origin}/_desktop/displayed")
-      generation = ->(response) { Integer(response.body[/data-desktop-document="(\d+)"/, 1]) }
-      document = generation.call(get("downloads", headers))
-      record = ->(version, sequence, page = document) do
-        data = {id: "268454", version:, document: page, sequence:}
-        Net::HTTP.post(report, JSON.generate(data), headers.merge("Origin" => @origin))
-      end
-      accepted = ->(*args) { JSON.parse(record.call(*args).body).fetch("accepted") }
-      assert_equal "422", record.call("invalid", 1).code
-      assert_equal "422", record.call("none", 0).code
-      assert accepted.call("none", 1)
-      assert accepted.call("none", 1), "lost acknowledgement"
-      version = "a" * 64
-      @app.library.run("UPDATE media SET metadata=json_set(metadata,'$.audio_version',?) WHERE id=268454", version)
-      # The browser can reload before a source change reaches the proxy.
-      assert_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=#{version}"), headers).body, 'data-study="268454"'
-      document = generation.call(get("downloads", headers))
-      assert accepted.call(version, 3)
-      refute accepted.call("none", 2), "late morph after selecting Audio"
-      refute accepted.call("none", 3), "conflicting retry"
-      assert_equal "200", get("state?reading=268454&displayed=none", headers).code
-      refute_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=none"), headers).body, 'data-study="268454"'
-      refute_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=#{"b" * 64}"), headers).body, 'data-study="268454"'
-      refute_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=#{version}&t=11"), headers).body, 'data-study="268454"'
-      assert_includes Net::HTTP.get_response(URI("#{url}?desktop_recording=none&v=#{version}&t=11"), headers).body, 'data-media-player-start-time-value="11.0"'
-      assert_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
-
-      # A full visit to a different recording supersedes every request
-      # issued from the previous document, including one still in transit.
-      @profile.set("offline", "0")
-      page.body = '<html lang="en"><head></head><body>Live media</body></html>'
-      page["X-Faqieh-Audio-Version"] = "none"
-      public_path = nil
-      @catalog.define_singleton_method(:request) { |uri, *| public_path = uri.request_uri; page }
-      pending = URI("#{url}?panel=transcript&desktop_recording=#{version}&language=ar")
-      current = generation.call(Net::HTTP.get_response(pending, headers))
-      assert_equal "#{url.path}?panel=transcript&language=ar", public_path
-      assert_operator current, :>, document
-      refute accepted.call(version, 4)
-      assert accepted.call("none", 1, current)
-      # The saved reader embeds live study frames in the same window.
-      frame = URI("#{@origin}/en/desktop/study/268454/notes")
-      ["iframe", nil].each do |destination|
-        extra = {"Sec-Fetch-Site" => "same-origin", "Sec-Fetch-Dest" => destination}.compact
-        response = Net::HTTP.get_response(frame, headers.merge(extra))
-        assert_equal "200", response.code
-        refute_includes response.body, "data-desktop-document"
-      end
-      assert accepted.call("none", 2, current), "iframe did not supersede the top-level document"
-      @profile.set("offline", "1")
-      refute_includes Net::HTTP.get_response(url, headers).body, 'data-study="268454"'
-      assert_includes Net::HTTP.get_response(URI("#{url}?v=#{version}"), headers).body, 'data-study="268454"'
     ensure
       @profile.set("offline", "1")
     end
@@ -502,23 +436,6 @@ class WindowTest < DesktopTest
     assert_includes response.body, %(<turbo-frame id="#{id}">)
     assert_includes response.body, "data-deferred-page"
     refute_includes response.body, "data-search-result-kind"
-  end
-
-  def test_only_explicit_recent_queries_from_the_current_account_are_remembered
-    headers = {"Cookie" => @cookie, "Origin" => @origin}
-    recent = -> { CGI.unescapeHTML(get("downloads", headers).body[/data-recent-searches="([^"]*)"/, 1]) }
-    get("search/results?tab=media&q=partial", headers)
-    assert_equal "[]", recent.call
-    post = ->(version, term) {
-      Net::HTTP.post(URI("#{@origin}/_desktop/recent"), JSON.generate(accountVersion: version, queries: [term]), headers)
-    }
-    post.call(0, "one")
-    post.call(99, "stale")
-    assert_equal '["one"]', recent.call
-    assert_equal ["one"], JSON.parse(get("state", headers).body).fetch("recent")
-    Net::HTTP.post(URI("#{@origin}/_desktop/signout"), "{}", headers)
-    assert_equal "[]", recent.call
-    assert_empty JSON.parse(get("state", headers).body).fetch("recent")
   end
 
   def test_one_failed_health_check_does_not_discard_an_online_session
@@ -706,6 +623,8 @@ class WindowTest < DesktopTest
   def test_manual_mode_only_serves_local_files_and_keeps_the_current_media
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     page = Net::HTTP.get_response(URI("#{@origin}/ar/media/268454"), headers)
+    assert_includes page["Content-Security-Policy"], "img-src 'self' data:;"
+    assert_includes page.body, "<html data-disconnected"
     assert_includes page.body, 'data-study="268454"'
     assert_includes page.body.force_encoding("UTF-8"), "هذه الميزة تتطلب اتصالًا بالإنترنت"
     assert_equal "204", Net::HTTP.get_response(URI("#{@origin}/ar/media/268454/segment_notes"), headers.merge("Turbo-Frame" => "notes-list")).code

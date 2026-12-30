@@ -38,8 +38,7 @@ class AccountTest < DesktopTest
 
   def test_discarding_the_app_session_also_discards_delayed_responses
     catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
-    changed = 0
-    site = Faqieh::Site.new(catalog, @profile) { changed += 1 }
+    site = Faqieh::Site.new(catalog, @profile)
     request = Struct.new(:request_method, :unparsed_uri) { def [](key) = nil }.new("GET", "/ar")
     response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
     upstream = Net::HTTPOK.new("1.1", "200", "OK")
@@ -57,83 +56,9 @@ class AccountTest < DesktopTest
       upstream
     end
     assert_raises(Faqieh::Site::Superseded) { site.visit(request, response) }
-    assert_equal 2, changed
     refute Faqieh::Site.new(catalog, @profile).signed_in?
     assert_equal "[]", @profile.get("cookies")
     assert_nil @library.get("cookies")
-  end
-
-  def test_back_overtaken_by_sign_out_only_displays_the_fresh_guest_document
-    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
-    @profile.set("account", "12")
-    @profile.set("cookies", JSON.generate(["remember=demo; Max-Age=3600; Path=/; Secure"]))
-    site = Faqieh::Site.new(catalog, @profile)
-    requests = []
-    catalog.define_singleton_method(:request) do |uri, outgoing|
-      requests << [uri.request_uri, outgoing["Cookie"]]
-      upstream = Net::HTTPOK.new("1.1", "200", "OK")
-      if requests.one?
-        version = site.account_version.to_s
-        raise unless site.clear(expected: version)
-        raise if site.clear(expected: version)
-        upstream["X-Faqieh-Account"] = "12"
-        upstream["Set-Cookie"] = "remember=late; Max-Age=3600; Path=/; Secure"
-        def upstream.body = "Signed-in page"
-      else
-        upstream["X-Faqieh-Account"] = "guest"
-        def upstream.body = "Guest page"
-      end
-      upstream
-    end
-    response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
-    request = Net::HTTP::Get.new("/en/terms?language=en", "Sec-Fetch-Dest" => "document")
-    site.visit(request, response, path: request.path, method: "GET")
-    assert_equal [[request.path, "remember=demo"], [request.path, ""]], requests
-    assert_equal "Guest page", response.body
-    assert_equal site.account_version.to_s, response["X-Faqieh-Account-Version"]
-    assert_equal "[]", @profile.get("cookies")
-    refute site.signed_in?
-  end
-
-  def test_an_interrupted_sign_out_cannot_clear_a_later_account
-    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
-    @profile.set("account", "12")
-    site = Faqieh::Site.new(catalog, @profile)
-    version = site.account_version.to_s
-    upstream = Net::HTTPOK.new("1.1", "200", "OK")
-    upstream["X-Faqieh-Account"] = "34"
-    def upstream.body = ""
-    catalog.define_singleton_method(:request) { |*| upstream }
-    request = Net::HTTP::Get.new("/en/terms")
-    site.visit(request, WEBrick::HTTPResponse.new(WEBrick::Config::HTTP), path: request.path, method: "GET")
-    refute site.clear(expected: version)
-    assert site.signed_in?
-    assert_equal "34", @profile.get("account")
-  end
-
-  def test_sign_out_never_replays_a_write_frame_prefetch_or_second_superseded_response
-    catalog = Faqieh::Catalog.new("https://faqieh.com", offline: -> { false })
-    site = Faqieh::Site.new(catalog, @profile)
-    count = 0
-    catalog.define_singleton_method(:request) do |*|
-      count += 1
-      site.clear
-      Net::HTTPOK.new("1.1", "200", "OK")
-    end
-    document = {"Sec-Fetch-Dest" => "document"}
-    [
-      [Net::HTTP::Post, document, 1],
-      [Net::HTTP::Get, {"Sec-Fetch-Dest" => "iframe"}, 1],
-      [Net::HTTP::Get, document.merge("Turbo-Frame" => "notes-list"), 1],
-      [Net::HTTP::Get, document.merge("Sec-Purpose" => "prefetch"), 1],
-      [Net::HTTP::Get, document, 2]
-    ].each do |klass, headers, expected|
-      count = 0
-      request = klass.new("/en/terms", headers)
-      response = WEBrick::HTTPResponse.new(WEBrick::Config::HTTP)
-      assert_raises(Faqieh::Site::Superseded) { site.visit(request, response, path: request.path, method: request.method) }
-      assert_equal expected, count
-    end
   end
 
   def test_loading_a_sign_in_form_is_not_an_account_change

@@ -1,131 +1,27 @@
 (() => {
   if (window.faqiehDesktop || window.top !== window) return;
-  // Back can move to another entry before this deferred script or Turbo
-  // starts, including a second Back during a full history traversal.
+  // Back can move to another entry before Turbo starts.
   const navigation = performance.getEntriesByType('navigation')[0];
-  // Some web views never report cancellation after an empty response.
-  // A slow redirect can also outlive this timer.
-  const navigationTimeout = 30000;
-  const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
-  let restoring, checking;
-  let departing, departureTimer, departureState, stay;
-  // A corrective traversal can consume popstate before other listeners.
-  function supersedeSignOut() {
-    // A new selection takes ownership without restarting the deadline or
-    // removing an existing Stay choice for a same-document fragment.
-    if (departing) departing = {...departing, body:document.body};
-  }
-  window.addEventListener('popstate', supersedeSignOut);
-  let controls = new AbortController();
-  // Consume the marker on every arrival. A second traversal before this
-  // script runs can already have selected a different entry.
-  const storageKey = 'faqieh-startup-reload';
-  const entryKey = () => window.navigation?.currentEntry?.key || history.state?.turbo?.restorationIdentifier || history.state?.faqiehEntry;
-  let retried;
-  try {
-    retried = sessionStorage.getItem(storageKey);
-    sessionStorage.removeItem(storageKey);
-  } catch {}
   if (navigation?.type === 'reload' || navigation?.type === 'back_forward') {
-    const address = href => {
-      const url = new URL(href);
-      url.searchParams.delete('desktop_recording');
-      return url.pathname + url.search;
-    };
+    const address = href => { const u = new URL(href); return u.pathname + u.search; };
     const loaded = address(navigation.name);
-    const suspended = [];
-    // The selected entry already owns the address. Keep the outgoing
-    // document inert until the browser commits the replacement, including
-    // while a manual retry is in flight. A modal still permits Back/Forward.
-    let recoveryTimer, dialog, retry;
-    function offerRetry() {
-      clearTimeout(recoveryTimer);
-      retry.disabled = false;
-      retry.textContent = text('إعادة محاولة تحميل الصفحة','Retry loading this page');
-    }
-    function loading() {
-      clearTimeout(recoveryTimer);
-      retry.disabled = true;
-      retry.textContent = text('جارٍ تحميل الصفحة…','Loading page…');
-      recoveryTimer = setTimeout(offerRetry, navigationTimeout);
-    }
-    function reload() {
-      loading();
+    const restore = () => {
+      if (window.Turbo || address(location.href) === loaded) return;
       location.reload();
-    }
-    function suspend() {
-      if (!dialog?.isConnected) {
-        dialog = document.createElement('dialog');
-        dialog.id = 'desktop-retry-page';
-        dialog.ariaLive = 'polite';
-        dialog.oncancel = event => event.preventDefault();
-        retry = document.createElement('button');
-        retry.type = 'button';
-        retry.onclick = reload;
-        dialog.append(retry);
-        document.body.append(dialog);
-      }
-      if (!dialog.open) dialog.showModal();
-    }
-    const restore = event => {
-      const selected = address(location.href);
-      if (!restoring && (window.Turbo || selected === loaded)) return;
-      // Forward can overtake a corrective Back reload. Even a return to the
-      // original player needs to supersede that request with a fresh page.
-      event?.stopImmediatePropagation();
-      // A same-path traversal (even just another passage) can also cancel
-      // the pending request. Reload the newly selected entry in that case.
-      restoring = true;
-      suspend();
-      cancelPoll();
-      controls.abort();
-      document.documentElement.dataset.desktopReloading = '';
-      // Prevent eager requests from the abandoned page during Turbo startup.
-      for (const frame of document.querySelectorAll('turbo-frame[src]:not([disabled])')) {
-        suspended.push(frame);
-        frame.setAttribute('disabled', '');
-      }
-      // Older web views can have neither the Navigation API nor Turbo
-      // state. Give only this entry a key without persisting its URL.
-      if (!entryKey()) {
-        const key = globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random();
-        try { history.replaceState({...history.state, faqiehEntry:key}, ''); } catch {}
-      }
-      if (!event && navigation.type === 'reload' && retried && retried === entryKey()) return offerRetry();
-      reload();
     };
     window.addEventListener('popstate', restore);
-    window.addEventListener('pagehide', () => {
-      clearTimeout(recoveryTimer);
-      if (restoring && entryKey()) {
-        try { sessionStorage.setItem(storageKey, entryKey()); } catch {}
-      }
-    });
-    window.addEventListener('pageshow', event => {
-      if (!event.persisted || !restoring) return;
-      if (address(location.href) !== loaded || !window.Turbo) return offerRetry();
-      dialog.remove();
-      restoring = null;
-      for (const frame of suspended.splice(0)) frame.removeAttribute('disabled');
-      delete document.documentElement.dataset.desktopReloading;
-    });
-    // An abort may mean another link or cross-document Back is pending.
-    // Only a new selection or the reader can request another reload.
-    window.navigation?.addEventListener('navigateerror', () => {
-      if (restoring) offerRetry();
-    });
-    window.navigation?.addEventListener('navigate', event => {
-      if (restoring && !event.destination?.sameDocument) loading();
-    });
-    document.addEventListener('turbo:load', () => {
-      if (!restoring) window.removeEventListener('popstate', restore);
-    }, {once:true});
+    document.addEventListener('turbo:load', () => window.removeEventListener('popstate', restore), {once:true});
     restore();
   }
+  const text = (ar, en) => document.documentElement.lang === 'ar' ? ar : en;
   const $ = (selector, root = document) => root.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
-  let state, monitorPlayer, account, privacy, switching = false, revision = 0;
-  let changingLibrary = false, replacingPage = false;
+  let controls = new AbortController();
+  let state, checking, monitorPlayer, account, privacy, switching = false, revision = 0;
+  let changingLibrary = false, leaving = 0;
+  const markLeaving = () => { leaving = Date.now(); cancelPoll(); };
+  const clearLeaving = () => { leaving = 0; };
+  const busy = () => leaving > 0 && Date.now() - leaving < 10000;
   // WebKit remembers a cancelled import even when a 204 keeps the page.
   // Retry unfinished modules on the next state response. Installed modules
   // keep their listeners and share a single playback instance across retries.
@@ -180,166 +76,18 @@
   const chrome = desktopModule('chrome.js');
   const showDialog = async options => (await chrome()).showDialog(options);
   const local = () => document.body.hasAttribute('data-local');
-  // WebKit can drop even a keepalive POST at unload. The next document
-  // can finish it for this account version only. No identity is stored.
-  const signOutKey = 'faqieh-signout';
-  let interruptedSignOut, unloading, leftDocument = false;
-  function checkSignOut() {
-    let version;
-    try { version = sessionStorage.getItem(signOutKey); } catch {}
-    interruptedSignOut = version && {version, failures:0, retryAt:0};
-    if (version && version === document.body.dataset.accountVersion) {
-      delete document.documentElement.dataset.offlineAccount;
-      document.documentElement.dataset.privacyLock = '';
-    }
-  }
-  checkSignOut();
-  function forgetSignOut(version) {
-    try {
-      if (sessionStorage.getItem(signOutKey) === version) sessionStorage.removeItem(signOutKey);
-    } catch {}
-  }
-  function rememberSignOut(version) {
-    if (version == null) return;
-    try { sessionStorage.setItem(signOutKey, version); } catch {}
-  }
-  // A keepalive can lose its reply even if a 204 leaves us on this page.
-  // Bound both the first submission and recovery so an explicit retry
-  // and the independent account check can still run.
-  async function postSignOut(accountVersion) {
-    const request = new AbortController();
-    let timer;
-    try {
-      // WebKit can also leave an aborted keepalive promise unsettled.
-      const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error('Sign-out response timed out'));
-          request.abort();
-        }, 4000);
-      });
-      return await Promise.race([send('signout', {accountVersion}, {}, request.signal), timeout]);
-    } finally { clearTimeout(timer); }
-  }
-  async function signOut(accountVersion) {
-    if (unloading) delete unloading.retry;
-    rememberSignOut(accountVersion);
-    try {
-      await postSignOut(accountVersion);
-      forgetSignOut(accountVersion);
-    } catch (error) {
-      // Back can still be loading when the transport fails. Keep this
-      // attempt in memory until pagehide confirms the departure. A 204
-      // followed by a separate reload must never replay a failed action.
-      if (unloading && !error.status) unloading.retry = accountVersion;
-      if (!leftDocument || error.status) forgetSignOut(accountVersion);
-      throw error;
-    }
-  }
-  // A state change can reload Settings or Downloads. Let an in-flight
-  // document navigation finish first, including a slow redirect to Home.
-  function depart() {
-    stay?.remove();
-    const departure = {body: document.body};
-    departing = departure;
-    cancelPoll();
-    clearTimeout(departureTimer);
-    departureTimer = setTimeout(pollDuringDeparture, navigationTimeout);
-    return () => departing === departure;
-  }
-  function pollDuringDeparture() {
-    if (!departing) return;
-    // Neither an abort nor a timeout proves the user stayed. A slower
-    // replacement can already be on its way when a request is cancelled.
-    clearTimeout(departureTimer);
-    departureTimer = null;
-    refresh();
-  }
-  function pollAfterSignOut() {
-    if (departing) return pollDuringDeparture();
-    if (leftDocument) return;
-    // A completed Turbo visit may have a pre-sign-out poll in flight.
-    cancelPoll();
-    refresh();
-  }
-  function endDeparture() {
-    clearTimeout(departureTimer);
-    departureTimer = null;
-    departing = null;
-    departureState = null;
-    stay?.remove();
-    stay = null;
-  }
-  function resumePolling() {
-    if (!departing) return;
-    endDeparture();
-    refresh();
-  }
-  function deferReload(changedAccount) {
-    if (!departing) return false;
-    if (changedAccount) {
-      // Protect the old sidebar even if the privacy module is still loading.
-      document.documentElement.dataset.privacyLock = '';
-      departureState = changedAccount;
-      account?.(changedAccount);
-      privacy?.(changedAccount, {departing:true});
-      document.documentElement.toggleAttribute('data-disconnected', changedAccount.online === false);
-    }
-    if (!stay?.isConnected) {
-      stay = document.createElement('button');
-      stay.id = 'desktop-stay';
-      stay.type = 'button';
-      stay.textContent = text('البقاء في هذه الصفحة','Stay on this page');
-      stay.onclick = () => {
-        window.stop();
-        resumePolling();
-      };
-      document.body.append(stay);
-    }
-    return true;
-  }
-  // A sign-out also pauses live searches pinned to Downloads. Ordinary
-  // live form submissions can return 204 and must keep polling.
-  window.addEventListener('beforeunload', () => {
-    unloading = {};
-    if (local() || departing) depart();
-  });
-  document.addEventListener('turbo:before-visit', supersedeSignOut);
-  window.navigation?.addEventListener('navigateerror', () => {
-    unloading = null;
-    pollDuringDeparture();
-  });
   const root = '/_desktop/';
   const saved = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l4 4 8-9M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>';
-
-  // A live page can switch to the library without a navigation. Keep that
-  // scope through reconnect until the reader explicitly opens full search.
-  let recent = document.body.dataset.recentSearches || '[]';
-  let savingRecent = 0;
-  const searchStorage = {
-    getItem: () => recent,
-    setItem(_, value) {
-      recent = value;
-      const accountVersion = state?.accountVersion ?? document.body.dataset.accountVersion;
-      savingRecent++;
-      revision++;
-      send('recent', {queries: JSON.parse(value), accountVersion}).catch(warn).finally(() => savingRecent--);
-    },
-    removeItem() { this.setItem(null, '[]'); }
-  };
   const savedSearch = () => $('[data-global-search-url-value^="/_desktop/"]');
   let providePlayback, provideStudy;
   window.faqiehDesktop = {
-    playback:new Promise(resolve => { providePlayback = resolve; }),
-    studyReady:new Promise(resolve => { provideStudy = resolve; }),
-    openExternal(url) { send('external', {url}).catch(warn); },
-    preparePlayer,
-    get searchStorage() {
-      if (local() || state?.online === false || savedSearch()) return searchStorage;
-    }
+    playback: new Promise(resolve => { providePlayback = resolve; }),
+    studyReady: new Promise(resolve => { provideStudy = resolve; }),
+    openExternal(url) { send('external', {url}).catch(warn); }
   };
 
   function searchDownloads(workspace) {
-    if (!workspace || local() || workspace.dataset.globalSearchUrlValue.startsWith(root)) return;
+    if (!workspace || workspace.dataset.globalSearchUrlValue.startsWith(root)) return;
     workspace.dataset.globalSearchUrlValue = root + 'search/results?from_live=1';
     for (const section of workspace.querySelectorAll('[data-filter-section-url-value]')) {
       section.dataset.filterSectionUrlValue = root + 'search/filters/' + section.dataset.filter;
@@ -348,6 +96,7 @@
     const expand = $('.global-search-expand', workspace);
     if (expand) {
       expand.href = root + 'search';
+      expand.removeAttribute('data-full-search');
       expand.dataset.turbo = 'false';
       expand.dataset.action = 'global-search#prepareLink';
     }
@@ -376,11 +125,6 @@
   document.addEventListener('submit', event => {
     if (state?.online === false) searchCollection(event.target);
   }, true);
-  // A delayed online response can morph the form while Turbo keeps the
-  // focused draft. Protect its local destination even after Back restores it.
-  document.addEventListener('turbo:before-morph-element', event => {
-    if (event.target.matches('form[data-local-collection]')) event.preventDefault();
-  });
   document.addEventListener('turbo:frame-load', event => {
     const workspace = event.target.closest('[data-global-search-url-value]');
     if ($('[data-saved-results]', event.target)) searchDownloads(workspace);
@@ -415,7 +159,7 @@
 
   async function send(action, data = {}, headers = {}, signal) {
     const response = await fetch(root + action, {
-      method: 'POST', signal, keepalive: action === 'recent' || action === 'signout',
+      method: 'POST', signal, keepalive: action === 'signout',
       headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(data)
     });
     if (response.ok) return response.json();
@@ -423,8 +167,8 @@
     throw Object.assign(new Error(body?.error), body, {status:response.status});
   }
 
-  const countLabel = n => n.toLocaleString(text('ar-EG','en'), {useGrouping:false});
-  const size = bytes => new Intl.NumberFormat(text('ar-EG','en'), {minimumFractionDigits:1, maximumFractionDigits:1, useGrouping:false}).format(
+  const countLabel = n => String(n);
+  const size = bytes => new Intl.NumberFormat('en', {minimumFractionDigits:1, maximumFractionDigits:1, useGrouping:false}).format(
     bytes / (bytes >= 1e9 ? 1e9 : 1e6)) + (bytes >= 1e9 ? ' GB' : ' MB');
 
   async function ask(message, label, options = {}) {
@@ -468,55 +212,25 @@
     await send('metered', {approval:next.approval, approved});
   }
 
-
   function draw(next) {
-    if (restoring || departureTimer) return;
     for (const load of interrupted) load();
     interrupted.clear();
     const rendered = document.body.dataset.accountVersion;
-    const stale = rendered != null && rendered !== String(next.accountVersion);
-    const switchedAccount = stale || (state && state.accountVersion !== next.accountVersion);
-    document.documentElement.toggleAttribute('data-offline-account', next.online === false && !!next.signedIn && !stale);
-    if (stale || next.online === false || (!next.signedIn && document.body.hasAttribute('data-private-page'))) {
-      document.documentElement.dataset.privacyLock = '';
-    }
-    if (next.online !== null && 'accountPending' in document.body.dataset) {
-      delete document.body.dataset.accountPending;
-      if (!stale && next.online && next.signedIn) document.body.dispatchEvent(new Event('faqieh:account-confirmed'));
-    }
-    if (switchedAccount && deferReload(next)) return;
-    if (next.online && !next.signedIn && document.body.hasAttribute('data-private-page')) {
-      if (deferReload(next)) return;
+    const accountChanged = next.accountVersion != null && (rendered != null
+      ? rendered !== String(next.accountVersion)
+      : (state && state.accountVersion !== next.accountVersion));
+    if (accountChanged && !/\/users\//.test(location.pathname)) {
+      if (busy()) return;
       window.Turbo?.cache.clear();
-      depart();
-      const url = new URL(location.href);
-      url.searchParams.delete('desktop_recording');
-      location.replace('/' + next.lang + '/users/sign_in?return_to=' + encodeURIComponent(url.pathname + url.search + url.hash));
-      return;
-    }
-    if (departing && !local() && next.online && 'privacyLock' in document.documentElement.dataset) deferReload();
-    if (switchedAccount && !local() && savedSearch()) {
-      const overlay = $('#global-search-overlay');
-      if (!overlay) {
-        window.Turbo?.cache.clear();
-        location.replace(root + 'search');
-        return;
-      }
-      overlay.close();
-      const input = $('[data-global-search-target=input]', overlay);
-      input.value = '';
-      input.dispatchEvent(new Event('input', {bubbles:true}));
-    }
-    if (local() && document.body.dataset.accountVersion !== String(next.accountVersion)) {
-      if (deferReload(next)) return;
-      delete document.body.dataset.accountVersion;
-      history.replaceState(null, '');
+      markLeaving();
       if (document.body.dataset.local === 'search') location.replace(root + 'search');
-      else location.reload(); // Replacing the same URL with a fragment only scrolls.
+      else location.reload();
       return;
     }
     if (!changingLibrary && state && next.generation !== state.generation && local() && !$('[data-study]')) {
-      if (!deferReload()) location.reload();
+      if (busy()) return;
+      markLeaving();
+      location.reload();
       return;
     }
     document.documentElement.toggleAttribute('data-readonly', next.readonly);
@@ -543,31 +257,20 @@
       check.disabled = next.feed === 'checking';
       if (state?.feed === 'checking' && !check.disabled) {
         if (next.feed === 'error') toast(text('تعذّر التحقق من التحديثات','Could not check for changes'));
-        else {
-          if (deferReload()) return;
+        else if (!busy()) {
+          markLeaving();
           location.reload();
+          return;
         }
       }
     }
-    const historyChanged = state && (next.online !== state.online || switchedAccount);
-    if (!savingRecent || next.accountVersion !== state?.accountVersion) recent = JSON.stringify(next.recent);
     state = next;
-    if (historyChanged) {
-      for (const workspace of all('[data-global-search-url-value]')) {
-        workspace.dispatchEvent(new CustomEvent('recent-searches:cleared'));
-      }
-    }
     monitorPlayer?.(next);
     account?.(next);
-    privacy?.(next, {departing:!!departing});
+    privacy?.(next);
     metered(next).catch(warn);
     const resume = $('[data-approve-metered]');
     if (resume) resume.hidden = !next.approval;
-    if (local()) {
-      const current = document.body.dataset.local;
-      const active = all("#side-menu-drawer a").find(a => a.pathname === root + current);
-      active?.setAttribute("aria-current", "page");
-    }
     if (local()) $('[data-source-tab=video]')?.setAttribute('aria-disabled', String(!next.online));
     if (controls.signal.aborted) controls = new AbortController();
     const {signal} = controls;
@@ -588,15 +291,17 @@
     if (hint) hint.hidden = !next.manual;
     if (next.online !== null) searchScope(next).catch(warn);
     drawTransfers(next);
-    if (next.saved && $('[data-empty-hint]')) {
-      if (!deferReload()) location.replace(root + 'downloads');
+    if (next.saved && $('[data-empty-hint]') && !busy()) {
+      markLeaving();
+      location.replace(root + 'downloads');
       return;
     }
-    if (next.count && $('[data-idle]') && !$('[data-transfer]') && !deferReload()) location.reload();
+    if (next.count && $('[data-idle]') && !$('[data-transfer]') && !busy()) {
+      markLeaving();
+      location.reload();
+    }
   }
 
-  // Local progress can keep updating while sign-out recovery conceals
-  // the outgoing account. Leave navigation and private tools to draw().
   let transferCards;
   function drawTransfers(next) {
     transferCards = next.cards;
@@ -695,73 +400,12 @@
     } catch { return null; }
   }
 
-  async function finishSignOut(next, query, signal) {
-    const attempt = interruptedSignOut;
-    const {version} = attempt;
-    const matches = state => state.signedIn && version === String(state.accountVersion);
-    if (matches(next)) {
-      document.documentElement.dataset.privacyLock = '';
-      // Turbo can replace the poll while the same keepalive is in flight.
-      if (attempt.sending || attempt.confirmed || Date.now() < attempt.retryAt) return next;
-      attempt.sending = true;
-      try {
-        await postSignOut(version);
-        // The proxy acknowledges only after checking the version and
-        // committing the change. A stale snapshot needs a poll, not a POST.
-        attempt.confirmed = true;
-        forgetSignOut(version);
-      } catch (error) {
-        if (error.status) {
-          // A refusal is final. Restore controls for an explicit retry.
-          forgetSignOut(version);
-          if (attempt === interruptedSignOut) interruptedSignOut = null;
-          if (signal.aborted) return;
-          warn(error);
-          return readState(query, signal);
-        }
-        if (signal.aborted) return;
-        // A transport failure leaves the result unknown. Recheck the
-        // account every poll, but back off repeated attempts to clear it.
-        if (++attempt.failures > 1) {
-          attempt.retryAt = Date.now() + Math.min(30000, 1000 * 2 ** attempt.failures);
-          if (attempt.failures === 2) toast(text('جارٍ إعادة محاولة تسجيل الخروج…','Retrying sign out…'));
-        }
-      } finally { attempt.sending = false; }
-      if (signal.aborted) return;
-      next = await readState(query, signal);
-      if (!next || signal.aborted) return;
-      if (matches(next)) return next;
-    }
-    forgetSignOut(version);
-    if (attempt === interruptedSignOut) interruptedSignOut = null;
-    return next;
-  }
-
   async function refresh() {
-    if (leftDocument || checking || switching || replacingPage || restoring || departureTimer) return;
+    if (checking || switching) return;
     const current = revision;
     checking = new AbortController();
     const {signal} = checking;
     try {
-      // Give a departing form or player a frame to leave before polling.
-      // A 204 keeps the document, but a visible web view can still stop
-      // painting. Don't let one missing frame block every subsequent poll.
-      if (!document.hidden && /\/(?:users\/sign_(in|up)|media\/\d+)$/.test(location.pathname)) {
-        await new Promise(resolve => {
-          const frame = requestAnimationFrame(done);
-          const timer = setTimeout(done, 1000);
-          document.addEventListener('visibilitychange', done, {once:true});
-          signal.addEventListener('abort', done, {once:true});
-          function done() {
-            cancelAnimationFrame(frame);
-            clearTimeout(timer);
-            document.removeEventListener('visibilitychange', done);
-            signal.removeEventListener('abort', done);
-            resolve();
-          }
-        });
-        if (signal.aborted) return;
-      }
       const ids = all('[data-desktop-download=media],[data-transfer]').map(e => e.dataset.id || e.dataset.transfer);
       for (const link of all('[data-search-result-kind] a[href*="/media/"]')) {
         const id = link.pathname.match(/\/media\/(\d+)/)?.[1];
@@ -771,8 +415,7 @@
       if (reading) ids.unshift(reading);
       const pending = [...new Set(ids)];
       const query = 'reading=' + reading + '&ids=' + pending.splice(0, 200).join(',');
-      let next = await readState(query, signal);
-      if (next && interruptedSignOut && !signal.aborted) next = await finishSignOut(next, query, signal);
+      const next = await readState(query, signal);
       if (!next) return;
       while (pending.length) {
         const extra = await readState('ids=' + pending.splice(0, 200).join(','), signal);
@@ -780,8 +423,7 @@
         Object.assign(next.cards, extra.cards);
       }
       if (signal.aborted || current !== revision) return;
-      if (interruptedSignOut) drawTransfers(next);
-      else draw(next);
+      draw(next);
     } finally { if (!signal.aborted) checking = null; }
   }
 
@@ -798,6 +440,7 @@
     remove.disabled = !count;
     $('bdi',remove).textContent = '(' + countLabel(count) + ')';
   }
+
   document.addEventListener('change', event => {
     if (event.target.closest('.select-row')) updateSelection();
     if (event.target.matches('#download-sort input') && event.target.value !== (new URLSearchParams(location.search).get('sort') || 'newest')) {
@@ -850,7 +493,7 @@
       try {
         const install = button.hasAttribute('data-install-update');
         if (button.hasAttribute('data-update-check') && state?.metered &&
-            !await ask(text('قد يُنزّل فقيه تحديثًا بحجم يصل إلى ٥١٢ ميبي بايت على هذا الاتصال المحدود. هل تريد المتابعة؟',
+            !await ask(text('قد يُنزّل فقيه تحديثًا بحجم يصل إلى 512 ميبي بايت على هذا الاتصال المحدود. هل تريد المتابعة؟',
               'Checking for updates may download up to 512 MiB on this metered connection. Continue?'), text('متابعة','Continue'))) return;
         const update = await send('update', {install, show, preserved});
         (await chrome()).appUpdate(update, state.connected, {text, toast, retry:install});
@@ -869,15 +512,15 @@
     if (button.matches('[data-history]')) return history[data.history]();
     if (button.matches('[data-language]')) {
       if (data.language !== document.documentElement.lang) {
+        markLeaving();
         await send('language', {language:data.language});
+        if (state?.online) await fetch(root + 'prepare', {headers:{Accept:'text/html'}}).catch(() => {});
         location.reload();
       } else {
         button.closest('[data-controller=language-selector]')?.querySelector('button').click();
       }
     } else if (button.matches('[data-retry]')) {
-      // A web view without navigateerror can recover on explicit Retry.
-      // Focus and pointer changes alone can occur during a pending visit.
-      endDeparture();
+      clearLeaving();
       await send('retry');
       await refresh();
     } else if (button.matches('[data-existing],[data-move],[data-restore],[data-create-library]')) {
@@ -972,11 +615,6 @@
         event.preventDefault();
         return toast(text('هذه الميزة تتطلب اتصالًا بالإنترنت','Internet connection required'));
       }
-      if (state?.online && button.closest('#side-menu-drawer') && /^\/_desktop\/(speakers|channels|playlists)$/.test(link.pathname)) {
-        event.preventDefault();
-        location.href = '/' + state.lang + '/' + link.pathname.split('/').pop();
-        return;
-      }
       const section = link.pathname.match(/^\/(?:ar|en)\/(speakers|channels|playlists|shorts|search|media)(?:\/(\d+))?/);
       if (state?.online === false && (section || /^\/(ar|en)$/.test(link.pathname))) {
         event.preventDefault();
@@ -1005,7 +643,7 @@
   }
 
   async function searchScope(next) {
-    if (local()) return;
+    if (local() && savedSearch()) return;
     if (next.online && !savedSearch()) {
       for (const marker of all('[data-deferred-page]')) {
         const frame = marker.closest('turbo-frame');
@@ -1100,188 +738,16 @@
   window.addEventListener('global-search:open', () => {
     if (state?.online === false) searchDownloads($('#global-search-overlay')?.closest('[data-global-search-url-value]'));
   }, true);
-  // A prefetched visit or Back can install a player without a new document
-  // request. Opening a download must leave the last live recording intact.
-  // A page without a document number cannot confirm a Turbo replacement.
-  // Use zero so the visit stays current and takes the full-load fallback.
-  let display = {document:Number(document.documentElement.dataset.desktopDocument) || 0, sequence:0};
-  const displayedPlayer = body => !body.hasAttribute('data-local') && $('[data-media-show][data-audio-version]', body);
-  const replacements = new WeakMap();
-  let outgoingBody;
-  let visit = new AbortController();
-
-  // Back and cached visits can take over without displaying another player.
-  // Stop waiting for the old confirmation before Turbo renders the new visit.
-  function leave() {
-    visit.abort();
-    visit = new AbortController();
-    outgoingBody = null;
-  }
-  document.addEventListener('navigation:leave', () => {
-    leave();
-    delete document.documentElement.dataset.desktopReloading;
-  });
-
-  // Reload can beat the loopback POST. Keep an unconfirmed selection
-  // separate from an intentional v= link and its timestamp. A full live
-  // navigation has already recorded the new version at the proxy.
-  function pendingRecording(id, version) {
-    const url = new URL(location.href);
-    if (!url.pathname.endsWith('/media/' + id)) return;
-    const params = url.searchParams;
-    if (version && !params.has('v') && !params.has('t')) params.set('desktop_recording', version);
-    else if (params.has('desktop_recording')) params.delete('desktop_recording');
-    else return;
-    if (url.href !== location.href) history.replaceState(history.state, '', url);
-  }
-  const initialPlayer = displayedPlayer(document.body);
-  if (initialPlayer) pendingRecording(initialPlayer.dataset.mediaShow);
-
-  // The live site's navigation adapter can wait before capturing the old
-  // page for animation. Keep its confirmation for Turbo's actual render.
-  function preparePlayer(body, changeHistory) {
-    const player = displayedPlayer(body);
-    if (!player) return;
-    changeHistory();
-    outgoingBody = document.body;
-    const ready = displayed(player, true);
-    replacements.set(body, {ready, signal:visit.signal});
-    return ready;
-  }
-
-  async function displayed(player, replacement = false, selected) {
-    const {signal} = visit;
-    const {mediaShow:id, audioVersion} = player.dataset;
-    const report = {id, version:audioVersion || 'none', document:display.document, sequence:++display.sequence};
-    const current = () => !signal.aborted && report.document === display.document && report.sequence === display.sequence;
-    // A replacement has no controller yet. Its initial version comes from
-    // the incoming page, even if the playback module is still loading.
-    if (selected !== undefined) {
-      report.version = selected || 'none';
-    } else if (!replacement) {
-      const {activeRecording, livePlayback} = await playback();
-      const version = activeRecording(livePlayback(player), $('audio', player)) ?? audioVersion;
-      report.version = version || 'none';
-    }
-    if (!current()) return false;
-    pendingRecording(id, report.version);
-    for (let attempt = 0; report.document > 0 && attempt < 2; attempt++) {
-      if (!current()) return false;
-      try {
-        const timeout = AbortSignal.timeout(2000);
-        const result = await send('displayed', report, {}, AbortSignal.any?.([signal, timeout]) ?? timeout);
-        if (result.accepted && current()) {
-          pendingRecording(id);
-          return true;
-        }
-        break;
-      } catch {
-        // A lost acknowledgement can be retried with the same sequence.
-      }
-    }
-    if (!current()) return false;
-    // Don't install a replacement with the previous player's offline
-    // fallback. A document navigation records its version at the proxy.
-    if (replacement) {
-      replacingPage = true;
-      cancelPoll();
-      // Turbo can finish before the reload commits. Only the document
-      // that actually shows the destination should count a page view.
-      document.documentElement.dataset.desktopReloading = '';
-      if (location.pathname.endsWith('/media/' + id)) {
-        // Replacing only a hash would stay in this document. Reload the
-        // destination entry so the transcript fragment also survives.
-        location.reload();
-      } else {
-        const url = new URL('/' + document.documentElement.lang + '/media/' + id, location.origin);
-        url.searchParams.set('desktop_recording', report.version);
-        location.replace(url);
-      }
-      requestAnimationFrame(() => { replacingPage = false; });
-    }
-    return false;
-  }
-  // After a morph the listener can explicitly switch to the new recording.
-  document.addEventListener('media-player:source-changed', event => {
-    if (document.body === outgoingBody || replacingPage) return;
-    const player = displayedPlayer(document.body);
-    if (player && event.target === player && location.pathname.endsWith('/media/' + player.dataset.mediaShow)) {
-      displayed(player, false, event.detail?.audioVersion).catch(warn);
-    }
-  });
-  document.addEventListener('turbo:before-render', event => {
-    const {newBody, render} = event.detail;
-    const player = displayedPlayer(newBody);
-    if (!player) return;
-    const prepared = replacements.get(newBody);
-    const {signal} = prepared || visit;
-    event.detail.render = async function(...args) {
-      if (signal.aborted) return;
-      if (event.detail.renderMethod !== 'morph') {
-        // Turbo has already changed the URL. An event from the outgoing
-        // player must not supersede the incoming player, even on Back.
-        outgoingBody = document.body;
-        try {
-          const ready = await (prepared?.ready ?? displayed(player, true));
-          if (ready && !signal.aborted) return await render.apply(this, args);
-          return;
-        } finally {
-          if (!signal.aborted) outgoingBody = null;
-        }
-      }
-      await render.apply(this, args);
-      const retained = displayedPlayer(document.body);
-      if (retained && !signal.aborted) displayed(retained).catch(warn);
-    };
-  });
   function cancelPoll() {
     checking?.abort();
     checking = null;
   }
-  window.addEventListener('pagehide', () => {
-    leftDocument = true;
-    rememberSignOut(unloading?.retry);
-    unloading = null;
-    // Back can restore the document before privacy.js has ever loaded.
-    if (!local()) document.body.dataset.accountPending = '';
-    leave();
-    endDeparture();
-    cancelPoll();
-    controls.abort();
-    // Back/Forward can reactivate an older JavaScript heap. Carry the
-    // latest document and last issued sequence across the transition.
-    try { sessionStorage.setItem('faqieh-display', JSON.stringify(display)); } catch {}
-    display.sequence++;
-  });
-  document.addEventListener('turbo:before-cache', () => {
-    if (!local()) document.body.dataset.accountPending = '';
-  });
-  document.addEventListener('turbo:load', () => {
-    unloading = null;
-    if (departing && departing.body !== document.body) endDeparture();
-    cancelPoll();
-    refresh();
-  });
+  window.addEventListener('beforeunload', () => { leaving = Date.now(); cancelPoll(); });
+  window.addEventListener('pagehide', () => { cancelPoll(); controls.abort(); });
+  window.navigation?.addEventListener('navigateerror', () => { leaving = 0; refresh(); });
+  document.addEventListener('turbo:load', () => { leaving = 0; cancelPoll(); refresh(); });
   document.addEventListener('turbo:frame-load', refresh);
-  window.addEventListener('pageshow', event => {
-    unloading = null;
-    leftDocument = false;
-    replacingPage = false;
-    if (!restoring) delete document.documentElement.dataset.desktopReloading;
-    if (event.persisted) {
-      endDeparture();
-      checkSignOut();
-      // If storage is unavailable the proxy will reject the old document
-      // and the versioned reload fallback still protects this recording.
-      try {
-        const latest = JSON.parse(sessionStorage.getItem('faqieh-display'));
-        if (latest?.document > 0) display = latest;
-      } catch {}
-    }
-    const player = event.persisted && displayedPlayer(document.body);
-    if (player) displayed(player).catch(warn);
-    refresh();
-  });
+  window.addEventListener('pageshow', () => { leaving = 0; refresh(); });
   window.addEventListener('online', () => {
     if (!state?.manual) send('retry').then(refresh).catch(refresh);
   });
@@ -1300,12 +766,11 @@
   });
   desktopModule('privacy.js', ({installPrivacy}, playback) => {
     privacy = installPrivacy({text, toast, refresh, playback});
-    if (departureState || state) privacy(departureState || state, {departing:!!departing});
+    if (state) privacy(state);
   }, playback);
   desktopModule('account.js', ({installAccount}) => {
-    account = installAccount({send, text, toast, warn, showDialog, depart, resumePolling, signOut,
-      pollDuringDeparture:pollAfterSignOut});
-    if (departureState || state) account(departureState || state);
+    account = installAccount({send, text, toast, warn, showDialog, markLeaving, clearLeaving});
+    if (state) account(state);
   });
   desktopModule('study.js', ({install}, playback) => {
     install({send, text, toast, warn, state:()=>state, playback});

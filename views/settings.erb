@@ -30,8 +30,8 @@
 <section data-preference data-account-actions aria-labelledby="account-heading">
   <h2 id="account-heading"><%= t(:access) %></h2>
   <div>
-    <a href="/<%= @lang %>/users/edit" data-manage hidden><%= icon("external-link") %><%= t(:account) %></a>
-    <a data-signin hidden href="/<%= @lang %>/users/sign_in?return_to=/_desktop/settings"><%= t(:signin) %></a>
-    <button data-signout hidden><%= icon("log-out") %><%= t(:signout) %></button>
+    <a href="/<%= @lang %>/users/edit" data-manage <%= "hidden" unless @online && @signed_in %>><%= icon("external-link") %><%= t(:account) %></a>
+    <a data-signin <%= "hidden" unless @online && !@signed_in %> href="/<%= @lang %>/users/sign_in?return_to=/_desktop/settings"><%= t(:signin) %></a>
+    <button data-signout <%= "hidden" unless @signed_in %>><%= icon("log-out") %><%= t(:signout) %></button>
   </div>
 </section>

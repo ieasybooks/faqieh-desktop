@@ -72,13 +72,8 @@
 [data-manual]:checked { justify-content: flex-end; background: var(--color-primary); }
 .dark [data-manual]:checked { background: var(--color-accent); }
 .dark [data-manual]:checked::before { background: var(--color-background); }
-#desktop-notice, #desktop-stay { position: fixed; inset-block-end: 32px; inset-inline-start: 50%; translate: -50% 0; z-index: 100; border-radius: 20px; padding: 10px 20px; background: var(--color-foreground); color: var(--color-background); }
-[dir=rtl] :is(#desktop-notice, #desktop-stay) { translate: 50% 0; }
-#desktop-stay { inset-block-end: auto; inset-block-start: 32px; cursor: pointer; }
-#desktop-retry-page { margin: auto; background: transparent; border: none; }
-#desktop-retry-page::backdrop { background: var(--color-background, Canvas); }
-#desktop-retry-page button { border-radius: 24px; padding: 10px 20px; background: var(--color-primary); color: white; cursor: pointer; }
-#desktop-retry-page button:disabled { color: var(--color-foreground, CanvasText); background: transparent; cursor: progress; }
+#desktop-notice { position: fixed; inset-block-end: 32px; inset-inline-start: 50%; translate: -50% 0; z-index: 100; border-radius: 20px; padding: 10px 20px; background: var(--color-foreground); color: var(--color-background); }
+[dir=rtl] #desktop-notice { translate: 50% 0; }
 [data-disconnected] [data-sign-in-return], [data-disconnected] [data-online], [data-local] [hidden] { display: none !important; }
 [data-local] {
   --line: 1px solid var(--color-border);
@@ -110,23 +105,9 @@
 [data-disconnected] [data-unavailable] { opacity: .45; }
 [data-search-saved] { display: block; position: fixed; bottom: 32px; inset-inline-start: 50%; z-index: 100; padding: 10px 20px; border-radius: 28px; background: var(--color-primary); color: white; transform: translateX(-50%); }
 [dir=rtl] [data-search-saved] { transform: translateX(50%); }
-/* A response accepted before sign-out can arrive after it. Hide its
-   account content from first paint until the proxy confirms the version. */
-:is([data-disconnected],[data-privacy-lock]) [data-home-resume],
-:is([data-disconnected],[data-privacy-lock],[data-account-pending]) :is(.side-menu-user,.side-menu-study,.side-menu-admin,favorite-toggle,[data-media-watched-action],[data-transcript-segment-menu-action="note"],[data-transcript-segment-menu-action="bookmark"],[data-transcript-segment-bookmark-state]) { display: none !important; }
-:is([data-disconnected],[data-privacy-lock],[data-account-pending]) [data-playlist-progress] { visibility: hidden; }
-/* Conceal populated panels even before the privacy module can clear them.
-   The plain-text offline placeholders remain readable. */
-[data-account-pending] [data-home-resume],
-[data-account-pending] [data-home-resume] *,
-[data-account-pending][data-private-page] main:not([data-offline-placeholder]),
-[data-account-pending][data-private-page] main:has(> *),
-[data-account-pending][data-private-page] main * { visibility: hidden !important; }
-[data-privacy-lock] [data-private-page] main:has(> *),
-:is([data-privacy-lock],[data-account-pending]) :is(#panel-notes,#panel-notebook,#panel-bookmarks,[data-private]):has(> *),
-:is([data-privacy-lock],[data-account-pending]) :is(#note-modal,#segment-note-modal),
-:is([data-privacy-lock]:not([data-offline-account]),[data-account-pending]) :is([data-signout],[data-account-links="drawer"] a[href$="/users/sign_out"]) { display: none !important; }
-[data-disconnected] :is(#panel-notes,#panel-notebook,#panel-bookmarks), [data-private] { padding: 1rem; color: var(--color-subtle-foreground); }
+[data-disconnected] :is(.side-menu-study,.side-menu-admin,favorite-toggle,[data-media-watched-action],[data-transcript-segment-menu-action="note"],[data-transcript-segment-menu-action="bookmark"],[data-transcript-segment-bookmark-state],[data-home-resume]) { display: none !important; }
+[data-disconnected] [data-playlist-progress] { visibility: hidden; }
+[data-private] { padding: 1rem; color: var(--color-subtle-foreground); }
 [data-private] iframe { width: 100%; height: 54vh; border: none; }
 #desktop-update { position: fixed; inset-inline-end: 24px; bottom: 24px; z-index: 80; display: flex; align-items: center; gap: 18px; max-width: min(38rem, 100% - 48px); overflow-wrap: anywhere; border-radius: 18px; padding: 12px 18px; background: var(--color-input); color: var(--color-foreground); border: 1px solid var(--color-border); box-shadow: 0 4px 14px #0001; }
 #desktop-update button { border-radius: 24px; padding: 8px 14px; background: var(--color-primary); color: white; cursor: pointer; }
@@ -179,7 +160,7 @@
 [data-preference] :is(button,a):hover { background: var(--color-border); }
 [data-preference] :is(p,bdi) { display: block; padding: 1rem; color: var(--color-subtle-foreground); font-size: .875rem; overflow-wrap: anywhere; }
 [data-preference] label + p { padding-block-start: 0; }
-[data-signout] { color: var(--color-danger-hover); }
+[data-preference] [data-signout] { color: var(--color-danger-hover); }
 [data-account-actions]:not(:has(a:not([hidden]),button:not([hidden]))) { display: none; }
 [data-storage-status] { display: flex; gap: .75rem; align-items: center; margin-bottom: 1rem; border-radius: 1rem; background: var(--color-muted); padding: 1rem; }
 [data-library-empty] { display: flex; flex-direction: column; align-items: center; gap: .75rem; margin: 10vh auto; max-width: 34rem; text-align: center; }

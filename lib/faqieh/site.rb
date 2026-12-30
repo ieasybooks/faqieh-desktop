@@ -13,14 +13,14 @@ module Faqieh
     REQUEST = %w[Accept Accept-Language Content-Type Turbo-Frame Sec-Fetch-Site Sec-Fetch-Dest Sec-Fetch-Mode X-CSRF-Token X-Requested-With X-Faqieh-Turbo-Visit User-Agent].freeze
     RESPONSE = %w[content-type content-language content-security-policy content-disposition turbo-location x-faqieh-audio-version].freeze
 
-    def initialize(catalog, profile, &on_change)
+    def initialize(catalog, profile)
       @catalog, @profile = catalog, profile
-      @on_change = on_change
       @account = profile.get("account") || "guest"
       @jar = HTTP::CookieJar.new
       @lock = Mutex.new
       @generation = 0
       @account_version = 0
+      @chrome = {}
       JSON.parse(profile.get("cookies") || "[]").each { |value| @jar.parse(value, catalog.site) }
     end
 
@@ -32,26 +32,33 @@ module Faqieh
 
     def signed_in? = @account != "guest"
 
-    def clear(expected: nil)
+    def chrome(lang)
+      @lock.synchronize { [@account_version, signed_in?, @chrome[lang]&.dup] }
+    end
+
+    def cache_chrome(lang, version, fragments)
       @lock.synchronize do
-        # A replacement document can finish an interrupted sign-out. Never
-        # clear a newer account or invalidate a guest document a second time.
-        return false if expected && (!signed_in? || expected.to_s != @account_version.to_s)
-        previous = @generation
+        return unless version == @account_version && signed_in?
+        slot = (@chrome[lang] ||= {})
+        fragments.each { |key, value| slot[key] = value unless value.nil? }
+      end
+    end
+
+    def clear
+      @lock.synchronize do
         @generation += 1
         @jar.clear
         @profile.transaction do
           @profile.set("cookies", "[]")
           account("guest")
         end
-        @sign_out = [previous, @generation]
         true
       end
     end
 
-    def visit(request, response, path: request.unparsed_uri, body: nil, method: request.request_method, guest_generation: nil)
+    def visit(request, response, path: request.unparsed_uri, body: nil, method: request.request_method)
       raise ArgumentError unless path.start_with?("/") && !path.start_with?("//")
-      uri = URI(@catalog.site.origin + public_path(path))
+      uri = URI(@catalog.site.origin + path)
       raise ArgumentError unless uri.origin == @catalog.site.origin
       headers = REQUEST.filter_map { |key| [key, request[key]] if request[key] }.to_h
       headers["X-Faqieh-Desktop"] = VERSION
@@ -61,7 +68,6 @@ module Faqieh
         %w[If-None-Match If-Modified-Since].each { |name| headers[name] = request[name] if request[name] }
       end
       generation = @lock.synchronize do
-        raise Superseded if guest_generation && guest_generation != @generation
         headers["Cookie"] = HTTP::Cookie.cookie_value(@jar.cookies(uri)) unless asset
         @generation
       end
@@ -91,41 +97,9 @@ module Faqieh
         response["Location"] = location.request_uri + (location.fragment ? "##{location.fragment}" : "")
       end
       response.body = upstream.body || ""
-    rescue Superseded
-      # Back can reach the proxy just before the sign-out sent on unload.
-      # Discard that response and its cookies. Only a top-level read can
-      # try again, once, in the guest session created by this sign-out.
-      raise if guest_generation || method != "GET" || prefetch || request["Turbo-Frame"]
-      raise unless request["Sec-Fetch-Dest"] == "document"
-      guest_generation = @lock.synchronize { @generation if @sign_out == [generation, @generation] }
-      raise unless guest_generation
-      visit(request, response, path:, method:, guest_generation:)
     end
 
     private
-
-    # A reconnect can forward a pending selection directly or inside a
-    # sign-in return address. Keep it local even for a cached link.
-    def public_path(path)
-      address, hash, fragment = path.partition("#")
-      base, _, query = address.partition("?")
-      return path if query.empty?
-      pairs = query.split("&", -1)
-      public_pairs = pairs.filter_map do |pair|
-        key, _, value = pair.partition("=")
-        case CGI.unescape(key)
-        when "desktop_recording" then next
-        when "return_to"
-          destination = CGI.unescape(value)
-          filtered = public_path(destination)
-          next "#{key}=#{CGI.escape(filtered)}" if filtered != destination
-        end
-        pair
-      end
-      return path if public_pairs == pairs
-      search = public_pairs.empty? ? "" : "?#{public_pairs.join("&")}"
-      base + search + hash + fragment
-    end
 
     def accept_response(generation, uri, upstream, prefetch:)
       @lock.synchronize do
@@ -149,8 +123,8 @@ module Faqieh
       @generation += 1
       @account_version += 1
       @account = value
+      @chrome.clear
       @profile.set("account", value)
-      @on_change&.call
     end
   end
 end

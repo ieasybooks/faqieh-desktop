@@ -1,9 +1,10 @@
 <section class="flex flex-col gap-3.5">
 <header data-library-heading>
   <h1><%= icon("download") %> <%= t(:downloads) %></h1>
-  <div class="actions" data-online>
-    <button class="pill" data-check-feed><%= icon("refresh-cw") %> <%= t(:check) %></button>
-    <a class="pill" data-open-home hidden href="/<%= @lang %>"><%= t(:open) %></a>
+  <div class="actions">
+    <a class="pill" data-local-search href="/_desktop/search"><%= t(:local_search) %></a>
+    <button class="pill" data-online data-check-feed><%= icon("refresh-cw") %> <%= t(:check) %></button>
+    <a class="pill" data-online data-open-home <%= "hidden" unless @online && !@loading_home %> href="/<%= @lang %>"><%= t(:open) %></a>
   </div>
 </header>
 <p class="muted" data-incompatible hidden role="status"><%= t(:incompatible) %></p>

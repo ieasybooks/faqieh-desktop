@@ -1,4 +1,4 @@
-export function installAccount({send, text, toast, warn, showDialog, depart, resumePolling, pollDuringDeparture, signOut}) {
+export function installAccount({send, text, toast, warn, showDialog, markLeaving, clearLeaving}) {
   const signout = /\/users\/sign_out$/;
   const provider = /^\/users\/auth\/(google_oauth2|apple)$/;
 
@@ -7,27 +7,15 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
     if (/\/users\/sign_(in|up)$/.test(event.target.pathname)) event.preventDefault();
   });
 
-  // Keep the search and its filters in this window, out of the Rails return URL.
-  const resume = '/_desktop/search?resume=1';
-  const searchKey = 'faqieh-sign-in-search';
-  const pendingCollection = () => document.querySelector('form[data-local-collection]');
-  function localSearch() {
-    return pendingCollection() || document.querySelector('#search-page[data-global-search-url-value^="/_desktop/"]') ||
-      (location.pathname.startsWith('/_desktop/') || document.body.hasAttribute('data-local')) &&
-      (location.pathname === '/_desktop/search' || new URLSearchParams(location.search).has('q') ||
-        document.querySelector('form[data-turbo-frame="catalog-results"] [name=q]'));
-  }
-
-  function searchDestination() {
-    const collection = pendingCollection();
+  function returnDestination() {
+    const collection = document.querySelector('form[data-local-collection]');
     if (collection) {
       const params = new URLSearchParams(new FormData(collection));
-      return new URL(collection.action).pathname + '?' + params;
+      return new URL(collection.action, location.origin).pathname + '?' + params;
     }
-    const page = document.querySelector('#search-page');
+    const page = document.querySelector('#search-page[data-global-search-url-value^="/_desktop/"]');
     if (page) {
-      // The standalone page keeps the current tab, filters and draft in its
-      // controls. Use the same link builder as the search results.
+      // Standalone search keeps unsaved tab, filters and query in its controls.
       const controller = window.Stimulus?.getControllerForElementAndIdentifier(page, 'global-search');
       if (controller) {
         const target = document.createElement('a');
@@ -36,86 +24,33 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
         return target.pathname + target.search;
       }
     }
-    const params = new URLSearchParams(location.search);
-    const input = document.querySelector('form[data-turbo-frame="catalog-results"] [name=q], #search-page [data-global-search-target=input]');
-    if (input) params.set('q', input.value.trim());
-    const path = location.pathname.startsWith('/_desktop/') ? location.pathname : '/_desktop/downloads';
-    return (page ? '/_desktop/search' : path) + (params.size ? '?' + params : '');
-  }
-
-  function storedSearch(path) {
-    try {
-      const previous = sessionStorage.getItem(searchKey);
-      sessionStorage.removeItem(searchKey);
-      if (path) sessionStorage.setItem(searchKey, path);
-      return previous;
-    } catch {
-      // In a restricted web view, return to an empty local search.
+    const input = document.querySelector('form[data-turbo-frame="catalog-results"] [name=q]');
+    if (input && location.pathname.startsWith('/_desktop/')) {
+      const params = new URLSearchParams(location.search);
+      const query = input.value.trim();
+      if (query) params.set('q', query);
+      else params.delete('q');
+      return location.pathname + (params.size ? '?' + params : '');
     }
+    const url = new URL(location.href);
+    return url.pathname + url.search + url.hash;
   }
 
-  function restoreSearch() {
-    if (location.pathname + location.search !== resume) return;
-    const path = storedSearch();
-    if (!path || path === resume) return;
-    const page = new URL(path, location.origin);
-    if (page.origin === location.origin && page.pathname.startsWith('/_desktop/')) location.replace(page.pathname + page.search);
-  }
-  document.addEventListener('turbo:load', restoreSearch);
-  restoreSearch();
-
-  // A full-document Back can unload the player before the progress save
-  // settles. Start the keepalive request synchronously on the way out.
-  function signOutAfter(save, request) {
-    if (!save) return request();
-    return new Promise(resolve => {
-      let sent = false;
-      function submit() {
-        if (sent) return;
-        sent = true;
-        window.removeEventListener('beforeunload', submit);
-        window.removeEventListener('pagehide', submit);
-        resolve(request());
-      }
-      window.addEventListener('beforeunload', submit);
-      window.addEventListener('pagehide', submit);
-      save.then(submit, submit);
-    });
-  }
-
-  let signingOut = false, signedOutVersion;
+  let signingOut = false;
   async function leave() {
-    const body = document.body;
-    const version = body?.dataset?.accountVersion;
-    if (signingOut || (version != null && version === signedOutVersion)) return;
+    if (signingOut) return;
     signingOut = true;
-    storedSearch();
-    // Live pages pause and finish pending progress saves before we clear
-    // the account. Downloads has no account progress to flush.
+    markLeaving?.();
+    // Live pages flush pending playback progress before clearing the session.
     const detail = {};
     document.dispatchEvent(new CustomEvent('faqieh:before-signout', {detail}));
-    // A Back or link visit can supersede us during the save or POST. Finish
-    // signing out, but never redirect or resume the outgoing page over it.
-    const ownsDeparture = depart();
     try {
-      await signOutAfter(detail.pending, () => signOut(version));
-      signedOutVersion = version;
+      if (detail.pending) await detail.pending.catch(() => {});
+      await send('signout');
       window.Turbo?.cache.clear();
-      // Turbo can finish a visit before the POST returns. Its new body
-      // still belongs to the outgoing account if the version matches.
-      const outgoing = version == null ? document.body === body : document.body.dataset.accountVersion === version;
-      if (outgoing) {
-        // The privacy module may still be loading when sign-out finishes.
-        delete document.documentElement.dataset.offlineAccount;
-        document.documentElement.dataset.privacyLock = '';
-        document.dispatchEvent(new Event('faqieh:signed-out'));
-      }
-      if (ownsDeparture()) location.replace('/_desktop/home');
-      else if (outgoing || document.body === body) pollDuringDeparture();
+      location.replace('/_desktop/home');
     } catch (error) {
-      if (ownsDeparture()) resumePolling();
-      // WebKit can cancel the response after the proxy received sign-out.
-      else if (document.body === body) pollDuringDeparture();
+      clearLeaving?.();
       throw error;
     } finally {
       signingOut = false;
@@ -125,13 +60,9 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
   function follow(event) {
     const link = event.target.closest('a[href],[data-signout]');
     if (!link || (event.button > 1 && event.type !== 'contextmenu')) return;
-    if ((link.hasAttribute('data-signin') || link.hasAttribute('data-sign-in-return') ||
-        link.hasAttribute('data-local-return')) && localSearch()) {
-      storedSearch(searchDestination());
+    if (link.hasAttribute('data-signin') || link.hasAttribute('data-sign-in-return')) {
       const url = new URL(link.href, location.origin);
-      url.searchParams.set('return_to', resume);
-      link.removeAttribute('data-sign-in-return');
-      link.setAttribute('data-local-return', '');
+      url.searchParams.set('return_to', returnDestination());
       link.href = url.href;
     }
     if (event.type === 'contextmenu') return;
@@ -169,6 +100,7 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
         if (result.failed) return toast(text('تعذّر تسجيل الدخول. أعد المحاولة.','Sign-in failed. Try again.'));
         const page = new URL(result.location, location.origin);
         if (page.origin !== location.origin) throw new Error('Invalid destination');
+        markLeaving?.();
         location.replace(page);
         return;
       }
@@ -195,13 +127,7 @@ export function installAccount({send, text, toast, warn, showDialog, depart, res
         link.hidden = !show;
         if (show && link.hasAttribute('data-signin')) {
           link.removeAttribute('data-sign-in-return');
-          const url = new URL(location.href);
-          if (url.searchParams.has('desktop_recording')) url.searchParams.delete('desktop_recording');
-          // The navbar returns to the current page, including ordinary
-          // anchors. A study tool builds a new address for one passage
-          // and only carries a numeric segment anchor across to it.
-          const destination = localSearch() ? resume : url.pathname + url.search + url.hash;
-          link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(destination);
+          link.href = '/' + state.lang + '/users/sign_in?return_to=' + encodeURIComponent(returnDestination());
         }
       }
     }
