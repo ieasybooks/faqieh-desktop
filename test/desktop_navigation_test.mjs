@@ -411,3 +411,42 @@ test('dedicated offline search page never offers Search downloads on itself', as
   await new Promise(setImmediate);
   assert.equal(dialog.offer, null);
 });
+
+test('deferred search pagination frame survives turbo:frame-load until the next online poll', async () => {
+  const state = {online:true, lang:'en', accountVersion:1, cards:{}};
+  const page = start({type:'navigate', selected:'http://localhost/en/search/page?q=quran', lang:'en', state,
+    loadControls:() => ({appUpdate() {}, navigation() {}})});
+  await new Promise(setImmediate);
+  let removed = false, reloaded = 0;
+  const frame = {reload() { reloaded++; }};
+  const marker = {
+    closest:selector => selector === 'turbo-frame' ? frame : null,
+    remove() { removed = true; }
+  };
+  const workspace = {dataset:{globalSearchUrlValue:'/en/search'}, querySelectorAll:() => []};
+  page.document.querySelector = selector => selector === '[data-global-search-url-value]' ? workspace : null;
+  page.document.querySelectorAll = selector => selector === '[data-deferred-page]' && !removed ? [marker] : [];
+
+  // turbo:frame-load with transiently stale online state must not synchronously consume [data-deferred-page]
+  // while Turbo is still finishing the frame load, and an offline poll preserves the marker.
+  state.online = false;
+  const frameLoad = new Event('turbo:frame-load');
+  Object.defineProperty(frameLoad, 'target', {value:{
+    dataset:{panel:'media'},
+    closest:selector => selector === '[data-global-search-url-value]' ? workspace : null,
+    querySelector:() => null
+  }});
+  page.document.dispatchEvent(frameLoad);
+  assert.equal(removed, false);
+  assert.equal(reloaded, 0);
+  await new Promise(setImmediate);
+  assert.equal(removed, false);
+  assert.equal(reloaded, 0);
+
+  // Once settled and back online, the poll reloads the deferred pagination frame.
+  state.online = true;
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.equal(removed, true);
+  assert.equal(reloaded, 1);
+});

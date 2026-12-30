@@ -329,6 +329,53 @@ class WindowTest < DesktopTest
     end
   end
 
+  def test_slow_home_and_sidebar_warming_do_not_block_offline_access
+    headers = {"Cookie" => @cookie, "Accept" => "text/html"}
+    @app.instance_variable_get(:@checks).synchronize do
+      @profile.set("offline", "0")
+      @app.instance_variable_set(:@online, true)
+      @app.instance_variable_get(:@site).instance_variable_set(:@account, "12")
+      @app.instance_variable_get(:@site).instance_variable_get(:@chrome).clear
+      started, release = Queue.new, Queue.new
+      requests = 0
+      home = Net::HTTPOK.new("1.1", "200", "OK")
+      home["Content-Type"] = "text/html; charset=utf-8"
+      home["X-Faqieh-Desktop"] = Faqieh::Site::VERSION
+      home["X-Faqieh-Account"] = "12"
+      @catalog.define_singleton_method(:request) do |*|
+        requests += 1
+        started << true
+        release.pop
+        home.dup.tap { |res| res.define_singleton_method(:body) { "<!doctype html><html><body></body></html>" } }
+      end
+
+      # 1. Slow startup /_desktop/prepare: Downloads, state and audio stay responsive and Home is requested only once.
+      @app.instance_variable_set(:@home, :unknown)
+      preparing = Thread.new { get("prepare", headers) }
+      assert started.pop(timeout: 3)
+      assert_equal "200", get("downloads", headers).code
+      assert_equal "200", get("state", headers).code
+      assert_equal "200", get("audio/268454", headers).code
+      assert_equal 1, requests
+      release << true
+      assert_equal "200", preparing.value.code
+
+      # 2. Slow sidebar warming on Settings does not hold the storage lock: state and audio remain responsive.
+      @app.instance_variable_get(:@site).instance_variable_get(:@chrome).clear
+      warming = Thread.new { get("settings", headers) }
+      assert started.pop(timeout: 3)
+      assert_equal "200", get("state", headers).code
+      assert_equal "200", get("audio/268454", headers).code
+      assert_equal "200", get("downloads", headers).code
+      assert_equal 2, requests
+      release << true
+      assert_equal "200", warming.value.code
+    ensure
+      release << true rescue nil
+      @profile.set("offline", "1")
+    end
+  end
+
   def test_offline_navigation_only_applies_a_live_timestamp_to_its_recording
     headers = {"Cookie" => @cookie, "Accept" => "text/html"}
     path = "#{@origin}/en/media/268454?t=82&panel=transcript"

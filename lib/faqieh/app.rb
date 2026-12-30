@@ -174,6 +174,7 @@ module Faqieh
         elsif MODES.include?(req.request_method) && path.match?(%r{\A/audio/\d+\z})
           audio(req, res, path.split("/").last.to_i)
         else
+          warm_sidebar if should_warm_sidebar?(req, path)
           @storage.use { local(req, res, path) }
         end
       else
@@ -455,7 +456,7 @@ module Faqieh
           end
           frame = "/search/results"
         end
-        return @storage.use { page(req, res, frame, warm: false) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
+        return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
       end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       if (collection = frame.match(%r{\A/(speakers|channels|playlists)(?:/(\d+))?\z}))
@@ -484,11 +485,11 @@ module Faqieh
           saved = nil
         end
         route = saved ? "/media/#{segment}" : "/downloads"
-        page(req, res, route, warm: false)
+        page(req, res, route)
       end
     end
 
-    def page(req, res, path, warm: true)
+    def page(req, res, path)
       # A rejected upstream redirect may already have set a 3xx status.
       res.status = 200
       res.header.delete("content-disposition")
@@ -497,10 +498,6 @@ module Faqieh
       pairs = URI.decode_www_form(req.query_string.to_s)
       params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }
       version, signed_in, chrome = @site.chrome(@profile.language)
-      if warm && online? && signed_in && chrome.nil? && !req["Turbo-Frame"] && @home != :failed && full_local_page?(path, params)
-        warm_sidebar
-        version, signed_in, chrome = @site.chrome(@profile.language)
-      end
       view = View.new(library, @profile, online?, signed_in:, chrome:, loading_home: @home == :loading,
         issue: @storage.issue, journal_path: @storage.journal_path, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
@@ -510,15 +507,31 @@ module Faqieh
       redirect(res, query.to_s.empty? ? "#{ROOT}/downloads" : "#{ROOT}/search?#{URI.encode_www_form(q: query)}")
     end
 
+    def should_warm_sidebar?(req, path)
+      return false unless req.request_method == "GET" && online? && !req["Turbo-Frame"]
+      return false if @home == :loading
+      return false if %w[/speakers /channels /playlists].include?(path) && req.query.empty?
+      return false unless full_local_page?(path, req.query)
+      _, signed_in, chrome = @site.chrome(@profile.language)
+      signed_in && chrome.nil?
+    end
+
     def full_local_page?(path, params)
       return false if params["rows"] == "1" || params["batch"]
       path.match?(%r{\A/(?:downloads|search|settings|queue|media/\d+|speakers|channels|playlists)\z})
     end
 
     def warm_sidebar
-      prepare(Net::HTTP::Get.new("/#{@profile.language}", "Accept" => "text/html"))
-      version, signed_in, chrome = @site.chrome(@profile.language)
-      @site.cache_chrome(@profile.language, version, {}) if signed_in && chrome.nil?
+      return unless @preparing.try_lock
+      begin
+        version, signed_in, chrome = @site.chrome(@profile.language)
+        return unless online? && signed_in && chrome.nil?
+        load_home(Net::HTTP::Get.new("/#{@profile.language}", "Accept" => "text/html"))
+        version, signed_in, chrome = @site.chrome(@profile.language)
+        @site.cache_chrome(@profile.language, version, {}) if signed_in && chrome.nil?
+      ensure
+        @preparing.unlock
+      end
     rescue Site::Incompatible
       @home = :incompatible
     rescue Site::Superseded, *Catalog::TRANSPORT, Catalog::Failure

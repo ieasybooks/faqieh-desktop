@@ -128,7 +128,6 @@
   document.addEventListener('turbo:frame-load', event => {
     const workspace = event.target.closest('[data-global-search-url-value]');
     if ($('[data-saved-results]', event.target)) searchDownloads(workspace);
-    if (workspace && state && state.online !== null) searchScope(state).catch(warn);
     if (!workspace || event.target.dataset.panel !== 'transcript') return;
     // A list opened during indexing keeps its filter options on the same index.
     const standard = !!$('[data-standard-search]', event.target);
