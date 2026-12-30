@@ -1,12 +1,24 @@
+#import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 // Werb adds its window and navigation callbacks to a subclass of this delegate.
 @interface FaqiehNavigationDelegate : NSObject <WKNavigationDelegate>
+- (void)maximizeWindow:(NSWindow *)window;
 @end
 
 @implementation FaqiehNavigationDelegate
+- (void)maximizeWindow:(NSWindow *)window {
+    if (!window) return;
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    if (!screen) return;
+    NSRect frame = screen.visibleFrame;
+    if (frame.size.width > 0 && frame.size.height > 0) {
+        [window setFrame:frame display:NO];
+    }
+}
+
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
     decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
     NSURLResponse *response = navigation.response;
