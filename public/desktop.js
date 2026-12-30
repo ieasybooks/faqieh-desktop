@@ -128,6 +128,7 @@
   document.addEventListener('turbo:frame-load', event => {
     const workspace = event.target.closest('[data-global-search-url-value]');
     if ($('[data-saved-results]', event.target)) searchDownloads(workspace);
+    if (workspace && state && state.online !== null) searchScope(state).catch(warn);
     if (!workspace || event.target.dataset.panel !== 'transcript') return;
     // A list opened during indexing keeps its filter options on the same index.
     const standard = !!$('[data-standard-search]', event.target);
@@ -643,7 +644,8 @@
   }
 
   async function searchScope(next) {
-    if (local() && savedSearch()) return;
+    const workspace = $('[data-global-search-url-value]');
+    if (local() && workspace?.dataset.globalSearchUrlValue === root + 'search/results') return;
     if (next.online && !savedSearch()) {
       for (const marker of all('[data-deferred-page]')) {
         const frame = marker.closest('turbo-frame');

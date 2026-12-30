@@ -335,3 +335,79 @@ for (const cold of ['account.js','privacy.js','study.js','playback.mjs']) {
     assert.ok(loads.includes(cold + '?retry=1'));
   });
 }
+
+test('Downloads search overlay clears stale offline offer and shows live recovery link after reconnect', async () => {
+  let state = {online:false, lang:'en', accountVersion:1, cards:{}};
+  const page = start({type:'navigate', selected:'http://localhost/_desktop/downloads', lang:'en', state,
+    loadControls:() => ({appUpdate() {}, navigation() {}})});
+  page.document.body.hasAttribute = key => key === 'data-local';
+  const dialog = {
+    offer: null,
+    append(el) { this.offer = el; el.isConnected = true; }
+  };
+  let savedResults = null;
+  const panel = {
+    dataset:{searchResponseUrl:'/en/search?q=quran'},
+    getClientRects:() => [{}],
+    closest:selector => selector === 'dialog' ? dialog : null,
+    parentElement:{querySelector:selector => selector === '[data-saved-results]' ? savedResults : null}
+  };
+  const workspace = {
+    dataset:{globalSearchUrlValue:'/en/search'},
+    querySelector:() => null,
+    querySelectorAll:() => []
+  };
+  page.document.createElement = () => ({
+    dataset:{},
+    remove() { dialog.offer = null; this.isConnected = false; }
+  });
+  page.document.querySelector = selector => {
+    if (selector === '[data-global-search-url-value]') return workspace;
+    if (selector === '[data-search-saved]') return dialog.offer;
+    return null;
+  };
+  page.document.querySelectorAll = selector => selector === '[data-search-response-url]' ? [panel] : [];
+
+  // Offline with live results shows "Search downloads".
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.equal(dialog.offer?.href, '/_desktop/search?q=quran');
+
+  // Typing offline switches workspace to saved results (?from_live=1) and removes stale offer.
+  const inputEvent = new Event('input');
+  Object.defineProperty(inputEvent, 'target', {value:{closest:sel => sel === '[data-global-search-url-value]' ? workspace : null}});
+  page.document.dispatchEvent(inputEvent);
+  assert.equal(workspace.dataset.globalSearchUrlValue, '/_desktop/search/results?from_live=1');
+  panel.dataset.searchResponseUrl = '/_desktop/search/results?from_live=1&q=hadith';
+  savedResults = {};
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.equal(dialog.offer, null);
+
+  // Reconnecting offers "Search all of Faqieh" with the current query instead of staying stuck.
+  state.online = true;
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.equal(dialog.offer?.href, '/en/search/page?q=hadith&from_downloads=1');
+  assert.equal(dialog.offer?.textContent, 'Search all of Faqieh');
+});
+
+test('dedicated offline search page never offers Search downloads on itself', async () => {
+  const state = {online:false, lang:'en', accountVersion:1, cards:{}};
+  const page = start({type:'navigate', selected:'http://localhost/_desktop/search', lang:'en', state,
+    loadControls:() => ({appUpdate() {}, navigation() {}})});
+  page.document.body.hasAttribute = key => key === 'data-local';
+  const dialog = {offer:null, append(el) { this.offer = el; }};
+  const panel = {
+    dataset:{searchResponseUrl:'/_desktop/search/results?q=quran'},
+    getClientRects:() => [{}],
+    closest:() => dialog,
+    parentElement:{querySelector:() => null}
+  };
+  const workspace = {dataset:{globalSearchUrlValue:'/_desktop/search/results'}, querySelectorAll:() => []};
+  page.document.querySelector = selector => selector === '[data-global-search-url-value]' ? workspace : null;
+  page.document.querySelectorAll = selector => selector === '[data-search-response-url]' ? [panel] : [];
+  await page.poll();
+  await new Promise(setImmediate);
+  assert.equal(dialog.offer, null);
+});

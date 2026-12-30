@@ -202,7 +202,7 @@ module Faqieh
     rescue *Catalog::TRANSPORT, Catalog::Failure => e
       warn "Connection: #{e.class}"
       @probe_due = true unless e.is_a?(Catalog::Failure) || e.is_a?(Catalog::Offline)
-      if !req.path.start_with?("#{ROOT}/") && req["Accept"].to_s.include?("text/html") && req.request_method == "GET"
+      if html_fallback?(req)
         fallback(req, res)
       else
         json(res, {error: "offline"}, 503)
@@ -287,7 +287,7 @@ module Faqieh
         return asset(req, res, "/ui/#{font}.woff2")
       end
       if @profile.offline? || @online == false || unavailable?
-        return fallback(req, res) if req.request_method == "GET" && req["Accept"].to_s.include?("text/html")
+        return fallback(req, res) if html_fallback?(req)
         raise Catalog::Offline
       end
       # Preserve YouTube's required embedding origin without exposing the
@@ -326,8 +326,20 @@ module Faqieh
 
     def cache_sidebar(lang, version, body)
       return unless version && body.is_a?(String)
-      fragments = View.extract_sidebar_chrome(body)
+      fragments = View.extract_sidebar_chrome(utf8(body))
       @site.cache_chrome(lang, Integer(version), fragments) if fragments
+    end
+
+    def html_fallback?(req)
+      return false if req.path.start_with?("#{ROOT}/")
+      return false unless req["Accept"].to_s.include?("text/html")
+      return true if req.request_method == "GET"
+      req.request_method == "POST" && !background_write?(req)
+    end
+
+    def background_write?(req)
+      req["X-CSRF-Token"] || req["X-Requested-With"] || req["Turbo-Frame"] ||
+        req["Sec-Fetch-Dest"] == "empty" || req["Accept"].to_s.include?("text/vnd.turbo-stream.html")
     end
 
     def prefetch?(req) = req["X-Sec-Purpose"] == "prefetch" || req["Sec-Purpose"].to_s.start_with?("prefetch")
@@ -389,7 +401,7 @@ module Faqieh
       when "/home"
         redirect(res, online? ? "/#{@profile.language}" : "#{ROOT}/downloads")
       when "/speakers", "/channels", "/playlists"
-        return redirect(res, "/#{@profile.language}#{path}") if online? && req.query.empty?
+        return redirect(res, "/#{@profile.language}#{path}") if online? && req.query.empty? && !req["Turbo-Frame"]
         page(req, res, path)
       when "/chrome", FRAME, SEARCH_FRAME, %r{\A/(downloads|search|settings|queue|media/\d+)\z}
         page(req, res, path)
@@ -443,7 +455,7 @@ module Faqieh
           end
           frame = "/search/results"
         end
-        return @storage.use { page(req, res, frame) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
+        return @storage.use { page(req, res, frame, warm: false) } if FRAME.match?(frame) || SEARCH_FRAME.match?(frame)
       end
       return res.status = 204 if req["Turbo-Frame"] || req["Sec-Fetch-Dest"] == "empty"
       if (collection = frame.match(%r{\A/(speakers|channels|playlists)(?:/(\d+))?\z}))
@@ -453,6 +465,9 @@ module Faqieh
         saved = id && @storage.use { library.available(kind, [id.to_i]).any? }
         params = saved ? {id:, tab: req.query["tab"]}.compact : {}
         params[:q] = req.query["q"] if req.query.key?("q")
+        # Keep a failed bare collection non-empty so local() does not bounce
+        # back to the live page before the probe notices the outage.
+        params[:q] ||= "" unless id
         path = if saved || !id
           "#{ROOT}/#{kind}"
         else
@@ -469,11 +484,11 @@ module Faqieh
           saved = nil
         end
         route = saved ? "/media/#{segment}" : "/downloads"
-        page(req, res, route)
+        page(req, res, route, warm: false)
       end
     end
 
-    def page(req, res, path)
+    def page(req, res, path, warm: true)
       # A rejected upstream redirect may already have set a 3xx status.
       res.status = 200
       res.header.delete("content-disposition")
@@ -482,6 +497,10 @@ module Faqieh
       pairs = URI.decode_www_form(req.query_string.to_s)
       params = pairs.group_by(&:first).transform_values { |values| values.map(&:last).join(",") }
       version, signed_in, chrome = @site.chrome(@profile.language)
+      if warm && online? && signed_in && chrome.nil? && !req["Turbo-Frame"] && @home != :failed && full_local_page?(path, params)
+        warm_sidebar
+        version, signed_in, chrome = @site.chrome(@profile.language)
+      end
       view = View.new(library, @profile, online?, signed_in:, chrome:, loading_home: @home == :loading,
         issue: @storage.issue, journal_path: @storage.journal_path, version:, request_url: req.unparsed_uri)
       res.body = view.render(path, params)
@@ -489,6 +508,21 @@ module Faqieh
       # Back and Forward can point into a previous library or a removed download.
       query = params["q"] if %w[/speakers /channels /playlists].include?(path)
       redirect(res, query.to_s.empty? ? "#{ROOT}/downloads" : "#{ROOT}/search?#{URI.encode_www_form(q: query)}")
+    end
+
+    def full_local_page?(path, params)
+      return false if params["rows"] == "1" || params["batch"]
+      path.match?(%r{\A/(?:downloads|search|settings|queue|media/\d+|speakers|channels|playlists)\z})
+    end
+
+    def warm_sidebar
+      prepare(Net::HTTP::Get.new("/#{@profile.language}", "Accept" => "text/html"))
+      version, signed_in, chrome = @site.chrome(@profile.language)
+      @site.cache_chrome(@profile.language, version, {}) if signed_in && chrome.nil?
+    rescue Site::Incompatible
+      @home = :incompatible
+    rescue Site::Superseded, *Catalog::TRANSPORT, Catalog::Failure
+      nil
     end
 
     def state

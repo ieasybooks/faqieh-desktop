@@ -33,6 +33,7 @@ module Faqieh
     end
 
     def self.extract_sidebar_chrome(html)
+      html = html.to_s.dup.force_encoding("UTF-8").scrub
       drawer = html[%r{<nav\b[^>]*\bid="side-menu-drawer"[^>]*>.*?</nav>}mi]
       return nil unless drawer
       user = extract_div(drawer, "side-menu-user")

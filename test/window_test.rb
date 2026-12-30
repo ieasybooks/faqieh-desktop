@@ -205,6 +205,17 @@ class WindowTest < DesktopTest
       bare_res = Net::HTTP.start("127.0.0.1", @port, nil) { it.request(bare, "") }
       assert_equal "503", bare_res.code, "bare #{path}"
     end
+    # Turbo Stream POSTs also fail with 503, while native non-Turbo form POSTs (e.g. email sign-in)
+    # render the HTML offline fallback instead of raw JSON.
+    stream_post = Net::HTTP::Post.new("/en/media/268454/segment_notes",
+      {"Cookie" => @cookie, "Origin" => @origin, "Accept" => "text/vnd.turbo-stream.html, text/html"})
+    assert_equal "503", Net::HTTP.start("127.0.0.1", @port, nil) { it.request(stream_post, "") }.code
+    sign_in_post = Net::HTTP::Post.new("/en/users/sign_in",
+      {"Cookie" => @cookie, "Origin" => @origin, "Accept" => "text/html,application/xhtml+xml", "Sec-Fetch-Dest" => "document"})
+    sign_in_res = Net::HTTP.start("127.0.0.1", @port, nil) { it.request(sign_in_post, "user[email]=a@b.test") }
+    assert_equal "200", sign_in_res.code
+    assert_includes sign_in_res["Content-Type"], "text/html"
+    assert_includes sign_in_res.body, "data-local"
     sign_out = Net::HTTP::Delete.new("/en/users/sign_out", headers)
     response = Net::HTTP.start("127.0.0.1", @port, nil) { it.request(sign_out) }
     assert_equal "303", response.code
@@ -222,16 +233,16 @@ class WindowTest < DesktopTest
       home["Content-Type"] = "text/html; charset=utf-8"
       home["X-Faqieh-Desktop"] = Faqieh::Site::VERSION
       home["X-Faqieh-Account"] = "12"
-      home_body = <<~HTML
+      home_body = <<~HTML.b
         <!doctype html><html lang="ar"><body>
         <nav id="side-menu-drawer">
-          <div class="side-menu-study"><a href="/ar/study">Study</a></div>
-          <div class="side-menu-admin"><a href="/madmin">Admin</a></div>
-          <div class="hidden w-full shrink-0 lg:block"><div class="side-menu-user"><span>Ali {{title}} \\&amp; \\1</span></div></div>
+          <div class="side-menu-study"><a href="/ar/study">دراستي</a></div>
+          <div class="side-menu-admin"><a href="/madmin">الإدارة</a></div>
+          <div class="hidden w-full shrink-0 lg:block"><div class="side-menu-user"><span>علي {{title}} \\&amp; \\1</span></div></div>
         </nav>
         </body></html>
       HTML
-      notes_body = home_body.sub('<a href="/ar/study">', '<a aria-current="page" href="/ar/study">')
+      notes_body = home_body.sub('<a href="/ar/study">'.b, '<a aria-current="page" href="/ar/study">'.b)
       @catalog.define_singleton_method(:request) do |uri, *|
         body = uri.path == "/ar/notes" ? notes_body : home_body
         home.dup.tap { |res| res.define_singleton_method(:body) { body } }
@@ -254,33 +265,66 @@ class WindowTest < DesktopTest
       assert_includes guest.body, 'href="/ar/users/sign_in?return_to=%2F_desktop%2Fdownloads" data-signin=""'
       refute_match(/data-open-home[^>]+hidden/, guest.body)
 
-      # Bare offline catalog routes redirect to live pages when online.
+      # Bare offline catalog routes redirect to live pages when online, except Turbo-Frame catalog searches.
       %w[speakers channels playlists].each do |section|
         redirect = get(section, headers)
         assert_equal "302", redirect.code
         assert_equal "/ar/#{section}", URI(redirect.fetch("Location")).path
+        frame = get(section, headers.merge("Turbo-Frame" => "catalog-results"))
+        assert_equal "200", frame.code
+        assert_includes frame.body, 'id="catalog-results"'
       end
       assert_equal "302", get("shorts", headers).code
       assert_equal "/ar/shorts?from=menu", URI(get("shorts", headers).fetch("Location")).request_uri
 
-      # Visiting Home caches neutral Study, Admin and User blocks; visiting Notes does not overwrite Study with active state.
+      # Visiting Home caches neutral Arabic Study, Admin and User blocks from binary Net::HTTP bodies;
+      # visiting Notes does not overwrite Study with active state.
       live_home = Net::HTTP.get_response(URI("#{@origin}/ar"), headers)
       refute_includes live_home.body, "data-account-pending"
       assert_match(/<body data-account-version="\d+">/, live_home.body)
       Net::HTTP.get_response(URI("#{@origin}/ar/notes"), headers)
 
-      signed_in = get("downloads", headers).body
-      assert_includes signed_in, '<div class="side-menu-study"><a href="/ar/study">Study</a></div>'
-      assert_includes signed_in, '<div class="side-menu-admin"><a href="/madmin">Admin</a></div>'
-      assert_includes signed_in, 'Ali {{title}} \&amp; \1'
-      assert_includes signed_in, 'data-signout'
-      assert_includes signed_in, 'data-signin="" hidden=""'
+      signed_in = get("downloads", headers)
+      assert_equal "200", signed_in.code
+      body = signed_in.body.force_encoding("UTF-8")
+      assert_includes body, '<div class="side-menu-study"><a href="/ar/study">دراستي</a></div>'
+      assert_includes body, '<div class="side-menu-admin"><a href="/madmin">الإدارة</a></div>'
+      assert_includes body, 'علي {{title}} \&amp; \1'
+      assert_includes body, 'data-signout'
+      assert_includes body, 'data-signin="" hidden=""'
+
+      # Signing in directly to Settings (with cleared sidebar cache) warms chrome on first render.
+      @app.instance_variable_get(:@site).instance_variable_get(:@chrome).clear
+      warmed = get("settings", headers)
+      assert_equal "200", warmed.code
+      assert_includes warmed.body.force_encoding("UTF-8"), '<div class="side-menu-study"><a href="/ar/study">دراستي</a></div>'
+      assert_includes warmed.body.force_encoding("UTF-8"), 'علي {{title}} \&amp; \1'
+
+      # English local page with Arabic user name also renders cleanly without encoding errors.
+      @profile.set("language", "en")
+      english = get("downloads", headers)
+      assert_equal "200", english.code
+      assert_includes english.body.force_encoding("UTF-8"), 'علي {{title}} \&amp; \1'
+      @profile.set("language", "ar")
 
       # Dedicated offline search page keeps offline scope.
       local_search = get("search", headers).body
       assert_includes local_search, "data-download-scope"
       assert_match(/<a class="side-menu-item[^>]+aria-current="page" href="\/_desktop\/search"/, local_search)
+
+      # A dropped network on /ar/speakers falls back once to /_desktop/speakers?q= without looping.
+      @catalog.define_singleton_method(:request) { |*| raise Errno::ECONNREFUSED }
+      %w[speakers channels playlists].each do |section|
+        dropped = Net::HTTP.get_response(URI("#{@origin}/ar/#{section}"), headers)
+        assert_equal "302", dropped.code
+        target = URI(dropped.fetch("Location")).request_uri
+        assert_equal "/_desktop/#{section}?q=", target
+        settled = Net::HTTP.get_response(URI("#{@origin}#{target}"), headers)
+        assert_equal "200", settled.code
+        assert_includes settled.body, 'id="catalog-results"'
+      end
     ensure
+      @profile.set("language", "ar")
       @profile.set("offline", "1")
     end
   end

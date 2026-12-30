@@ -105,7 +105,7 @@ async function testAccountPolling() {
   const original = window.fetch;
   const frame = window.requestAnimationFrame;
   const shown = new Promise(resolve => window.addEventListener('pageshow', resolve, {once:true}));
-  let ready, resumed, expected, polls, timer, suspended;
+  let ready, resumed, expected, polls, timer;
   const first = new Promise(resolve => { ready = resolve; });
   function deadline(promise, message) {
     return Promise.race([promise, new Promise((_, reject) => {
@@ -132,7 +132,7 @@ async function testAccountPolling() {
         // Ignore polls that began before the current response set its cookie.
         if (response.headers.get('X-Window-After-Empty') === expected) {
           // Check ordinary recovery first, then suspend painting for one poll.
-          if (++polls === 1) window.requestAnimationFrame = () => { suspended = true; return 0; };
+          if (++polls === 1) window.requestAnimationFrame = () => 0;
           else resumed();
         }
       }
@@ -158,7 +158,6 @@ async function testAccountPolling() {
     email.value = 'reader@example.test';
     for (const code of ['204', '205']) {
       polls = 0;
-      suspended = false;
       expected = code;
       const recovery = new Promise(resolve => { resumed = resolve; });
       form.requestSubmit();
@@ -181,7 +180,7 @@ async function testAccountPolling() {
       }
       menu.querySelector('summary').click();
       // A keepalive-only connection would leave ordinary controls unusable.
-      const query = new URLSearchParams({step:'account-polling-' + code, visibility:document.visibilityState, suspended});
+      const query = new URLSearchParams({step:'account-polling-' + code, visibility:document.visibilityState});
       const response = await deadline(original('/window-test?' + query), () => 'Ordinary request stalled after ' + code);
       if (!response.ok || await response.text() !== 'ok') throw Error('Ordinary request failed after ' + code);
     }
