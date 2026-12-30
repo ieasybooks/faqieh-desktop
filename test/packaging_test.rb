@@ -36,6 +36,7 @@ class PackagingTest < Minitest::Test
         assert_includes code, "    Gtk.gtk_window_maximize($window)\n    Gtk.gtk_widget_show_all($window)"
       }],
       "macos-arm64" => ["desktop_macos.rb", lambda { |code|
+        assert_includes code, 'ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 0)'
         assert_includes code, 'ObjC.msg_p($shell, selector("maximizeWindow:"), $window)'
         assert_operator code.index('ObjC.msg_p($shell, selector("maximizeWindow:"), $window)'), :<,
                         code.index('ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)')
