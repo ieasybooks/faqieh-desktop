@@ -325,7 +325,7 @@ module Shell
       original = '    $webview = make_webview(frame, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))'
       raise "Check the Werb Mac web view" unless code.sub!(original, <<~'SPINEL'.rstrip)
         configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
-        ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 2)
+        ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 0)
         $webview = make_webview(frame, configuration)
       SPINEL
       raise "Check the Werb Mac window content" unless code.sub!(
